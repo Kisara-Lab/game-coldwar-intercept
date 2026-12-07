@@ -41,7 +41,9 @@ export async function createWebGpuAtmosphereLuts(device: any): Promise<WebGpuAtm
   const transmittanceGpu = device.createTexture({ size: [TRANSMITTANCE_WIDTH, TRANSMITTANCE_HEIGHT], format: "rgba8unorm", usage });
   const singleGpu = device.createTexture({ size: [SCATTERING_WIDTH, SCATTERING_HEIGHT], format: "rgba8unorm", usage });
   const multipleGpu = device.createTexture({ size: [SCATTERING_WIDTH, SCATTERING_HEIGHT], format: "rgba8unorm", usage });
-  const module = device.createShaderModule({ code: `
+  const reads: Array<{ buffer: any; bytesPerRow: number; width: number; height: number; texture: any }> = [];
+  try {
+    const module = device.createShaderModule({ code: `
     const PI = 3.14159265359;
     const GROUND_RADIUS = 6360.0;
     const ATMOSPHERE_RADIUS = 6460.0;
@@ -109,48 +111,69 @@ export async function createWebGpuAtmosphereLuts(device: any): Promise<WebGpuAtm
         textureStore(multipleLut, vec2<i32>(id.xy), vec4<f32>(1.0 - exp(-multiple * 2.4), 1.0));
       }
     }` });
-  const compilation = await module.getCompilationInfo();
-  const errors = compilation.messages.filter((message: any) => message.type === "error");
-  if (errors.length) throw new Error(errors.map((message: any) => `${message.lineNum}:${message.linePos} ${message.message}`).join(" | "));
-  device.pushErrorScope("validation");
-  const pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } });
-  const validationError = await device.popErrorScope();
-  if (validationError) throw new Error(`Atmosphere LUT validation: ${validationError.message}`);
-  const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
-    { binding: 0, resource: transmittanceGpu.createView() },
-    { binding: 1, resource: singleGpu.createView() },
-    { binding: 2, resource: multipleGpu.createView() },
-  ] });
-  const readTexture = async (texture: any, width: number, height: number) => {
-    const bytesPerRow = Math.ceil(width * 4 / 256) * 256;
-    const buffer = device.createBuffer({ size: bytesPerRow * height, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
-    return { buffer, bytesPerRow, width, height, texture };
-  };
-  const reads = await Promise.all([
-    readTexture(transmittanceGpu, TRANSMITTANCE_WIDTH, TRANSMITTANCE_HEIGHT),
-    readTexture(singleGpu, SCATTERING_WIDTH, SCATTERING_HEIGHT),
-    readTexture(multipleGpu, SCATTERING_WIDTH, SCATTERING_HEIGHT),
-  ]);
-  const encoder = device.createCommandEncoder();
-  const pass = encoder.beginComputePass();
-  pass.setPipeline(pipeline); pass.setBindGroup(0, bindGroup);
-  pass.dispatchWorkgroups(Math.ceil(TRANSMITTANCE_WIDTH / 8), Math.ceil(TRANSMITTANCE_HEIGHT / 8)); pass.end();
-  for (const read of reads) encoder.copyTextureToBuffer({ texture: read.texture }, { buffer: read.buffer, bytesPerRow: read.bytesPerRow, rowsPerImage: read.height }, [read.width, read.height]);
-  device.queue.submit([encoder.finish()]);
-  const arrays: Uint8Array[] = [];
-  for (const read of reads) {
-    await read.buffer.mapAsync(mapMode.READ);
-    const padded = new Uint8Array(read.buffer.getMappedRange());
-    const compact = new Uint8Array(read.width * read.height * 4);
-    for (let row = 0; row < read.height; row++) compact.set(padded.subarray(row * read.bytesPerRow, row * read.bytesPerRow + read.width * 4), row * read.width * 4);
-    arrays.push(compact); read.buffer.unmap(); read.buffer.destroy();
+    const compilation = await module.getCompilationInfo();
+    const errors = compilation.messages.filter((message: any) => message.type === "error");
+    if (errors.length) throw new Error(errors.map((message: any) => `${message.lineNum}:${message.linePos} ${message.message}`).join(" | "));
+    let pipeline: any;
+    let validationError: any = null;
+    device.pushErrorScope("validation");
+    try {
+      pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } });
+    } finally {
+      validationError = await device.popErrorScope().catch(() => null);
+    }
+    if (validationError) throw new Error(`Atmosphere LUT validation: ${validationError.message}`);
+    const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: transmittanceGpu.createView() },
+      { binding: 1, resource: singleGpu.createView() },
+      { binding: 2, resource: multipleGpu.createView() },
+    ] });
+    const createReadback = (texture: any, width: number, height: number) => {
+      const bytesPerRow = Math.ceil(width * 4 / 256) * 256;
+      const buffer = device.createBuffer({ size: bytesPerRow * height, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
+      return { buffer, bytesPerRow, width, height, texture };
+    };
+    reads.push(
+      createReadback(transmittanceGpu, TRANSMITTANCE_WIDTH, TRANSMITTANCE_HEIGHT),
+      createReadback(singleGpu, SCATTERING_WIDTH, SCATTERING_HEIGHT),
+      createReadback(multipleGpu, SCATTERING_WIDTH, SCATTERING_HEIGHT),
+    );
+    const encoder = device.createCommandEncoder();
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline); pass.setBindGroup(0, bindGroup);
+    pass.dispatchWorkgroups(Math.ceil(TRANSMITTANCE_WIDTH / 8), Math.ceil(TRANSMITTANCE_HEIGHT / 8)); pass.end();
+    for (const read of reads) encoder.copyTextureToBuffer({ texture: read.texture }, { buffer: read.buffer, bytesPerRow: read.bytesPerRow, rowsPerImage: read.height }, [read.width, read.height]);
+    device.queue.submit([encoder.finish()]);
+    const arrays: Uint8Array[] = [];
+    for (const read of reads) {
+      let mapped = false;
+      try {
+        await read.buffer.mapAsync(mapMode.READ);
+        mapped = true;
+        const padded = new Uint8Array(read.buffer.getMappedRange());
+        const compact = new Uint8Array(read.width * read.height * 4);
+        for (let row = 0; row < read.height; row++) compact.set(padded.subarray(row * read.bytesPerRow, row * read.bytesPerRow + read.width * 4), row * read.width * 4);
+        arrays.push(compact);
+      } finally {
+        if (mapped) {
+          try { read.buffer.unmap(); } catch {}
+        }
+        read.buffer.destroy();
+      }
+    }
+    return {
+      transmittance: dataTexture(arrays[0], TRANSMITTANCE_WIDTH, TRANSMITTANCE_HEIGHT),
+      singleScattering: dataTexture(arrays[1], SCATTERING_WIDTH, SCATTERING_HEIGHT),
+      multipleScattering: dataTexture(arrays[2], SCATTERING_WIDTH, SCATTERING_HEIGHT),
+      backend: "COMPUTE_BRUNETON_3_LUT",
+      ranges: arrays.map(channelRange).join("/"),
+    };
+  } catch (error) {
+    for (const read of reads) read.buffer.destroy();
+    throw error;
+  } finally {
+    transmittanceGpu.destroy();
+    singleGpu.destroy();
+    multipleGpu.destroy();
   }
-  transmittanceGpu.destroy(); singleGpu.destroy(); multipleGpu.destroy();
-  return {
-    transmittance: dataTexture(arrays[0], TRANSMITTANCE_WIDTH, TRANSMITTANCE_HEIGHT),
-    singleScattering: dataTexture(arrays[1], SCATTERING_WIDTH, SCATTERING_HEIGHT),
-    multipleScattering: dataTexture(arrays[2], SCATTERING_WIDTH, SCATTERING_HEIGHT),
-    backend: "COMPUTE_BRUNETON_3_LUT",
-    ranges: arrays.map(channelRange).join("/"),
-  };
 }

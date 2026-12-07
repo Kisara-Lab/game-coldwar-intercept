@@ -30,15 +30,15 @@ export async function createWebGpuHiZRuntime(renderer: any, width: number, heigh
   storageTexture.magFilter = NearestFilter;
   storageTexture.minFilter = NearestMipmapNearestFilter;
   storageTexture.generateMipmaps = true;
-  await renderer.initTextureAsync(storageTexture);
-  const texture = renderer.backend.get(storageTexture).texture;
-  if (!texture || texture.mipLevelCount !== levels) {
-    storageTexture.dispose();
-    throw new Error(`Hi-Z storage texture initialization failed: expected ${levels} mip levels`);
-  }
-  // Allocation needs the full chain, but only the min-reduction compute pass may populate it.
-  storageTexture.generateMipmaps = false;
-  const module = device.createShaderModule({ code: `
+  try {
+    await renderer.initTextureAsync(storageTexture);
+    const texture = renderer.backend.get(storageTexture).texture;
+    if (!texture || texture.mipLevelCount !== levels) {
+      throw new Error(`Hi-Z storage texture initialization failed: expected ${levels} mip levels`);
+    }
+    // Allocation needs the full chain, but only the min-reduction compute pass may populate it.
+    storageTexture.generateMipmaps = false;
+    const module = device.createShaderModule({ code: `
     fn viewDistance(depth: f32) -> f32 {
       let viewZ = (${near} * ${far}) / ((${far} - ${near}) * depth - ${far});
       return -viewZ;
@@ -90,103 +90,124 @@ export async function createWebGpuHiZRuntime(renderer: any, width: number, heigh
       let maximumDepth = max(max(d0.y, d1.y), max(d2.y, d3.y));
       textureStore(destinationMin, vec2<i32>(id.xy), vec4<f32>(minimumDepth, maximumDepth, 0.0, 1.0));
     }`,
-  });
-  const copyPipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "copyDepth" } });
-  const copySinglePipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "copyDepthSingle" } });
-  const reducePipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "reduceMin" } });
+    });
+    const copyPipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "copyDepth" } });
+    const copySinglePipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "copyDepthSingle" } });
+    const reducePipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "reduceMin" } });
+    const mipViews = Array.from({ length: levels }, (_, level) => texture.createView({ baseMipLevel: level, mipLevelCount: 1 }));
+    const reduceLayout = reducePipeline.getBindGroupLayout(1);
+    const reduceBindGroups = Array.from({ length: Math.max(0, levels - 1) }, (_, index) =>
+      device.createBindGroup({
+        layout: reduceLayout,
+        entries: [
+          { binding: 0, resource: mipViews[index] },
+          { binding: 1, resource: mipViews[index + 1] },
+        ],
+      }),
+    );
+    const copyGroupCache = new WeakMap<object, Map<number, any>>();
 
-  return {
-    levels,
-    width,
-    height,
-    near,
-    far,
-    texture: storageTexture,
-    update(sourceDepth, sampleCount = 4) {
-      const encoder = device.createCommandEncoder();
-      let pass = encoder.beginComputePass();
-      const mip0 = texture.createView({ baseMipLevel: 0, mipLevelCount: 1 });
-      const activeCopyPipeline = sampleCount > 1 ? copyPipeline : copySinglePipeline;
-      const copyGroupIndex = sampleCount > 1 ? 0 : 2;
-      const copyGroup = device.createBindGroup({ layout: activeCopyPipeline.getBindGroupLayout(copyGroupIndex), entries: [
-        { binding: 0, resource: sourceDepth.createView() },
-        { binding: 1, resource: mip0 },
-      ] });
-      pass.setPipeline(activeCopyPipeline);
-      pass.setBindGroup(copyGroupIndex, copyGroup);
-      pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
-      pass.end();
-      for (let level = 1; level < levels; level++) {
-        const mipWidth = Math.max(1, width >> level);
-        const mipHeight = Math.max(1, height >> level);
-        const sourceView = texture.createView({ baseMipLevel: level - 1, mipLevelCount: 1 });
-        const destinationView = texture.createView({ baseMipLevel: level, mipLevelCount: 1 });
-        const group = device.createBindGroup({ layout: reducePipeline.getBindGroupLayout(1), entries: [
-          { binding: 0, resource: sourceView },
-          { binding: 1, resource: destinationView },
-        ] });
-        pass = encoder.beginComputePass();
-        pass.setPipeline(reducePipeline);
-        pass.setBindGroup(1, group);
-        pass.dispatchWorkgroups(Math.ceil(mipWidth / 8), Math.ceil(mipHeight / 8));
-        pass.end();
+    const readBuffer = async (copySetup: (encoder: any, buffer: any) => void) => {
+      const bufferUsage = (globalThis as any).GPUBufferUsage;
+      const mapMode = (globalThis as any).GPUMapMode;
+      const buffer = device.createBuffer({ size: 256, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
+      let mapped = false;
+      try {
+        const encoder = device.createCommandEncoder();
+        copySetup(encoder, buffer);
+        device.queue.submit([encoder.finish()]);
+        await buffer.mapAsync(mapMode.READ);
+        mapped = true;
+        return new Float32Array(buffer.getMappedRange(), 0, 2).slice();
+      } finally {
+        if (mapped) {
+          try { buffer.unmap(); } catch {}
+        }
+        buffer.destroy();
       }
-      device.queue.submit([encoder.finish()]);
-    },
-    async readLastMinimum() {
-      const bufferUsage = (globalThis as any).GPUBufferUsage;
-      const mapMode = (globalThis as any).GPUMapMode;
-      const buffer = device.createBuffer({ size: 256, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
-      const encoder = device.createCommandEncoder();
-      encoder.copyTextureToBuffer(
-        { texture, mipLevel: levels - 1 },
-        { buffer, bytesPerRow: 256, rowsPerImage: 1 },
-        [1, 1, 1],
-      );
-      device.queue.submit([encoder.finish()]);
-      await buffer.mapAsync(mapMode.READ);
-      const value = new Float32Array(buffer.getMappedRange(), 0, 1)[0];
-      buffer.unmap();
-      buffer.destroy();
-      return value;
-    },
-    async readLastRange() {
-      const bufferUsage = (globalThis as any).GPUBufferUsage;
-      const mapMode = (globalThis as any).GPUMapMode;
-      const buffer = device.createBuffer({ size: 256, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
-      const encoder = device.createCommandEncoder();
-      encoder.copyTextureToBuffer(
-        { texture, mipLevel: levels - 1 },
-        { buffer, bytesPerRow: 256, rowsPerImage: 1 },
-        [1, 1, 1],
-      );
-      device.queue.submit([encoder.finish()]);
-      await buffer.mapAsync(mapMode.READ);
-      const range = new Float32Array(buffer.getMappedRange(), 0, 2);
-      const result = { minimum: range[0], maximum: range[1] };
-      buffer.unmap();
-      buffer.destroy();
-      return result;
-    },
-    async readBaseCenter() {
-      const bufferUsage = (globalThis as any).GPUBufferUsage;
-      const mapMode = (globalThis as any).GPUMapMode;
-      const buffer = device.createBuffer({ size: 256, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
-      const encoder = device.createCommandEncoder();
-      encoder.copyTextureToBuffer(
-        { texture, mipLevel: 0, origin: [Math.floor(width / 2), Math.floor(height / 2), 0] },
-        { buffer, bytesPerRow: 256, rowsPerImage: 1 },
-        [1, 1, 1],
-      );
-      device.queue.submit([encoder.finish()]);
-      await buffer.mapAsync(mapMode.READ);
-      const value = new Float32Array(buffer.getMappedRange(), 0, 1)[0];
-      buffer.unmap();
-      buffer.destroy();
-      return value;
-    },
-    dispose() {
-      storageTexture.dispose();
-    },
-  };
+    };
+
+    return {
+      levels,
+      width,
+      height,
+      near,
+      far,
+      texture: storageTexture,
+      update(sourceDepth, sampleCount = 4) {
+        const encoder = device.createCommandEncoder();
+        let pass = encoder.beginComputePass();
+        const isMultisampled = sampleCount > 1;
+        const activeCopyPipeline = isMultisampled ? copyPipeline : copySinglePipeline;
+        const copyGroupIndex = isMultisampled ? 0 : 2;
+        const cacheKey = isMultisampled ? 4 : 1;
+        let bySample = copyGroupCache.get(sourceDepth);
+        if (!bySample) {
+          bySample = new Map<number, any>();
+          copyGroupCache.set(sourceDepth, bySample);
+        }
+        let copyGroup = bySample.get(cacheKey);
+        if (!copyGroup) {
+          copyGroup = device.createBindGroup({
+            layout: activeCopyPipeline.getBindGroupLayout(copyGroupIndex),
+            entries: [
+              { binding: 0, resource: sourceDepth.createView() },
+              { binding: 1, resource: mipViews[0] },
+            ],
+          });
+          bySample.set(cacheKey, copyGroup);
+        }
+        pass.setPipeline(activeCopyPipeline);
+        pass.setBindGroup(copyGroupIndex, copyGroup);
+        pass.dispatchWorkgroups(Math.ceil(width / 8), Math.ceil(height / 8));
+        pass.end();
+        for (let level = 1; level < levels; level++) {
+          const mipWidth = Math.max(1, width >> level);
+          const mipHeight = Math.max(1, height >> level);
+          pass = encoder.beginComputePass();
+          pass.setPipeline(reducePipeline);
+          pass.setBindGroup(1, reduceBindGroups[level - 1]);
+          pass.dispatchWorkgroups(Math.ceil(mipWidth / 8), Math.ceil(mipHeight / 8));
+          pass.end();
+        }
+        device.queue.submit([encoder.finish()]);
+      },
+      async readLastMinimum() {
+        const values = await readBuffer((encoder, buffer) => {
+          encoder.copyTextureToBuffer(
+            { texture, mipLevel: levels - 1 },
+            { buffer, bytesPerRow: 256, rowsPerImage: 1 },
+            [1, 1, 1],
+          );
+        });
+        return values[0];
+      },
+      async readLastRange() {
+        const values = await readBuffer((encoder, buffer) => {
+          encoder.copyTextureToBuffer(
+            { texture, mipLevel: levels - 1 },
+            { buffer, bytesPerRow: 256, rowsPerImage: 1 },
+            [1, 1, 1],
+          );
+        });
+        return { minimum: values[0], maximum: values[1] };
+      },
+      async readBaseCenter() {
+        const values = await readBuffer((encoder, buffer) => {
+          encoder.copyTextureToBuffer(
+            { texture, mipLevel: 0, origin: [Math.floor(width / 2), Math.floor(height / 2), 0] },
+            { buffer, bytesPerRow: 256, rowsPerImage: 1 },
+            [1, 1, 1],
+          );
+        });
+        return values[0];
+      },
+      dispose() {
+        storageTexture.dispose();
+      },
+    };
+  } catch (error) {
+    storageTexture.dispose();
+    throw error;
+  }
 }

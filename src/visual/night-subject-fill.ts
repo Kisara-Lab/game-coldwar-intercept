@@ -12,6 +12,8 @@ export function createNightSubjectFill(scene: THREE.Scene): NightSubjectFill {
   light.name = "camera-local-night-subject-fill";
   light.castShadow = false;
   scene.add(light);
+  const scratchForward = new THREE.Vector3();
+  const offset = new THREE.Vector3(0, 46, 0);
   let nightFactor = 0;
 
   return {
@@ -22,10 +24,10 @@ export function createNightSubjectFill(scene: THREE.Scene): NightSubjectFill {
     },
     update(camera) {
       if (nightFactor <= 0.001) return;
-      const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+      scratchForward.set(0, 0, -1).applyQuaternion(camera.quaternion);
       light.position.copy(camera.position)
-        .addScaledVector(forward, 42)
-        .add(new THREE.Vector3(0, 46, 0));
+        .addScaledVector(scratchForward, 42)
+        .add(offset);
     },
     dispose() {
       scene.remove(light);

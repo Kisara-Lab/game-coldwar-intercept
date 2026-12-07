@@ -7,7 +7,6 @@ const FIELDS = 3;
 const ELEMENTS = SIZE * SIZE * FRAMES * FIELDS;
 
 export async function createWebGpuOceanSpectrum(device: any): Promise<OceanSpectrumAtlas> {
-  device.pushErrorScope("validation");
   const usage = (globalThis as any).GPUBufferUsage;
   const textureUsage = (globalThis as any).GPUTextureUsage;
   const mapMode = (globalThis as any).GPUMapMode;
@@ -22,7 +21,12 @@ export async function createWebGpuOceanSpectrum(device: any): Promise<OceanSpect
     format: "rgba8unorm",
     usage: textureUsage.STORAGE_BINDING | textureUsage.COPY_SRC,
   });
-  const module = device.createShaderModule({ code: `
+  let readback: any = null;
+  let scopeOpen = false;
+  device.pushErrorScope("validation");
+  scopeOpen = true;
+  try {
+    const module = device.createShaderModule({ code: `
     const N:u32=${SIZE}u;const FRAMES:u32=${FRAMES}u;const FIELDS:u32=${FIELDS}u;
     const PI:f32=3.14159265359;const TAU:f32=6.28318530718;
     struct Params{stage:u32,axis:u32,source:u32,pad:u32};
@@ -40,59 +44,77 @@ export async function createWebGpuOceanSpectrum(device: any): Promise<OceanSpect
     fn checker(x:u32,y:u32)->f32{return select(1.,-1.,((x+y)&1u)==1u);}
     @compute @workgroup_size(8,8) fn pack(@builtin(global_invocation_id) id:vec3<u32>){if(id.x>=N||id.y>=N||id.z>=FRAMES){return;}let frameBase=id.z*FIELDS*N*N;let i=id.y*N+id.x;let left=id.y*N+(id.x+N-1u)%N;let right=id.y*N+(id.x+1u)%N;let down=((id.y+N-1u)%N)*N+id.x;let up=((id.y+1u)%N)*N+id.x;let norm=1./f32(N*N);let sign=checker(id.x,id.y);let dx=a[frameBase+i].x*norm*sign;let dz=a[frameBase+N*N+i].x*norm*sign;let h=a[frameBase+2u*N*N+i].x*norm*sign;let scale=32.*f32(N)/(2.*420.);let dxdx=(a[frameBase+right].x*checker(id.x+1u,id.y)-a[frameBase+left].x*checker(id.x+N-1u,id.y))*norm*scale;let dxdz=(a[frameBase+up].x*checker(id.x,id.y+1u)-a[frameBase+down].x*checker(id.x,id.y+N-1u))*norm*scale;let dzdx=(a[frameBase+N*N+right].x*checker(id.x+1u,id.y)-a[frameBase+N*N+left].x*checker(id.x+N-1u,id.y))*norm*scale;let dzdz=(a[frameBase+N*N+up].x*checker(id.x,id.y+1u)-a[frameBase+N*N+down].x*checker(id.x,id.y+N-1u))*norm*scale;let jacobian=(1.+dxdx)*(1.+dzdz)-dxdz*dzdx;textureStore(atlas,vec2<i32>(i32(id.x),i32(id.z*N+id.y)),vec4<f32>(clamp(.5+dx*15.686,0.,1.),clamp(.5+dz*15.686,0.,1.),clamp(.5+h*18.039,0.,1.),clamp((1.-jacobian)*1.65,0.,1.)));}
   ` });
-  const bindGroupLayout = device.createBindGroupLayout({ entries: [
-    { binding: 0, visibility: 4, buffer: { type: "storage" } },
-    { binding: 1, visibility: 4, buffer: { type: "storage" } },
-    { binding: 2, visibility: 4, buffer: { type: "uniform" } },
-    { binding: 3, visibility: 4, storageTexture: { access: "write-only", format: "rgba8unorm", viewDimension: "2d" } },
-  ] });
-  const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
-  const initPipeline = device.createComputePipeline({ layout: pipelineLayout, compute: { module, entryPoint: "initialize" } });
-  const butterflyPipeline = device.createComputePipeline({ layout: pipelineLayout, compute: { module, entryPoint: "butterfly" } });
-  const packPipeline = device.createComputePipeline({ layout: pipelineLayout, compute: { module, entryPoint: "pack" } });
-  const bindGroups = parameterBuffers.map((parameterBuffer) => device.createBindGroup({
-    layout: bindGroupLayout,
-    entries: [
-      { binding: 0, resource: { buffer: buffers[0] } },
-      { binding: 1, resource: { buffer: buffers[1] } },
-      { binding: 2, resource: { buffer: parameterBuffer } },
-      { binding: 3, resource: atlasGpu.createView() },
-    ],
-  }));
-  const encoder = device.createCommandEncoder();
-  let pass = encoder.beginComputePass();
-  pass.setPipeline(initPipeline); pass.setBindGroup(0, bindGroups[0]); pass.dispatchWorkgroups(Math.ceil(SIZE * SIZE * FRAMES / 64)); pass.end();
-  let source = 0;
-  let parameterIndex = 1;
-  for (let axis = 0; axis < 2; axis++) for (let stage = 0; stage < 6; stage++) {
-    device.queue.writeBuffer(parameterBuffers[parameterIndex], 0, new Uint32Array([stage, axis, source, 0]));
-    pass = encoder.beginComputePass(); pass.setPipeline(butterflyPipeline); pass.setBindGroup(0, bindGroups[parameterIndex]); pass.dispatchWorkgroups(Math.ceil(ELEMENTS / 64)); pass.end();
-    parameterIndex++;
-    source ^= 1;
-  }
-  pass = encoder.beginComputePass(); pass.setPipeline(packPipeline); pass.setBindGroup(0, bindGroups[0]); pass.dispatchWorkgroups(SIZE / 8, SIZE / 8, FRAMES); pass.end();
-  const bytesPerRow = SIZE * 4;
-  const readback = device.createBuffer({ size: bytesPerRow * SIZE * FRAMES, usage: usage.COPY_DST | usage.MAP_READ });
-  encoder.copyTextureToBuffer({ texture: atlasGpu }, { buffer: readback, bytesPerRow, rowsPerImage: SIZE * FRAMES }, [SIZE, SIZE * FRAMES, 1]);
-  device.queue.submit([encoder.finish()]);
-  await device.queue.onSubmittedWorkDone();
-  const validationError = await device.popErrorScope();
-  if (validationError) throw new Error(`WebGPU ocean FFT validation failed: ${validationError.message}`);
-  await readback.mapAsync(mapMode.READ);
-  const pixels = new Uint8Array(readback.getMappedRange()).slice();
-  readback.unmap(); readback.destroy(); atlasGpu.destroy(); parameterBuffers.forEach((buffer) => buffer.destroy()); buffers.forEach((buffer) => buffer.destroy());
-  const texture = new THREE.DataTexture(pixels, SIZE, SIZE * FRAMES, THREE.RGBAFormat);
-  texture.wrapS = THREE.RepeatWrapping; texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.minFilter = THREE.LinearFilter; texture.magFilter = THREE.LinearFilter;
-  texture.colorSpace = THREE.NoColorSpace; texture.needsUpdate = true;
-  texture.name = "WebGPU Tessendorf FFT ocean spectrum atlas";
-  const ranges = Array.from({ length: 4 }, (_, channel) => {
-    let minimum = 255, maximum = 0;
-    for (let index = channel; index < pixels.length; index += 4) {
-      minimum = Math.min(minimum, pixels[index]); maximum = Math.max(maximum, pixels[index]);
+    const bindGroupLayout = device.createBindGroupLayout({ entries: [
+      { binding: 0, visibility: 4, buffer: { type: "storage" } },
+      { binding: 1, visibility: 4, buffer: { type: "storage" } },
+      { binding: 2, visibility: 4, buffer: { type: "uniform" } },
+      { binding: 3, visibility: 4, storageTexture: { access: "write-only", format: "rgba8unorm", viewDimension: "2d" } },
+    ] });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
+    const initPipeline = device.createComputePipeline({ layout: pipelineLayout, compute: { module, entryPoint: "initialize" } });
+    const butterflyPipeline = device.createComputePipeline({ layout: pipelineLayout, compute: { module, entryPoint: "butterfly" } });
+    const packPipeline = device.createComputePipeline({ layout: pipelineLayout, compute: { module, entryPoint: "pack" } });
+    const bindGroups = parameterBuffers.map((parameterBuffer) => device.createBindGroup({
+      layout: bindGroupLayout,
+      entries: [
+        { binding: 0, resource: { buffer: buffers[0] } },
+        { binding: 1, resource: { buffer: buffers[1] } },
+        { binding: 2, resource: { buffer: parameterBuffer } },
+        { binding: 3, resource: atlasGpu.createView() },
+      ],
+    }));
+    const encoder = device.createCommandEncoder();
+    let pass = encoder.beginComputePass();
+    pass.setPipeline(initPipeline); pass.setBindGroup(0, bindGroups[0]); pass.dispatchWorkgroups(Math.ceil(SIZE * SIZE * FRAMES / 64)); pass.end();
+    let source = 0;
+    let parameterIndex = 1;
+    for (let axis = 0; axis < 2; axis++) for (let stage = 0; stage < 6; stage++) {
+      device.queue.writeBuffer(parameterBuffers[parameterIndex], 0, new Uint32Array([stage, axis, source, 0]));
+      pass = encoder.beginComputePass(); pass.setPipeline(butterflyPipeline); pass.setBindGroup(0, bindGroups[parameterIndex]); pass.dispatchWorkgroups(Math.ceil(ELEMENTS / 64)); pass.end();
+      parameterIndex++;
+      source ^= 1;
     }
-    return `${minimum}-${maximum}`;
-  });
-  texture.userData.channelRanges = ranges.join("/");
-  return { texture, frames: FRAMES, resolution: SIZE };
+    pass = encoder.beginComputePass(); pass.setPipeline(packPipeline); pass.setBindGroup(0, bindGroups[0]); pass.dispatchWorkgroups(SIZE / 8, SIZE / 8, FRAMES); pass.end();
+    const bytesPerRow = SIZE * 4;
+    readback = device.createBuffer({ size: bytesPerRow * SIZE * FRAMES, usage: usage.COPY_DST | usage.MAP_READ });
+    encoder.copyTextureToBuffer({ texture: atlasGpu }, { buffer: readback, bytesPerRow, rowsPerImage: SIZE * FRAMES }, [SIZE, SIZE * FRAMES, 1]);
+    device.queue.submit([encoder.finish()]);
+    await device.queue.onSubmittedWorkDone();
+    scopeOpen = false;
+    const validationError = await device.popErrorScope();
+    if (validationError) throw new Error(`WebGPU ocean FFT validation failed: ${validationError.message}`);
+    let mapped = false;
+    let pixels: Uint8Array;
+    try {
+      await readback.mapAsync(mapMode.READ);
+      mapped = true;
+      pixels = new Uint8Array(readback.getMappedRange()).slice();
+    } finally {
+      if (mapped) {
+        try { readback.unmap(); } catch {}
+      }
+    }
+    const texture = new THREE.DataTexture(pixels, SIZE, SIZE * FRAMES, THREE.RGBAFormat);
+    texture.wrapS = THREE.RepeatWrapping; texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.minFilter = THREE.LinearFilter; texture.magFilter = THREE.LinearFilter;
+    texture.colorSpace = THREE.NoColorSpace; texture.needsUpdate = true;
+    texture.name = "WebGPU Tessendorf FFT ocean spectrum atlas";
+    const ranges = Array.from({ length: 4 }, (_, channel) => {
+      let minimum = 255, maximum = 0;
+      for (let index = channel; index < pixels.length; index += 4) {
+        minimum = Math.min(minimum, pixels[index]); maximum = Math.max(maximum, pixels[index]);
+      }
+      return `${minimum}-${maximum}`;
+    });
+    texture.userData.channelRanges = ranges.join("/");
+    return { texture, frames: FRAMES, resolution: SIZE };
+  } finally {
+    if (scopeOpen) {
+      await device.popErrorScope().catch(() => null);
+    }
+    readback?.destroy();
+    atlasGpu.destroy();
+    parameterBuffers.forEach((buffer) => buffer.destroy());
+    buffers.forEach((buffer) => buffer.destroy());
+  }
 }

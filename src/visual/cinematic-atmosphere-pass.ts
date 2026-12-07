@@ -44,6 +44,7 @@ export function createCinematicAtmospherePass() {
   neutralFroxel.needsUpdate = true;
   const neutralCluster = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1, THREE.RGBAFormat);
   neutralCluster.needsUpdate = true;
+  const cinematicLut = createCinematicLut(lutSize);
   const pass = new ShaderPass({
     uniforms: {
       tDiffuse: { value: null },
@@ -51,7 +52,7 @@ export function createCinematicAtmospherePass() {
       godRayStrength: { value: 0 },
       chromaticAberration: { value: 0 },
       resolution: { value: new THREE.Vector2(1, 1) },
-      cinematicLut: { value: createCinematicLut(lutSize) },
+      cinematicLut: { value: cinematicLut },
       lutSize: { value: lutSize },
       ultraScatter: { value: neutralScatter },
       ultraScatterMix: { value: 0 },
@@ -67,7 +68,7 @@ export function createCinematicAtmospherePass() {
     vertexShader: `varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
     fragmentShader: `
       precision highp float;varying vec2 vUv;uniform sampler2D tDiffuse;uniform sampler2D cinematicLut;uniform sampler2D ultraScatter;uniform sampler2D froxelAtlas;uniform sampler2D clusteredAtlas;uniform sampler2D tDepth;uniform vec2 sunPosition;uniform float godRayStrength;uniform float chromaticAberration;uniform vec2 resolution;uniform float lutSize;uniform float ultraScatterMix;uniform float ultraTime;uniform float cameraNear;uniform float cameraFar;uniform float froxelMix;uniform float clusteredMix;
-      vec3 sampleChromatic(vec2 uv){vec2 direction=normalize(uv-.5)/resolution;float shift=chromaticAberration*4.;return vec3(texture2D(tDiffuse,uv+direction*shift).r,texture2D(tDiffuse,uv).g,texture2D(tDiffuse,uv-direction*shift).b);}
+      vec3 sampleChromatic(vec2 uv){vec2 deltaUv=uv-.5;float dist=length(deltaUv);vec2 direction=(dist>1e-5?deltaUv/dist:vec2(0.))/resolution;float shift=chromaticAberration*4.;return vec3(texture2D(tDiffuse,uv+direction*shift).r,texture2D(tDiffuse,uv).g,texture2D(tDiffuse,uv-direction*shift).b);}
       vec3 sampleLut(vec3 color){color=clamp(color,0.,1.);float blue=color.b*(lutSize-1.);float slice0=floor(blue),slice1=min(lutSize-1.,slice0+1.);float x0=(slice0*lutSize+color.r*(lutSize-1.)+.5)/(lutSize*lutSize);float x1=(slice1*lutSize+color.r*(lutSize-1.)+.5)/(lutSize*lutSize);float y=(color.g*(lutSize-1.)+.5)/lutSize;return mix(texture2D(cinematicLut,vec2(x0,y)).rgb,texture2D(cinematicLut,vec2(x1,y)).rgb,fract(blue));}
       float transmission(vec3 sampleColor){float luminance=dot(sampleColor,vec3(.2126,.7152,.0722));return smoothstep(.28,.78,luminance);}
       float viewDistance(float depth){float viewZ=(cameraNear*cameraFar)/((cameraFar-cameraNear)*depth-cameraFar);return max(0.,-viewZ);}
@@ -82,9 +83,30 @@ export function createCinematicAtmospherePass() {
     `,
   });
   pass.enabled = false;
+  for (const [key, canonical] of [
+    ["cinematicLut", cinematicLut],
+    ["ultraScatter", neutralScatter],
+    ["froxelAtlas", neutralFroxel],
+    ["clusteredAtlas", neutralCluster],
+  ] as const) {
+    const cloned = pass.uniforms[key].value as THREE.Texture | null;
+    if (cloned && cloned !== canonical) cloned.dispose();
+    pass.uniforms[key].value = canonical;
+  }
   neutralScatterByPass.set(pass, neutralScatter);
   neutralFroxelByPass.set(pass, neutralFroxel);
   neutralClusterByPass.set(pass, neutralCluster);
+  const baseDispose = pass.dispose.bind(pass);
+  pass.dispose = () => {
+    cinematicLut.dispose();
+    neutralScatterByPass.get(pass)?.dispose();
+    neutralFroxelByPass.get(pass)?.dispose();
+    neutralClusterByPass.get(pass)?.dispose();
+    neutralScatterByPass.delete(pass);
+    neutralFroxelByPass.delete(pass);
+    neutralClusterByPass.delete(pass);
+    baseDispose();
+  };
   return pass;
 }
 

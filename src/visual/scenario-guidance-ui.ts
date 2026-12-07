@@ -1,5 +1,6 @@
 import type { GuidanceFocus, ScenarioDocument, ScenarioForceDefinition, ScenarioVec3 } from "../scenario-system/types";
 import type { ScenarioGuidanceMode, ScenarioGuidanceSnapshot } from "../scenario-system/guidance-runtime";
+import { resolveWorldUnitsPerKm } from "../scenario-system/world-scale";
 
 const STORAGE_KEY = "cwi.scenario-guidance-mode";
 const MODES: readonly ScenarioGuidanceMode[] = ["full", "critical", "off"];
@@ -36,6 +37,44 @@ export class ScenarioGuidanceUi {
   private themePlaying: boolean;
   private renderedCueKey = "";
   private activeFocus: GuidanceFocus | undefined;
+  private previousFocus: HTMLElement | null = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  private readonly onKeyDown = (event: KeyboardEvent) => {
+    if (!this.briefingOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (this.dossierOpen) this.setDossierOpen(false);
+      else this.closeBriefing();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const container = this.dossierOpen
+      ? this.briefing.querySelector<HTMLElement>(".scenario-dossier")
+      : this.briefing;
+    if (!container) return;
+    const focusables = Array.from(
+      container.querySelectorAll<HTMLElement>("button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])"),
+    ).filter((element) => this.dossierOpen || !element.closest(".scenario-dossier"));
+    if (!focusables.length) {
+      event.preventDefault();
+      container.focus();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!active || !container.contains(active) || (!this.dossierOpen && active.closest(".scenario-dossier"))) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+      return;
+    }
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   constructor(readonly scenario: ScenarioDocument, private options: ScenarioGuidanceUiOptions = {}) {
     this.mode = ScenarioGuidanceUi.loadMode();
@@ -44,7 +83,7 @@ export class ScenarioGuidanceUi {
     this.root = document.createElement("div");
     this.root.className = "scenario-guidance-root";
     const runtimeScore = scenario.guidance.soundtrack ? `<label class="runtime-score">SCORE <button type="button" data-runtime-score aria-pressed="${this.scoreEnabled}">${this.scoreEnabled ? "ON" : "OFF"}</button></label>` : "";
-    this.root.innerHTML = `<section class="scenario-briefing" role="dialog" aria-modal="true"></section><aside class="scenario-cue" aria-live="polite"></aside><aside class="scenario-phase-hud"><b data-phase></b><span data-task></span><small data-contact></small><label>GUIDANCE <select data-runtime-mode>${MODES.map((mode) => `<option value="${mode}">${modeLabel(mode)}</option>`).join("")}</select></label>${runtimeScore}</aside>`;
+    this.root.innerHTML = `<section class="scenario-briefing" role="dialog" aria-modal="true" aria-labelledby="scenario-briefing-title" tabindex="-1"></section><aside class="scenario-cue" aria-live="polite"></aside><aside class="scenario-phase-hud"><b data-phase></b><span data-task></span><small data-contact></small><label>GUIDANCE <select data-runtime-mode>${MODES.map((mode) => `<option value="${mode}">${modeLabel(mode)}</option>`).join("")}</select></label>${runtimeScore}</aside>`;
     this.briefing = this.root.querySelector(".scenario-briefing")!;
     this.cue = this.root.querySelector(".scenario-cue")!;
     this.hud = this.root.querySelector(".scenario-phase-hud")!;
@@ -66,7 +105,9 @@ export class ScenarioGuidanceUi {
     });
     (options.parent ?? document.body).append(this.root);
     this.renderBriefing();
+    document.addEventListener("keydown", this.onKeyDown);
     this.options.onModalLockChange?.(true);
+    (this.briefing.querySelector<HTMLElement>("[data-begin]") ?? this.briefing).focus();
   }
 
   static loadMode(): ScenarioGuidanceMode {
@@ -115,9 +156,11 @@ export class ScenarioGuidanceUi {
   closeBriefing() {
     if (!this.briefingOpen) return;
     this.briefingOpen = false;
+    this.dossierOpen = false;
     this.briefing.classList.add("closed");
     this.options.onModalLockChange?.(false);
     this.options.onBriefingClosed?.();
+    if (this.previousFocus?.isConnected) this.previousFocus.focus();
   }
 
   private setDossierOpen(open: boolean) {
@@ -133,7 +176,8 @@ export class ScenarioGuidanceUi {
     for (const button of this.root.querySelectorAll<HTMLElement>("[data-score-toggle]")) {
       button.classList.toggle("enabled", this.scoreEnabled);
       button.setAttribute("aria-pressed", String(this.scoreEnabled));
-      button.childNodes[0].textContent = this.scoreEnabled ? "SCORE ON" : "ENABLE SCORE";
+      const label = button.querySelector("b");
+      if (label) label.textContent = this.scoreEnabled ? "SCORE ON" : "ENABLE SCORE";
     }
     for (const button of this.root.querySelectorAll<HTMLElement>("[data-runtime-score]")) {
       button.setAttribute("aria-pressed", String(this.scoreEnabled));
@@ -153,6 +197,7 @@ export class ScenarioGuidanceUi {
   }
 
   destroy() {
+    document.removeEventListener("keydown", this.onKeyDown);
     if (this.briefingOpen) this.options.onModalLockChange?.(false);
     this.briefingOpen = false;
     this.root.remove();
@@ -163,10 +208,10 @@ export class ScenarioGuidanceUi {
     const section = (title: string, values: readonly string[]) => `<section><h3>${title}</h3><ul>${values.map((value) => `<li>${this.escape(value)}</li>`).join("")}</ul></section>`;
     const sourceBadge = this.scenario.metadata.builtIn ? "BUILT-IN SCENARIO" : "IMPORTED SCENARIO / LOCAL DATA";
     const dossierButton = briefing.dossier ? `<button type="button" data-dossier-open aria-expanded="${this.dossierOpen}">READ INTELLIGENCE DOSSIER</button>` : "";
-    const scoreButton = this.scenario.guidance.soundtrack ? `<button type="button" data-score-toggle class="${this.scoreEnabled ? "enabled" : ""}" aria-pressed="${this.scoreEnabled}">${this.scoreEnabled ? "SCORE ON" : "ENABLE SCORE"}<small>${this.escape(this.scenario.guidance.soundtrack.title)}</small></button>` : "";
+    const scoreButton = this.scenario.guidance.soundtrack ? `<button type="button" data-score-toggle class="${this.scoreEnabled ? "enabled" : ""}" aria-pressed="${this.scoreEnabled}"><b>${this.scoreEnabled ? "SCORE ON" : "ENABLE SCORE"}</b><small>${this.escape(this.scenario.guidance.soundtrack.title)}</small></button>` : "";
     const theme = this.scenario.guidance.soundtrack?.theme;
     const themeButton = theme ? `<button type="button" data-theme-toggle class="${this.themePlaying ? "playing" : ""}" aria-pressed="${this.themePlaying}"><b>${this.themePlaying ? "PAUSE THEME" : "PLAY THEME"}</b><small>${this.escape(theme.title)} / ${formatTime(theme.durationSeconds)}</small></button>` : "";
-    this.briefing.innerHTML = `<header><div><small>${this.escape(this.scenario.metadata.region)} / ${this.scenario.metadata.year}</small><h2>${this.escape(this.scenario.metadata.title)}</h2><p>${this.escape(this.scenario.metadata.subtitle ?? this.scenario.metadata.description)}</p></div><span class="scenario-source ${this.scenario.metadata.builtIn ? "built-in" : "imported"}">${sourceBadge}</span></header><div class="scenario-briefing-layout"><main>${this.renderTheaterMap()}<div class="scenario-briefing-grid">${section("STRATEGIC BACKGROUND", briefing.strategicBackground)}${section("SCENARIO FEATURES", briefing.features)}${section("CONTROLS", briefing.controls)}</div></main><aside>${this.renderMissionCards()}${this.renderForceEstimate()}${this.renderTimeline()}${section("INTELLIGENCE NOTES", briefing.intelligenceEstimate)}</aside></div><footer><div class="scenario-seed"><small>SCENARIO SEED</small><b>${this.scenario.simulation.seed}</b><span>DETERMINISTIC / REPLAYABLE</span></div>${dossierButton}${themeButton}${scoreButton}<button type="button" data-regenerate>GENERATE NEW SITUATION</button><label>GUIDANCE <select data-mode>${MODES.map((mode) => `<option value="${mode}"${mode === this.mode ? " selected" : ""}>${modeLabel(mode)}</option>`).join("")}</select></label><button type="button" data-begin>BEGIN OBSERVATION</button></footer>${this.renderDossier()}`;
+    this.briefing.innerHTML = `<header><div><small>${this.escape(this.scenario.metadata.region)} / ${this.scenario.metadata.year}</small><h2 id="scenario-briefing-title">${this.escape(this.scenario.metadata.title)}</h2><p>${this.escape(this.scenario.metadata.subtitle ?? this.scenario.metadata.description)}</p></div><span class="scenario-source ${this.scenario.metadata.builtIn ? "built-in" : "imported"}">${sourceBadge}</span></header><div class="scenario-briefing-layout"><main>${this.renderTheaterMap()}<div class="scenario-briefing-grid">${section("STRATEGIC BACKGROUND", briefing.strategicBackground)}${section("SCENARIO FEATURES", briefing.features)}${section("CONTROLS", briefing.controls)}</div></main><aside>${this.renderMissionCards()}${this.renderForceEstimate()}${this.renderTimeline()}${section("INTELLIGENCE NOTES", briefing.intelligenceEstimate)}</aside></div><footer><div class="scenario-seed"><small>SCENARIO SEED</small><b>${this.scenario.simulation.seed}</b><span>DETERMINISTIC / REPLAYABLE</span></div>${dossierButton}${themeButton}${scoreButton}<button type="button" data-regenerate>GENERATE NEW SITUATION</button><label>GUIDANCE <select data-mode>${MODES.map((mode) => `<option value="${mode}"${mode === this.mode ? " selected" : ""}>${modeLabel(mode)}</option>`).join("")}</select></label><button type="button" data-begin>BEGIN OBSERVATION</button></footer>${this.renderDossier()}`;
     this.briefing.querySelector<HTMLSelectElement>("[data-mode]")?.addEventListener("change", (event) => this.setMode((event.currentTarget as HTMLSelectElement).value as ScenarioGuidanceMode));
     this.briefing.querySelector<HTMLElement>("[data-begin]")?.addEventListener("click", () => this.closeBriefing());
     this.briefing.querySelector<HTMLElement>("[data-dossier-open]")?.addEventListener("click", () => this.setDossierOpen(true));
@@ -201,8 +246,12 @@ export class ScenarioGuidanceUi {
     const ships = blue.filter((force) => force.kind === "ship").length;
     const aircraft = blue.reduce((sum, force) => sum + (force.kind === "air-formation" ? force.count : 0), 0);
     const bombers = this.scenario.forces.reduce((sum, force) => sum + (force.side === "red" && force.kind === "air-formation" && force.mission === "anti-ship" ? force.count : 0), 0);
-    const low = Math.max(2, Math.floor(bombers / 2) * 2), high = Math.max(low + 2, Math.ceil(bombers / 2) * 2 + 2);
-    return `<section class="briefing-forces"><h3>ORDER OF BATTLE</h3><div><span>BLUE CONFIRMED<b>${ships} SURFACE / ${aircraft} AIRCRAFT</b></span><span>RED ESTIMATE<b>BADGER GROUP ${low}-${high}</b><small>FIGHTER ESCORT PROBABLE / AEW POSSIBLE</small></span></div></section>`;
+    let redEstimate = `<b>NO BOMBER RAID DETECTED</b><small>SURFACE / RECON THREAT POSSIBLE</small>`;
+    if (bombers > 0) {
+      const low = Math.max(2, Math.floor(bombers / 2) * 2), high = Math.max(low + 2, Math.ceil(bombers / 2) * 2 + 2);
+      redEstimate = `<b>BADGER GROUP ${low}-${high}</b><small>FIGHTER ESCORT PROBABLE / AEW POSSIBLE</small>`;
+    }
+    return `<section class="briefing-forces"><h3>ORDER OF BATTLE</h3><div><span>BLUE CONFIRMED<b>${ships} SURFACE / ${aircraft} AIRCRAFT</b></span><span>RED ESTIMATE${redEstimate}</span></div></section>`;
   }
 
   private renderTimeline() {
@@ -218,17 +267,18 @@ export class ScenarioGuidanceUi {
     const zones = this.scenario.zones.filter((zone) => zone.visibleInBriefing);
     const points: ScenarioVec3[] = [...friendly.map((force) => force.position), ...routes.flatMap((route) => route.points.map((point) => point.position)), ...zones.map((zone) => zone.center)];
     if (!points.length) return "";
+    const worldUnitsPerKm = resolveWorldUnitsPerKm(this.scenario.simulation.worldUnitsPerKm);
     const xs = points.map((point) => point[0]), zs = points.map((point) => point[2]), margin = 180;
     const minX = Math.min(...xs) - margin, maxX = Math.max(...xs) + margin, minZ = Math.min(...zs) - margin, maxZ = Math.max(...zs) + margin;
     const width = 820, height = 360, pad = 28;
     const scale = Math.min((width - pad * 2) / Math.max(1, maxX - minX), (height - pad * 2) / Math.max(1, maxZ - minZ));
     const offsetX = (width - (maxX - minX) * scale) / 2, offsetY = (height - (maxZ - minZ) * scale) / 2;
     const project = (position: ScenarioVec3) => [offsetX + (position[0] - minX) * scale, height - offsetY - (position[2] - minZ) * scale] as const;
-    const routeSvg = routes.map((route) => `<polyline class="route ${route.kind}" points="${route.points.map((point) => project(point.position).join(",")).join(" ")}"/>`).join("");
+    const routeSvg = routes.map((route) => `<polyline class="route ${this.escape(route.kind)}" points="${route.points.map((point) => project(point.position).join(",")).join(" ")}"/>`).join("");
     const zoneSvg = zones.map((zone) => {
       const [x, y] = project(zone.center), radius = Math.max(7, zone.radius * scale);
-      if (zone.kind === "threat-estimate") return `<g class="zone threat-estimate"><circle class="estimate-outer" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${radius.toFixed(1)}"/><circle class="estimate-core" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(radius * .52).toFixed(1)}"/><path class="threat-axis" d="M ${(x + radius * .55).toFixed(1)} ${(y + radius * .5).toFixed(1)} L ${(x - radius * .55).toFixed(1)} ${(y - radius * .5).toFixed(1)}"/><text x="${(x + radius + 4).toFixed(1)}" y="${y.toFixed(1)}">POSSIBLE RED AIR ACTIVITY</text><text class="confidence" x="${(x + radius + 4).toFixed(1)}" y="${(y + 11).toFixed(1)}">CONFIDENCE MODERATE / ±${Math.round(zone.radius / this.scenario.simulation.worldUnitsPerKm)} KM</text></g>`;
-      return `<g class="zone ${zone.kind}"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${radius.toFixed(1)}"/><text x="${(x + radius + 4).toFixed(1)}" y="${y.toFixed(1)}">${this.escape(zone.id.replaceAll("-", " ").toUpperCase())}</text></g>`;
+      if (zone.kind === "threat-estimate") return `<g class="zone threat-estimate"><circle class="estimate-outer" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${radius.toFixed(1)}"/><circle class="estimate-core" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${(radius * .52).toFixed(1)}"/><path class="threat-axis" d="M ${(x + radius * .55).toFixed(1)} ${(y + radius * .5).toFixed(1)} L ${(x - radius * .55).toFixed(1)} ${(y - radius * .5).toFixed(1)}"/><text x="${(x + radius + 4).toFixed(1)}" y="${y.toFixed(1)}">POSSIBLE RED AIR ACTIVITY</text><text class="confidence" x="${(x + radius + 4).toFixed(1)}" y="${(y + 11).toFixed(1)}">CONFIDENCE MODERATE / ±${Math.round(zone.radius / worldUnitsPerKm)} KM</text></g>`;
+      return `<g class="zone ${this.escape(zone.kind)}"><circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${radius.toFixed(1)}"/><text x="${(x + radius + 4).toFixed(1)}" y="${y.toFixed(1)}">${this.escape(zone.id.replaceAll("-", " ").toUpperCase())}</text></g>`;
     }).join("");
     const forceSvg = friendly.map((force: ScenarioForceDefinition, index) => {
       const [x, y] = project(force.position), radians = force.headingDeg * Math.PI / 180;
@@ -236,7 +286,7 @@ export class ScenarioGuidanceUi {
       const symbol = force.kind === "ship" ? "◆" : force.mission === "aew" ? "◉" : "▲";
       return `<g class="friendly"><line x1="${x.toFixed(1)}" y1="${y.toFixed(1)}" x2="${hx.toFixed(1)}" y2="${hy.toFixed(1)}"/><text class="symbol" x="${x.toFixed(1)}" y="${(y + 4).toFixed(1)}">${symbol}</text><text x="${(x + 11).toFixed(1)}" y="${(y + (index % 2 ? 14 : -9)).toFixed(1)}">${this.escape(force.id.toUpperCase())}</text></g>`;
     }).join("");
-    const scaleKm = Math.max(10, Math.round(76 / scale / this.scenario.simulation.worldUnitsPerKm / 10) * 10);
+    const scaleKm = Math.max(10, Math.round(76 / scale / worldUnitsPerKm / 10) * 10);
     return `<section class="scenario-theater-map"><header><div><b>PRE-MISSION THEATER PICTURE</b><small>FRIENDLY POSITIONS / PLANNED ROUTES / ESTIMATED THREAT AREAS</small></div><span>TRUE NORTH ↑</span></header><svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Pre-mission theater map"><defs><pattern id="scenario-grid" width="41" height="36" patternUnits="userSpaceOnUse"><path d="M 41 0 L 0 0 0 36"/></pattern><radialGradient id="threat-probability"><stop offset="0" stop-color="#b85344" stop-opacity=".32"/><stop offset=".55" stop-color="#a34e43" stop-opacity=".14"/><stop offset="1" stop-color="#8b413a" stop-opacity=".02"/></radialGradient><marker id="threat-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 Z" fill="#b66657"/></marker></defs><rect width="${width}" height="${height}" class="map-background"/><rect width="${width}" height="${height}" fill="url(#scenario-grid)"/>${zoneSvg}${routeSvg}${forceSvg}<g class="map-scale"><path d="M 34 ${height - 24} h 76"/><text x="34" y="${height - 30}">${scaleKm} KM</text></g></svg><footer><span><i class="blue"></i> FRIENDLY TRUE POSITION</span><span><i class="route-key"></i> PLANNED ROUTE</span><span><i class="estimate"></i> ESTIMATED ACTIVITY / NOT LIVE TRUTH</span><span>INTEL AGE 46 MIN / CONFIDENCE MODERATE</span></footer></section>`;
   }
 

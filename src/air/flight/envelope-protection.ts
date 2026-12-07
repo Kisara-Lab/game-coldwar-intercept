@@ -30,10 +30,10 @@ export function protectFlightEnvelope(input: {
           -4,
           input.performance.criticalAngleOfAttackDeg * 0.9,
         ),
-    loadFactor: groundRecovery
-      ? Math.max(1.8, input.requestedLoadFactor)
-      : recovery
-        ? Math.min(1, input.requestedLoadFactor)
+    loadFactor: recovery
+      ? Math.min(1, input.requestedLoadFactor)
+      : groundRecovery
+        ? Math.min(input.availableLoadFactor, Math.max(1.8, input.requestedLoadFactor))
         : clamp(input.requestedLoadFactor, 0.25, input.availableLoadFactor),
   };
 }

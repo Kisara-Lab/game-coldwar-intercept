@@ -17,17 +17,18 @@ export function registerAssetDetailLod(root: THREE.Object3D, registration: Asset
   root.userData.assetDetailLod = registration;
 }
 
+const scratchWorldPosition = new THREE.Vector3();
+
 export function updateRegisteredAssetDetailLods(
   root: THREE.Object3D,
   cameraPosition: THREE.Vector3,
   quality: AssetDetailQuality = "ultra",
 ) {
-  const worldPosition = new THREE.Vector3();
   root.traverse((object) => {
     const registration = object.userData.assetDetailLod as AssetDetailLodRegistration | undefined;
     if (!registration) return;
-    object.getWorldPosition(worldPosition);
-    const distance = worldPosition.distanceTo(cameraPosition);
+    object.getWorldPosition(scratchWorldPosition);
+    const distance = scratchWorldPosition.distanceTo(cameraPosition);
     let highVisible = distance < registration.nearDistance;
     let mediumVisible = registration.exclusiveTiers
       ? distance >= registration.nearDistance && distance < registration.mediumDistance

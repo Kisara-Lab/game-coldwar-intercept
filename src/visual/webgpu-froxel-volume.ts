@@ -37,22 +37,25 @@ export async function createWebGpuFroxelVolume(
   volume.type = HalfFloatType;
   volume.minFilter = LinearFilter;
   volume.magFilter = LinearFilter;
-  await renderer.initTextureAsync(volume);
-  const gpuTexture = renderer.backend.get(volume).texture;
-  if (!gpuTexture || gpuTexture.dimension !== "3d" || gpuTexture.format !== "rgba16float") {
-    throw new Error(`Froxel Storage3DTexture initialization failed: ${gpuTexture?.dimension}/${gpuTexture?.format}`);
-  }
+  let paramsBuffer: any = null;
+  let lightsBuffer: any = null;
+  try {
+    await renderer.initTextureAsync(volume);
+    const gpuTexture = renderer.backend.get(volume).texture;
+    if (!gpuTexture || gpuTexture.dimension !== "3d" || gpuTexture.format !== "rgba16float") {
+      throw new Error(`Froxel Storage3DTexture initialization failed: ${gpuTexture?.dimension}/${gpuTexture?.format}`);
+    }
 
-  const usage = (globalThis as any).GPUBufferUsage;
-  const paramsBuffer = device.createBuffer({
-    size: PARAM_FLOATS * Float32Array.BYTES_PER_ELEMENT,
-    usage: usage.UNIFORM | usage.COPY_DST,
-  });
-  const lightsBuffer = device.createBuffer({
-    size: MAX_LIGHTS * LIGHT_FLOATS * Float32Array.BYTES_PER_ELEMENT,
-    usage: usage.STORAGE | usage.COPY_DST,
-  });
-  const shaderModule = device.createShaderModule({ code: `
+    const usage = (globalThis as any).GPUBufferUsage;
+    paramsBuffer = device.createBuffer({
+      size: PARAM_FLOATS * Float32Array.BYTES_PER_ELEMENT,
+      usage: usage.UNIFORM | usage.COPY_DST,
+    });
+    lightsBuffer = device.createBuffer({
+      size: MAX_LIGHTS * LIGHT_FLOATS * Float32Array.BYTES_PER_ELEMENT,
+      usage: usage.STORAGE | usage.COPY_DST,
+    });
+    const shaderModule = device.createShaderModule({ code: `
     struct Params {
       inverseProjection: mat4x4<f32>,
       cameraWorld: mat4x4<f32>,
@@ -133,89 +136,101 @@ export async function createWebGpuFroxelVolume(
 
       textureStore(volume, vec3<i32>(id), vec4<f32>(inscattering, density));
     }`,
-  });
-  const compilationInfo = await shaderModule.getCompilationInfo();
-  const compilationErrors = compilationInfo.messages.filter((message: any) => message.type === "error");
-  if (compilationErrors.length) {
-    throw new Error(compilationErrors.map((message: any) => `${message.lineNum}:${message.linePos} ${message.message}`).join(" | "));
-  }
-  const pipeline = await device.createComputePipelineAsync({
-    layout: "auto",
-    compute: { module: shaderModule, entryPoint: "main" },
-  });
-  const bindGroup = device.createBindGroup({
-    layout: pipeline.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: gpuTexture.createView({ baseMipLevel: 0, mipLevelCount: 1 }) },
-      { binding: 1, resource: { buffer: paramsBuffer } },
-      { binding: 2, resource: { buffer: lightsBuffer } },
-    ],
-  });
-  const params = new Float32Array(PARAM_FLOATS);
-  const lightData = new Float32Array(MAX_LIGHTS * LIGHT_FLOATS);
-  const inverseProjection = new Matrix4();
+    });
+    const compilationInfo = await shaderModule.getCompilationInfo();
+    const compilationErrors = compilationInfo.messages.filter((message: any) => message.type === "error");
+    if (compilationErrors.length) {
+      throw new Error(compilationErrors.map((message: any) => `${message.lineNum}:${message.linePos} ${message.message}`).join(" | "));
+    }
+    const pipeline = await device.createComputePipelineAsync({
+      layout: "auto",
+      compute: { module: shaderModule, entryPoint: "main" },
+    });
+    const bindGroup = device.createBindGroup({
+      layout: pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: gpuTexture.createView({ baseMipLevel: 0, mipLevelCount: 1 }) },
+        { binding: 1, resource: { buffer: paramsBuffer } },
+        { binding: 2, resource: { buffer: lightsBuffer } },
+      ],
+    });
+    const params = new Float32Array(PARAM_FLOATS);
+    const lightData = new Float32Array(MAX_LIGHTS * LIGHT_FLOATS);
+    const inverseProjection = new Matrix4();
 
-  return {
-    texture: volume,
-    width,
-    height,
-    depth,
-    slices: depth,
-    update(camera, lights, timeSeconds) {
-      camera.updateMatrixWorld();
-      inverseProjection.copy(camera.projectionMatrix).invert();
-      params.set(inverseProjection.elements, 0);
-      params.set(camera.matrixWorld.elements, 16);
-      params.set([camera.position.x, camera.position.y, camera.position.z, timeSeconds], 32);
-      const sunLength = Math.hypot(-20, 30, 18);
-      params.set([camera.near, camera.far, -20 / sunLength, 30 / sunLength], 36);
-      params.set([18 / sunLength, Math.min(lights.length, MAX_LIGHTS), 0, 0], 40);
-      lightData.fill(0);
-      lights.slice(0, MAX_LIGHTS).forEach((light, index) => {
-        light.getWorldPosition(worldPosition);
-        const offset = index * LIGHT_FLOATS;
-        lightData.set([worldPosition.x, worldPosition.y, worldPosition.z, light.distance], offset);
-        lightData.set([light.color.r, light.color.g, light.color.b, light.intensity], offset + 4);
-      });
-      device.queue.writeBuffer(paramsBuffer, 0, params);
-      device.queue.writeBuffer(lightsBuffer, 0, lightData);
-      const encoder = device.createCommandEncoder();
-      const computePass = encoder.beginComputePass();
-      computePass.setPipeline(pipeline);
-      computePass.setBindGroup(0, bindGroup);
-      computePass.dispatchWorkgroups(Math.ceil(width / 4), Math.ceil(height / 4), Math.ceil(depth / 4));
-      computePass.end();
-      device.queue.submit([encoder.finish()]);
-    },
-    async readCenter() {
-      const mapMode = (globalThis as any).GPUMapMode;
-      const buffer = device.createBuffer({ size: 256, usage: usage.COPY_DST | usage.MAP_READ });
-      const encoder = device.createCommandEncoder();
-      encoder.copyTextureToBuffer(
-        { texture: gpuTexture, origin: [Math.floor(width / 2), Math.floor(height / 2), Math.floor(depth / 2)] },
-        { buffer, bytesPerRow: 256, rowsPerImage: 1 },
-        [1, 1, 1],
-      );
-      device.queue.submit([encoder.finish()]);
-      await buffer.mapAsync(mapMode.READ);
-      const half = new Uint16Array(buffer.getMappedRange(), 0, 4);
-      const convert = (value: number) => {
-        const sign = (value & 0x8000) ? -1 : 1;
-        const exponent = (value >> 10) & 0x1f;
-        const fraction = value & 0x3ff;
-        if (exponent === 0) return sign * 2 ** -14 * (fraction / 1024);
-        if (exponent === 31) return fraction ? NaN : sign * Infinity;
-        return sign * 2 ** (exponent - 15) * (1 + fraction / 1024);
-      };
-      const result = new Float32Array(Array.from(half, convert));
-      buffer.unmap();
-      buffer.destroy();
-      return result;
-    },
-    dispose() {
-      paramsBuffer.destroy();
-      lightsBuffer.destroy();
-      volume.dispose();
-    },
-  };
+    return {
+      texture: volume,
+      width,
+      height,
+      depth,
+      slices: depth,
+      update(camera, lights, timeSeconds) {
+        camera.updateMatrixWorld();
+        inverseProjection.copy(camera.projectionMatrix).invert();
+        params.set(inverseProjection.elements, 0);
+        params.set(camera.matrixWorld.elements, 16);
+        params.set([camera.position.x, camera.position.y, camera.position.z, timeSeconds], 32);
+        const sunLength = Math.hypot(-20, 30, 18);
+        params.set([camera.near, camera.far, -20 / sunLength, 30 / sunLength], 36);
+        params.set([18 / sunLength, Math.min(lights.length, MAX_LIGHTS), 0, 0], 40);
+        lightData.fill(0);
+        lights.slice(0, MAX_LIGHTS).forEach((light, index) => {
+          light.getWorldPosition(worldPosition);
+          const offset = index * LIGHT_FLOATS;
+          lightData.set([worldPosition.x, worldPosition.y, worldPosition.z, light.distance], offset);
+          lightData.set([light.color.r, light.color.g, light.color.b, light.intensity], offset + 4);
+        });
+        device.queue.writeBuffer(paramsBuffer, 0, params);
+        device.queue.writeBuffer(lightsBuffer, 0, lightData);
+        const encoder = device.createCommandEncoder();
+        const computePass = encoder.beginComputePass();
+        computePass.setPipeline(pipeline);
+        computePass.setBindGroup(0, bindGroup);
+        computePass.dispatchWorkgroups(Math.ceil(width / 4), Math.ceil(height / 4), Math.ceil(depth / 4));
+        computePass.end();
+        device.queue.submit([encoder.finish()]);
+      },
+      async readCenter() {
+        const mapMode = (globalThis as any).GPUMapMode;
+        const buffer = device.createBuffer({ size: 256, usage: usage.COPY_DST | usage.MAP_READ });
+        let mapped = false;
+        try {
+          const encoder = device.createCommandEncoder();
+          encoder.copyTextureToBuffer(
+            { texture: gpuTexture, origin: [Math.floor(width / 2), Math.floor(height / 2), Math.floor(depth / 2)] },
+            { buffer, bytesPerRow: 256, rowsPerImage: 1 },
+            [1, 1, 1],
+          );
+          device.queue.submit([encoder.finish()]);
+          await buffer.mapAsync(mapMode.READ);
+          mapped = true;
+          const half = new Uint16Array(buffer.getMappedRange(), 0, 4);
+          const convert = (value: number) => {
+            const sign = (value & 0x8000) ? -1 : 1;
+            const exponent = (value >> 10) & 0x1f;
+            const fraction = value & 0x3ff;
+            if (exponent === 0) return sign * 2 ** -14 * (fraction / 1024);
+            if (exponent === 31) return fraction ? NaN : sign * Infinity;
+            return sign * 2 ** (exponent - 15) * (1 + fraction / 1024);
+          };
+          return new Float32Array(Array.from(half, convert));
+        } finally {
+          if (mapped) {
+            try { buffer.unmap(); } catch {}
+          }
+          buffer.destroy();
+        }
+      },
+      dispose() {
+        paramsBuffer.destroy();
+        lightsBuffer.destroy();
+        volume.dispose();
+      },
+    };
+  } catch (error) {
+    paramsBuffer?.destroy();
+    lightsBuffer?.destroy();
+    volume.dispose();
+    throw error;
+  }
 }

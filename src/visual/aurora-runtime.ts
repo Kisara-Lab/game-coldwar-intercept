@@ -61,6 +61,18 @@ export function createAuroraRuntime(options: AuroraRuntimeOptions): AuroraRuntim
     return environmental.controlled ? environmental.enabled : input.checked;
   }
 
+  interface SavedEnvironmentState {
+    toneMappingExposure: number;
+    ambientSkyIntensity: number;
+    ambientSkyColor: THREE.Color;
+    ambientSkyGroundColor: THREE.Color;
+    sunIntensity: number;
+    sunColor: THREE.Color;
+    atmosphericFillIntensity: number;
+    fog: THREE.Scene["fog"];
+  }
+  let savedState: SavedEnvironmentState | null = null;
+
   function apply(enabled: boolean) {
     active = enabled;
     environment.setEnabled(enabled);
@@ -68,7 +80,32 @@ export function createAuroraRuntime(options: AuroraRuntimeOptions): AuroraRuntim
     const visualIntensity = environmental.controlled ? environmental.intensity : 1;
     options.highQualityEnvironment.setAuroraMode(enabled, visualIntensity);
     options.ocean.setAuroraMode(enabled, visualIntensity);
-    if (!enabled) return;
+    if (!enabled) {
+      if (savedState) {
+        options.renderer.toneMappingExposure = savedState.toneMappingExposure;
+        options.ambientSky.intensity = savedState.ambientSkyIntensity;
+        options.ambientSky.color.copy(savedState.ambientSkyColor);
+        options.ambientSky.groundColor.copy(savedState.ambientSkyGroundColor);
+        options.sun.intensity = savedState.sunIntensity;
+        options.sun.color.copy(savedState.sunColor);
+        options.atmosphericFill.intensity = savedState.atmosphericFillIntensity;
+        options.scene.fog = savedState.fog;
+        savedState = null;
+      }
+      return;
+    }
+    if (!savedState) {
+      savedState = {
+        toneMappingExposure: options.renderer.toneMappingExposure,
+        ambientSkyIntensity: options.ambientSky.intensity,
+        ambientSkyColor: options.ambientSky.color.clone(),
+        ambientSkyGroundColor: options.ambientSky.groundColor.clone(),
+        sunIntensity: options.sun.intensity,
+        sunColor: options.sun.color.clone(),
+        atmosphericFillIntensity: options.atmosphericFill.intensity,
+        fog: options.scene.fog,
+      };
+    }
     options.renderer.toneMappingExposure = 1.22;
     options.ambientSky.intensity = 0.54;
     options.ambientSky.color.setHex(0x4a8ca0);
@@ -111,6 +148,7 @@ export function createAuroraRuntime(options: AuroraRuntimeOptions): AuroraRuntim
       canvas.dataset.magneticDisturbance = environmental.magneticDisturbance.toFixed(3);
     },
     dispose() {
+      apply(false);
       options.scene.remove(environment.object);
       environment.dispose();
       field.remove();

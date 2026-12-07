@@ -44,6 +44,9 @@ export class HiZScreenSpacePass extends Pass {
   private levelsBuilt = 0;
   private sourceWidth = 1;
   private sourceHeight = 1;
+  private readonly scratchViewport = new THREE.Vector4();
+  private readonly scratchScissor = new THREE.Vector4();
+  private readonly scratchClearColor = new THREE.Color();
 
   constructor(private readonly scene: THREE.Scene, depthTexture: THREE.DepthTexture, private camera: THREE.PerspectiveCamera) {
     super();
@@ -107,7 +110,7 @@ export class HiZScreenSpacePass extends Pass {
             if(conservativeBehind>-.5){
               float fullDepth=texture2D(tDepth,uv).r;vec3 fullPosition=positionFromDepth(uv,fullDepth);float fullBehind=fullPosition.z-point.z;float targetGeometry=texture2D(tGeometryMask,uv).a;
               if(fullBehind>=-.2&&targetGeometry>.25){
-                float lo=previousTravel,hi=travel;for(int refine=0;refine<5;refine++){float mid=(lo+hi)*.5;vec3 probe=origin+ray*mid;vec4 probeClip=projection*vec4(probe,1.);vec2 probeUv=probeClip.xy/probeClip.w*.5+.5;vec3 scenePosition=positionFromDepth(probeUv,texture2D(tDepth,probeUv).r);if(scenePosition.z-probe.z>=0.)hi=mid;else lo=mid;hitUv=probeUv;}
+                float lo=previousTravel,hi=travel;for(int refine=0;refine<5;refine++){float mid=(lo+hi)*.5;vec3 probe=origin+ray*mid;vec4 probeClip=projection*vec4(probe,1.);vec2 probeUv=probeClip.xy/max(probeClip.w,.0001)*.5+.5;vec3 scenePosition=positionFromDepth(probeUv,texture2D(tDepth,probeUv).r);if(scenePosition.z-probe.z>=0.)hi=mid;else lo=mid;hitUv=probeUv;}
                 vec3 finalPoint=origin+ray*hi;vec3 finalScene=positionFromDepth(hitUv,texture2D(tDepth,hitUv).r);float thickness=finalScene.z-finalPoint.z;targetGeometry=texture2D(tGeometryMask,hitUv).a;float edge=min(min(hitUv.x,1.-hitUv.x),min(hitUv.y,1.-hitUv.y));hitConfidence=(1.-smoothstep(.15,3.5,max(thickness,0.)))*smoothstep(.015,.1,edge)*targetGeometry*(1.-float(i)/48.);if(hitConfidence>.02)break;
               }
             }previousTravel=travel;
@@ -171,75 +174,80 @@ export class HiZScreenSpacePass extends Pass {
   render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget) {
     if (!this.requested) return;
     const oldTarget = renderer.getRenderTarget();
-    const oldViewport = renderer.getViewport(new THREE.Vector4()).clone();
-    const oldScissor = renderer.getScissor(new THREE.Vector4()).clone();
+    const oldViewport = renderer.getViewport(this.scratchViewport);
+    const oldScissor = renderer.getScissor(this.scratchScissor);
     const oldScissorTest = renderer.getScissorTest();
-    const oldClearColor = renderer.getClearColor(new THREE.Color()).clone();
+    const oldClearColor = renderer.getClearColor(this.scratchClearColor);
     const oldClearAlpha = renderer.getClearAlpha();
     const oldAutoClear = renderer.autoClear;
-    renderer.autoClear = false;
-    renderer.setScissorTest(false);
+    try {
+      renderer.autoClear = false;
+      renderer.setScissorTest(false);
 
-    for (let level = 0; level < LEVELS; level++) {
-      const source = level === 0 ? this.occlusionMaterial.uniforms.tDepth.value : this.pyramid[level - 1].texture;
-      const sourceWidth = level === 0 ? this.sourceWidth : this.pyramid[level - 1].width;
-      const sourceHeight = level === 0 ? this.sourceHeight : this.pyramid[level - 1].height;
-      this.reduceMaterial.uniforms.source.value = source;
-      this.reduceMaterial.uniforms.sourceTexel.value.set(1 / sourceWidth, 1 / sourceHeight);
-      const target = this.pyramid[level];
-      renderer.setRenderTarget(target);
-      renderer.setViewport(0, 0, target.width, target.height);
-      renderer.setClearColor(1, 1);
+      for (let level = 0; level < LEVELS; level++) {
+        const source = level === 0 ? this.occlusionMaterial.uniforms.tDepth.value : this.pyramid[level - 1].texture;
+        const sourceWidth = level === 0 ? this.sourceWidth : this.pyramid[level - 1].width;
+        const sourceHeight = level === 0 ? this.sourceHeight : this.pyramid[level - 1].height;
+        this.reduceMaterial.uniforms.source.value = source;
+        this.reduceMaterial.uniforms.sourceTexel.value.set(1 / sourceWidth, 1 / sourceHeight);
+        const target = this.pyramid[level];
+        renderer.setRenderTarget(target);
+        renderer.setViewport(0, 0, target.width, target.height);
+        renderer.setClearColor(1, 1);
+        renderer.clear(true, false, false);
+        this.reduceQuad.render(renderer);
+      }
+      this.levelsBuilt = LEVELS;
+
+      const previousOverride = this.scene.overrideMaterial;
+      const hidden: THREE.Object3D[] = [];
+      this.scene.traverseVisible((object) => {
+        if (!(object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points)) return;
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        const exclude = object.userData.screenSpaceWater || object instanceof THREE.Line || object instanceof THREE.Points || materials.some(material => material.transparent || material.opacity < 0.999 || material.depthWrite === false);
+        if (!exclude) return;
+        hidden.push(object);
+        object.visible = false;
+      });
+      try {
+        this.scene.overrideMaterial = this.geometryMaskMaterial;
+        renderer.setRenderTarget(this.geometryMaskTarget);
+        renderer.setViewport(0, 0, this.geometryMaskTarget.width, this.geometryMaskTarget.height);
+        renderer.setClearColor(0, 0);
+        renderer.clear(true, true, false);
+        renderer.render(this.scene, this.camera);
+      } finally {
+        this.scene.overrideMaterial = previousOverride;
+        hidden.forEach(object => { object.visible = true; });
+      }
+
+      renderer.setRenderTarget(this.occlusionTarget);
+      renderer.setViewport(0, 0, this.occlusionTarget.width, this.occlusionTarget.height);
+      renderer.setClearColor(0, 1);
       renderer.clear(true, false, false);
-      this.reduceQuad.render(renderer);
+      this.occlusionQuad.render(renderer);
+
+      this.reflectionMaterial.uniforms.tScene.value = readBuffer.texture;
+      renderer.setRenderTarget(this.reflectionTarget);
+      renderer.setViewport(0, 0, this.reflectionTarget.width, this.reflectionTarget.height);
+      renderer.setClearColor(0, 0);
+      renderer.clear(true, false, false);
+      this.reflectionQuad.render(renderer);
+
+      this.compositeMaterial.uniforms.tDiffuse.value = readBuffer.texture;
+      const destination = this.renderToScreen ? null : writeBuffer;
+      renderer.setRenderTarget(destination);
+      renderer.setViewport(0, 0, this.renderToScreen ? renderer.domElement.width : writeBuffer.width, this.renderToScreen ? renderer.domElement.height : writeBuffer.height);
+      if (this.clear) renderer.clear(true, false, false);
+      this.compositeQuad.render(renderer);
+    } finally {
+      renderer.setRenderTarget(oldTarget);
+      renderer.setViewport(oldViewport);
+      renderer.setScissor(oldScissor);
+      renderer.setScissorTest(oldScissorTest);
+      renderer.setClearColor(oldClearColor, oldClearAlpha);
+      renderer.autoClear = oldAutoClear;
     }
-    this.levelsBuilt = LEVELS;
-
-    const previousOverride = this.scene.overrideMaterial;
-    const hidden: THREE.Object3D[] = [];
-    this.scene.traverseVisible((object) => {
-      if (!(object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points)) return;
-      const materials = Array.isArray(object.material) ? object.material : [object.material];
-      const exclude = object.userData.screenSpaceWater || object instanceof THREE.Line || object instanceof THREE.Points || materials.some(material => material.transparent || material.opacity < 0.999 || material.depthWrite === false);
-      if (!exclude) return;
-      hidden.push(object);
-      object.visible = false;
-    });
-    this.scene.overrideMaterial = this.geometryMaskMaterial;
-    renderer.setRenderTarget(this.geometryMaskTarget);
-    renderer.setViewport(0, 0, this.geometryMaskTarget.width, this.geometryMaskTarget.height);
-    renderer.setClearColor(0, 0);
-    renderer.clear(true, true, false);
-    renderer.render(this.scene, this.camera);
-    this.scene.overrideMaterial = previousOverride;
-    hidden.forEach(object => { object.visible = true; });
-
-    renderer.setRenderTarget(this.occlusionTarget);
-    renderer.setViewport(0, 0, this.occlusionTarget.width, this.occlusionTarget.height);
-    renderer.setClearColor(0, 1);
-    renderer.clear(true, false, false);
-    this.occlusionQuad.render(renderer);
-
-    this.reflectionMaterial.uniforms.tScene.value = readBuffer.texture;
-    renderer.setRenderTarget(this.reflectionTarget);
-    renderer.setViewport(0, 0, this.reflectionTarget.width, this.reflectionTarget.height);
-    renderer.setClearColor(0, 0);
-    renderer.clear(true, false, false);
-    this.reflectionQuad.render(renderer);
-
-    this.compositeMaterial.uniforms.tDiffuse.value = readBuffer.texture;
-    const destination = this.renderToScreen ? null : writeBuffer;
-    renderer.setRenderTarget(destination);
-    renderer.setViewport(0, 0, this.renderToScreen ? renderer.domElement.width : writeBuffer.width, this.renderToScreen ? renderer.domElement.height : writeBuffer.height);
-    if (this.clear) renderer.clear(true, false, false);
-    this.compositeQuad.render(renderer);
-
-    renderer.setRenderTarget(oldTarget);
-    renderer.setViewport(oldViewport);
-    renderer.setScissor(oldScissor);
-    renderer.setScissorTest(oldScissorTest);
-    renderer.setClearColor(oldClearColor, oldClearAlpha);
-    renderer.autoClear = oldAutoClear;
   }
 
   get diagnostics() { return { levels: this.levelsBuilt, consumers: this.requested && this.effectsEnabled ? 2 + Number(this.ssrEnabled) : 0 }; }

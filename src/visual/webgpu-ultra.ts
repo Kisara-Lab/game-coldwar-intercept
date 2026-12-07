@@ -64,10 +64,31 @@ export async function initializeWebGpuUltra(): Promise<WebGpuUltraResult> {
   const gpu = (navigator as Navigator & { gpu?: any }).gpu;
   if (!gpu) return unavailable("unsupported", "WebGPU is unavailable in this browser");
 
+  let device: any = null;
+  let texture: any = null;
+  let scatterTextureGpu: any = null;
+  let froxelTextureGpu: any = null;
+  let volumeTextureGpu: any = null;
+  let froxelLightBuffer: any = null;
+  let froxelCameraBuffer: any = null;
+  let readback: any = null;
+  let scatterReadback: any = null;
+  let volumeReadback: any = null;
+  let froxelReadback: any = null;
+  let froxelDynamicReadback: any = null;
+  let detailTexture: THREE.DataTexture | null = null;
+  let scatterTexture: THREE.DataTexture | null = null;
+  let volumeTexture: THREE.Data3DTexture | null = null;
+  let froxelTexture: THREE.DataTexture | null = null;
+  let atmosphere: Awaited<ReturnType<typeof createWebGpuAtmosphereLuts>> | null = null;
+  let clusteredLighting: WebGpuClusteredLighting | null = null;
+  let oceanSpectrum: { texture: THREE.DataTexture; frames: number; resolution: number } | null = null;
+  let particles: WebGpuParticleRuntime | null = null;
+
   try {
     const adapter = await gpu.requestAdapter();
     if (!adapter) return unavailable("unsupported", "No WebGPU adapter was found");
-    const device = await adapter.requestDevice();
+    device = await adapter.requestDevice();
     const textureUsage = (globalThis as any).GPUTextureUsage;
     const bufferUsage = (globalThis as any).GPUBufferUsage;
     const mapMode = (globalThis as any).GPUMapMode;
@@ -76,14 +97,14 @@ export async function initializeWebGpuUltra(): Promise<WebGpuUltraResult> {
       format: "rgba8unorm",
       usage: textureUsage.STORAGE_BINDING | textureUsage.COPY_SRC,
     };
-    const texture = device.createTexture(textureDescriptor);
-    const scatterTextureGpu = device.createTexture(textureDescriptor);
-    const froxelTextureGpu = device.createTexture({
+    texture = device.createTexture(textureDescriptor);
+    scatterTextureGpu = device.createTexture(textureDescriptor);
+    froxelTextureGpu = device.createTexture({
       size: [FROXEL_ATLAS_WIDTH, FROXEL_ATLAS_HEIGHT, 1],
       format: "rgba8unorm",
       usage: textureUsage.STORAGE_BINDING | textureUsage.COPY_SRC,
     });
-    const volumeTextureGpu = device.createTexture({
+    volumeTextureGpu = device.createTexture({
       size: [VOLUME_WIDTH, VOLUME_HEIGHT, VOLUME_DEPTH],
       dimension: "3d",
       format: "rgba8unorm",
@@ -177,23 +198,23 @@ export async function initializeWebGpuUltra(): Promise<WebGpuUltraResult> {
         }`,
     });
     const froxelPipeline = device.createComputePipeline({ layout: "auto", compute: { module: froxelShader, entryPoint: "main" } });
-    const froxelLightBuffer = device.createBuffer({ size: 256, usage: bufferUsage.STORAGE | bufferUsage.COPY_DST });
-    const froxelCameraBuffer = device.createBuffer({ size: 80, usage: bufferUsage.UNIFORM | bufferUsage.COPY_DST });
+    froxelLightBuffer = device.createBuffer({ size: 256, usage: bufferUsage.STORAGE | bufferUsage.COPY_DST });
+    froxelCameraBuffer = device.createBuffer({ size: 80, usage: bufferUsage.UNIFORM | bufferUsage.COPY_DST });
     device.queue.writeBuffer(froxelLightBuffer, 0, new Float32Array(64));
     const froxelBindGroup = device.createBindGroup({ layout: froxelPipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: froxelTextureGpu.createView() }, { binding: 1, resource: { buffer: froxelLightBuffer } }, { binding: 2, resource: { buffer: froxelCameraBuffer } }] });
     const bytesPerRow = TEXTURE_SIZE * 4;
-    const readback = device.createBuffer({
+    readback = device.createBuffer({
       size: bytesPerRow * TEXTURE_SIZE,
       usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ,
     });
-    const scatterReadback = device.createBuffer({
+    scatterReadback = device.createBuffer({
       size: bytesPerRow * TEXTURE_SIZE,
       usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ,
     });
     const volumeBytesPerRow = VOLUME_WIDTH * 4;
-    const volumeReadback = device.createBuffer({ size: volumeBytesPerRow * VOLUME_HEIGHT * VOLUME_DEPTH, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
+    volumeReadback = device.createBuffer({ size: volumeBytesPerRow * VOLUME_HEIGHT * VOLUME_DEPTH, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
     const froxelBytesPerRow = FROXEL_ATLAS_WIDTH * 4;
-    const froxelReadback = device.createBuffer({ size: froxelBytesPerRow * FROXEL_ATLAS_HEIGHT, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
+    froxelReadback = device.createBuffer({ size: froxelBytesPerRow * FROXEL_ATLAS_HEIGHT, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
     const encoder = device.createCommandEncoder();
     const pass = encoder.beginComputePass();
     pass.setPipeline(pipeline);
@@ -223,24 +244,31 @@ export async function initializeWebGpuUltra(): Promise<WebGpuUltraResult> {
       [TEXTURE_SIZE, TEXTURE_SIZE, 1],
     );
     device.queue.submit([encoder.finish()]);
-    await Promise.all([readback.mapAsync(mapMode.READ), scatterReadback.mapAsync(mapMode.READ), volumeReadback.mapAsync(mapMode.READ), froxelReadback.mapAsync(mapMode.READ)]);
-    const pixels = new Uint8Array(readback.getMappedRange()).slice();
-    const scatterPixels = new Uint8Array(scatterReadback.getMappedRange()).slice();
-    const volumePixels = new Uint8Array(volumeReadback.getMappedRange()).slice();
-    const froxelPixels = new Uint8Array(froxelReadback.getMappedRange()).slice();
-    readback.unmap();
-    scatterReadback.unmap();
-    volumeReadback.unmap();
-    froxelReadback.unmap();
-    readback.destroy();
-    scatterReadback.destroy();
-    volumeReadback.destroy();
-    froxelReadback.destroy();
-    texture.destroy();
-    scatterTextureGpu.destroy();
-    volumeTextureGpu.destroy();
+    let pixels: Uint8Array<ArrayBuffer>;
+    let scatterPixels: Uint8Array<ArrayBuffer>;
+    let volumePixels: Uint8Array<ArrayBuffer>;
+    let froxelPixels: Uint8Array<ArrayBuffer>;
+    try {
+      await Promise.all([readback.mapAsync(mapMode.READ), scatterReadback.mapAsync(mapMode.READ), volumeReadback.mapAsync(mapMode.READ), froxelReadback.mapAsync(mapMode.READ)]);
+      pixels = new Uint8Array(readback.getMappedRange()).slice();
+      scatterPixels = new Uint8Array(scatterReadback.getMappedRange()).slice();
+      volumePixels = new Uint8Array(volumeReadback.getMappedRange()).slice();
+      froxelPixels = new Uint8Array(froxelReadback.getMappedRange()).slice();
+    } finally {
+      for (const buffer of [readback, scatterReadback, volumeReadback, froxelReadback]) {
+        try { buffer?.unmap(); } catch {}
+        buffer?.destroy();
+      }
+      readback = null;
+      scatterReadback = null;
+      volumeReadback = null;
+      froxelReadback = null;
+      texture?.destroy(); texture = null;
+      scatterTextureGpu?.destroy(); scatterTextureGpu = null;
+      volumeTextureGpu?.destroy(); volumeTextureGpu = null;
+    }
 
-    const detailTexture = new THREE.DataTexture(pixels, TEXTURE_SIZE, TEXTURE_SIZE, THREE.RGBAFormat);
+    detailTexture = new THREE.DataTexture(pixels, TEXTURE_SIZE, TEXTURE_SIZE, THREE.RGBAFormat);
     detailTexture.wrapS = THREE.RepeatWrapping;
     detailTexture.wrapT = THREE.RepeatWrapping;
     detailTexture.minFilter = THREE.LinearMipmapLinearFilter;
@@ -248,14 +276,14 @@ export async function initializeWebGpuUltra(): Promise<WebGpuUltraResult> {
     detailTexture.generateMipmaps = true;
     detailTexture.colorSpace = THREE.NoColorSpace;
     detailTexture.needsUpdate = true;
-    const scatterTexture = new THREE.DataTexture(scatterPixels, TEXTURE_SIZE, TEXTURE_SIZE, THREE.RGBAFormat);
+    scatterTexture = new THREE.DataTexture(scatterPixels, TEXTURE_SIZE, TEXTURE_SIZE, THREE.RGBAFormat);
     scatterTexture.wrapS = THREE.RepeatWrapping;
     scatterTexture.wrapT = THREE.ClampToEdgeWrapping;
     scatterTexture.minFilter = THREE.LinearFilter;
     scatterTexture.magFilter = THREE.LinearFilter;
     scatterTexture.colorSpace = THREE.NoColorSpace;
     scatterTexture.needsUpdate = true;
-    const volumeTexture = new THREE.Data3DTexture(volumePixels, VOLUME_WIDTH, VOLUME_HEIGHT, VOLUME_DEPTH);
+    volumeTexture = new THREE.Data3DTexture(volumePixels, VOLUME_WIDTH, VOLUME_HEIGHT, VOLUME_DEPTH);
     volumeTexture.format = THREE.RGBAFormat;
     volumeTexture.type = THREE.UnsignedByteType;
     volumeTexture.minFilter = THREE.LinearFilter;
@@ -266,22 +294,21 @@ export async function initializeWebGpuUltra(): Promise<WebGpuUltraResult> {
     volumeTexture.unpackAlignment = 1;
     volumeTexture.colorSpace = THREE.NoColorSpace;
     volumeTexture.needsUpdate = true;
-    const froxelTexture = new THREE.DataTexture(froxelPixels, FROXEL_ATLAS_WIDTH, FROXEL_ATLAS_HEIGHT, THREE.RGBAFormat);
+    froxelTexture = new THREE.DataTexture(froxelPixels, FROXEL_ATLAS_WIDTH, FROXEL_ATLAS_HEIGHT, THREE.RGBAFormat);
     froxelTexture.minFilter = THREE.LinearFilter;
     froxelTexture.magFilter = THREE.LinearFilter;
     froxelTexture.wrapS = THREE.ClampToEdgeWrapping;
     froxelTexture.wrapT = THREE.ClampToEdgeWrapping;
     froxelTexture.colorSpace = THREE.NoColorSpace;
     froxelTexture.needsUpdate = true;
-    const atmosphere = await createWebGpuAtmosphereLuts(device);
-    let clusteredLighting: WebGpuClusteredLighting | null = null;
+    atmosphere = await createWebGpuAtmosphereLuts(device);
     let clusteredLightingError = "";
     try {
       clusteredLighting = await createWebGpuClusteredLighting(device);
     } catch (error) {
       clusteredLightingError = error instanceof Error ? error.message : String(error);
     }
-    let oceanSpectrum, oceanSpectrumBackend: WebGpuUltraResult["oceanSpectrumBackend"] = "COMPUTE_RADIX2", oceanSpectrumError = "";
+    let oceanSpectrumBackend: WebGpuUltraResult["oceanSpectrumBackend"] = "COMPUTE_RADIX2", oceanSpectrumError = "";
     try {
       oceanSpectrum = await createWebGpuOceanSpectrum(device);
     } catch (error) {
@@ -289,53 +316,74 @@ export async function initializeWebGpuUltra(): Promise<WebGpuUltraResult> {
       oceanSpectrumBackend = "CPU_RADIX2_FALLBACK";
       oceanSpectrumError = error instanceof Error ? error.message : String(error);
     }
+    froxelDynamicReadback = device.createBuffer({ size: froxelBytesPerRow * FROXEL_ATLAS_HEIGHT, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
+    const froxelPacked = new Float32Array(64);
+    const froxelInverseViewProjection = new THREE.Matrix4();
+    const froxelCameraData = new Float32Array(20);
+    const froxelCameraPosition = new THREE.Vector3();
     let froxelUpdatePending = false;
     let computeDisposed = false;
     const updateFroxel = async (lights: readonly FroxelLightInput[], camera: THREE.PerspectiveCamera) => {
-      if (froxelUpdatePending || computeDisposed) return false;
+      if (froxelUpdatePending || computeDisposed || !froxelDynamicReadback) return false;
       froxelUpdatePending = true;
-      const packed = new Float32Array(64);
+      froxelPacked.fill(0);
       lights.slice(0, 8).forEach((light, index) => {
         const offset = index * 8;
-        packed.set([light.worldX, light.worldY, light.worldZ, light.radius * 120, light.color.r, light.color.g, light.color.b, light.intensity], offset);
+        froxelPacked.set([light.worldX, light.worldY, light.worldZ, light.radius * 120, light.color.r, light.color.g, light.color.b, light.intensity], offset);
       });
-      device.queue.writeBuffer(froxelLightBuffer, 0, packed);
-      const inverseViewProjection = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).invert();
-      const cameraData = new Float32Array(20);
-      inverseViewProjection.toArray(cameraData, 0);
-      camera.getWorldPosition(new THREE.Vector3()).toArray(cameraData, 16);
-      device.queue.writeBuffer(froxelCameraBuffer, 0, cameraData);
-      const dynamicReadback = device.createBuffer({ size: froxelBytesPerRow * FROXEL_ATLAS_HEIGHT, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
+      device.queue.writeBuffer(froxelLightBuffer, 0, froxelPacked);
+      froxelInverseViewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).invert();
+      froxelInverseViewProjection.toArray(froxelCameraData, 0);
+      camera.getWorldPosition(froxelCameraPosition).toArray(froxelCameraData, 16);
+      device.queue.writeBuffer(froxelCameraBuffer, 0, froxelCameraData);
       const dynamicEncoder = device.createCommandEncoder();
       const dynamicPass = dynamicEncoder.beginComputePass();
       dynamicPass.setPipeline(froxelPipeline);
       dynamicPass.setBindGroup(0, froxelBindGroup);
       dynamicPass.dispatchWorkgroups(FROXEL_WIDTH / 8, FROXEL_HEIGHT / 5, FROXEL_DEPTH);
       dynamicPass.end();
-      dynamicEncoder.copyTextureToBuffer({ texture: froxelTextureGpu }, { buffer: dynamicReadback, bytesPerRow: froxelBytesPerRow, rowsPerImage: FROXEL_ATLAS_HEIGHT }, [FROXEL_ATLAS_WIDTH, FROXEL_ATLAS_HEIGHT, 1]);
+      dynamicEncoder.copyTextureToBuffer({ texture: froxelTextureGpu }, { buffer: froxelDynamicReadback, bytesPerRow: froxelBytesPerRow, rowsPerImage: FROXEL_ATLAS_HEIGHT }, [FROXEL_ATLAS_WIDTH, FROXEL_ATLAS_HEIGHT, 1]);
       device.queue.submit([dynamicEncoder.finish()]);
+      let mapped = false;
       try {
-        await dynamicReadback.mapAsync(mapMode.READ);
-        const dynamicPixels = new Uint8Array(dynamicReadback.getMappedRange());
-        (froxelTexture.image.data as Uint8Array).set(dynamicPixels);
-        froxelTexture.needsUpdate = true;
-        dynamicReadback.unmap();
+        await froxelDynamicReadback.mapAsync(mapMode.READ);
+        mapped = true;
+        if (computeDisposed) return false;
+        const dynamicPixels = new Uint8Array(froxelDynamicReadback.getMappedRange());
+        (froxelTexture!.image.data as Uint8Array).set(dynamicPixels);
+        froxelTexture!.needsUpdate = true;
         return true;
+      } catch (error) {
+        if (computeDisposed) return false;
+        throw error;
       } finally {
-        dynamicReadback.destroy();
+        if (mapped) {
+          try { froxelDynamicReadback.unmap(); } catch {}
+        }
         froxelUpdatePending = false;
       }
     };
-    const disposeCompute = () => {
-      computeDisposed = true;
-      particles.dispose();
-      clusteredLighting?.dispose();
-      froxelLightBuffer.destroy();
-      froxelCameraBuffer.destroy();
-      froxelTextureGpu.destroy();
-    };
     const info = typeof adapter.info === "object" ? adapter.info : {};
-    const particles = await createWebGpuParticleRuntime(device);
+    particles = await createWebGpuParticleRuntime(device);
+    const disposeCompute = () => {
+      if (computeDisposed) return;
+      computeDisposed = true;
+      particles?.dispose();
+      clusteredLighting?.dispose();
+      detailTexture?.dispose();
+      scatterTexture?.dispose();
+      volumeTexture?.dispose();
+      froxelTexture?.dispose();
+      oceanSpectrum?.texture.dispose();
+      atmosphere?.transmittance.dispose();
+      atmosphere?.singleScattering.dispose();
+      atmosphere?.multipleScattering.dispose();
+      froxelDynamicReadback?.destroy();
+      froxelLightBuffer?.destroy();
+      froxelCameraBuffer?.destroy();
+      froxelTextureGpu?.destroy();
+      device?.destroy?.();
+    };
     return {
       status: "active",
       backend: "WEBGL2_WEBGPU_COMPUTE",
@@ -361,6 +409,28 @@ export async function initializeWebGpuUltra(): Promise<WebGpuUltraResult> {
       error: "",
     };
   } catch (error) {
+    particles?.dispose();
+    clusteredLighting?.dispose();
+    detailTexture?.dispose();
+    scatterTexture?.dispose();
+    volumeTexture?.dispose();
+    froxelTexture?.dispose();
+    oceanSpectrum?.texture.dispose();
+    atmosphere?.transmittance.dispose();
+    atmosphere?.singleScattering.dispose();
+    atmosphere?.multipleScattering.dispose();
+    readback?.destroy();
+    scatterReadback?.destroy();
+    volumeReadback?.destroy();
+    froxelReadback?.destroy();
+    froxelDynamicReadback?.destroy();
+    texture?.destroy();
+    scatterTextureGpu?.destroy();
+    volumeTextureGpu?.destroy();
+    froxelTextureGpu?.destroy();
+    froxelLightBuffer?.destroy();
+    froxelCameraBuffer?.destroy();
+    device?.destroy?.();
     return unavailable("failed", error instanceof Error ? error.message : String(error));
   }
 }

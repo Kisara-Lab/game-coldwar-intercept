@@ -27,7 +27,7 @@ import { ssr } from "three/addons/tsl/display/SSRNode.js";
 import { traaPass } from "three/addons/tsl/display/TRAAPassNode.js";
 import { createWebGpuOceanSpectrum } from "./webgpu-ocean-spectrum";
 import { createWebGpuAtmosphereLuts } from "./webgpu-atmosphere-luts";
-import { createWebGpuHiZRuntime } from "./webgpu-hiz";
+import { createWebGpuHiZRuntime, type WebGpuHiZRuntime } from "./webgpu-hiz";
 import { createWebGpuFroxelVolume } from "./webgpu-froxel-volume";
 
 class StableTiledLighting extends TiledLighting {
@@ -41,36 +41,39 @@ class StableTiledLighting extends TiledLighting {
 
 const canvas = document.querySelector("#webgpu-lab") as HTMLCanvasElement;
 const status = document.querySelector("#status") as HTMLElement;
-const query = new URLSearchParams(location.search);
-const temporalTest = query.get("temporalTest") === "on";
-const ssrTest = query.get("ssrTest") === "on";
-const froxelTest = query.get("froxelTest") === "on";
-const froxelMode = query.get("froxel") ?? "off";
-const froxelEnabled = froxelMode === "on" || froxelMode === "debug";
-const simulationTime = uniform(temporalTest ? 3.25 : 0);
-const scene = new Scene();
-const sunDirection = uniform(new Vector3(-0.707, 0.469, -0.526).normalize());
-const camera = new PerspectiveCamera(48, innerWidth / innerHeight, 0.1, 500);
-camera.position.set(28, 20, 34);
-camera.lookAt(0, 4, 0);
-if (ssrTest) {
-  camera.position.set(34, 8.5, 38);
-  camera.lookAt(0, 2.5, 0);
-}
-const renderer = new WebGPURenderer({ canvas, antialias: true });
-renderer.lighting = new StableTiledLighting();
-renderer.toneMapping = ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.05;
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
-renderer.setSize(innerWidth, innerHeight);
-await renderer.init();
 
-const device = (renderer.backend as any).device;
-if (!device) throw new Error("The native WebGPU backend did not expose its device");
-const [fftSpectrum, atmosphereLuts] = await Promise.all([
-  createWebGpuOceanSpectrum(device),
-  createWebGpuAtmosphereLuts(device),
-]);
+async function startWebGpuLab() {
+  try {
+    const query = new URLSearchParams(location.search);
+    const temporalTest = query.get("temporalTest") === "on";
+    const ssrTest = query.get("ssrTest") === "on";
+    const froxelTest = query.get("froxelTest") === "on";
+    const froxelMode = query.get("froxel") ?? "off";
+    const froxelEnabled = froxelMode === "on" || froxelMode === "debug";
+    const simulationTime = uniform(temporalTest ? 3.25 : 0);
+    const scene = new Scene();
+    const sunDirection = uniform(new Vector3(-0.707, 0.469, -0.526).normalize());
+    const camera = new PerspectiveCamera(48, innerWidth / innerHeight, 0.1, 500);
+    camera.position.set(28, 20, 34);
+    camera.lookAt(0, 4, 0);
+    if (ssrTest) {
+      camera.position.set(34, 8.5, 38);
+      camera.lookAt(0, 2.5, 0);
+    }
+    const renderer = new WebGPURenderer({ canvas, antialias: true });
+    renderer.lighting = new StableTiledLighting();
+    renderer.toneMapping = ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    renderer.setSize(innerWidth, innerHeight);
+    await renderer.init();
+
+    const device = (renderer.backend as any).device;
+    if (!device) throw new Error("The native WebGPU backend did not expose its device");
+    const [fftSpectrum, atmosphereLuts] = await Promise.all([
+      createWebGpuOceanSpectrum(device),
+      createWebGpuAtmosphereLuts(device),
+    ]);
 const fftAtlas = texture(fftSpectrum.texture);
 const transmittanceLut = texture(atmosphereLuts.transmittance);
 const singleScatteringLut = texture(atmosphereLuts.singleScattering);
@@ -304,7 +307,7 @@ const colorPass = traaEnabled ? temporalPass : baselinePass;
 const ssrMode = query.get("ssr") ?? "off";
 const hizMode = query.get("hiz") ?? "off";
 const hizEnabled = hizMode === "on" || hizMode === "depth-debug" || hizMode === "range-debug";
-const hizRuntime = hizEnabled ? await createWebGpuHiZRuntime(renderer, canvas.width, canvas.height, camera.near, camera.far) : null;
+let hizRuntime: WebGpuHiZRuntime | null = hizEnabled ? await createWebGpuHiZRuntime(renderer, canvas.width, canvas.height, camera.near, camera.far) : null;
 const hizTexture = hizRuntime ? texture(hizRuntime.texture) : null;
 const ssrPass = ssr(
   baselinePass.getTextureNode("output"),
@@ -393,54 +396,97 @@ canvas.dataset.fftOceanResource = `GPU_COMPUTE_READBACK_UPLOAD_${fftSpectrum.fra
 canvas.dataset.tslSky = "BRUNETON_3_LUT_AFTERNOON";
 canvas.dataset.brunetonResource = `${atmosphereLuts.backend}_READBACK_UPLOAD`;
 status.textContent = `WEBGPU NATIVE\nFFT OCEAN + BRUNETON SKY\nSTORAGE PARTICLES ${particleCount}`;
-const clock = new Clock();
-let renderedFrames = 0;
-let elapsed = 0;
-let hizUpdates = 0;
-let hizReadbackPending = false;
-async function frame() {
-  deltaTime.value = Math.min(clock.getDelta(), 0.05);
-  elapsed += deltaTime.value;
-  if (!temporalTest) simulationTime.value += deltaTime.value;
-  temporalTarget.position.x = temporalTest ? -18 + (renderedFrames * 0.72) % 36 : -18;
-  localLights.forEach((light, index) => {
-    const base = froxelTest && index === 0 ? 18 : index % 5 < 2 ? 2.1 : 1.05;
-    light.intensity = temporalTest || froxelTest ? base : base + Math.sin(performance.now() * 0.002 + index * 1.37) * base * 0.22;
-  });
-  froxelVolume?.update(camera, localLights, elapsed);
-  if (!temporalTest && !ssrTest && !froxelTest) renderer.compute(updateParticles);
-  await postProcessing.renderAsync();
-  if (hizRuntime) {
-    const sourceDepth = (renderer.backend as any).get(geometryPass.getTexture("depth")).texture;
-    if (sourceDepth) {
-      canvas.dataset.hizSource = `${sourceDepth.format}_${sourceDepth.width}X${sourceDepth.height}_S${sourceDepth.sampleCount}`;
-      hizRuntime.update(sourceDepth, sourceDepth.sampleCount);
-      hizUpdates++;
-      canvas.dataset.hizUpdates = String(hizUpdates);
-      if (hizUpdates === 2 && !hizReadbackPending) {
-        hizReadbackPending = true;
-        void Promise.all([hizRuntime.readLastRange(), hizRuntime.readBaseCenter()]).then(([range, center]) => {
-          const minimum = range.minimum;
-          canvas.dataset.hizLastMinimum = String(minimum);
-          canvas.dataset.hizLastMaximum = String(range.maximum);
-          canvas.dataset.hizBaseCenter = String(center);
+    const clock = new Clock();
+    const targetScreenScratch = new Vector3();
+    let renderedFrames = 0;
+    let elapsed = 0;
+    let hizUpdates = 0;
+    let hizReadbackPending = false;
+    let hizResizeGeneration = 0;
+    let consecutiveFrameErrors = 0;
+    async function frame() {
+      try {
+        deltaTime.value = Math.min(clock.getDelta(), 0.05);
+        elapsed += deltaTime.value;
+        if (!temporalTest) simulationTime.value += deltaTime.value;
+        temporalTarget.position.x = temporalTest ? -18 + (renderedFrames * 0.72) % 36 : -18;
+        localLights.forEach((light, index) => {
+          const base = froxelTest && index === 0 ? 18 : index % 5 < 2 ? 2.1 : 1.05;
+          light.intensity = temporalTest || froxelTest ? base : base + Math.sin(performance.now() * 0.002 + index * 1.37) * base * 0.22;
         });
+        froxelVolume?.update(camera, localLights, elapsed);
+        if (!temporalTest && !ssrTest && !froxelTest) renderer.compute(updateParticles);
+        await postProcessing.renderAsync();
+        if (hizRuntime) {
+          const sourceDepth = (renderer.backend as any).get(geometryPass.getTexture("depth")).texture;
+          if (sourceDepth && sourceDepth.width === hizRuntime.width && sourceDepth.height === hizRuntime.height) {
+            canvas.dataset.hizSource = `${sourceDepth.format}_${sourceDepth.width}X${sourceDepth.height}_S${sourceDepth.sampleCount}`;
+            hizRuntime.update(sourceDepth, sourceDepth.sampleCount);
+            hizUpdates++;
+            canvas.dataset.hizUpdates = String(hizUpdates);
+            if (hizUpdates === 2 && !hizReadbackPending) {
+              hizReadbackPending = true;
+              void Promise.all([hizRuntime.readLastRange(), hizRuntime.readBaseCenter()]).then(([range, center]) => {
+                const minimum = range.minimum;
+                canvas.dataset.hizLastMinimum = String(minimum);
+                canvas.dataset.hizLastMaximum = String(range.maximum);
+                canvas.dataset.hizBaseCenter = String(center);
+              }).catch(() => {
+                hizReadbackPending = false;
+              });
+            }
+          }
+        }
+        renderedFrames++;
+        consecutiveFrameErrors = 0;
+        const targetScreen = temporalTarget.getWorldPosition(targetScreenScratch).project(camera);
+        canvas.dataset.temporalTargetX = String((targetScreen.x * 0.5 + 0.5) * canvas.clientWidth);
+        canvas.dataset.temporalTargetY = String((-targetScreen.y * 0.5 + 0.5) * canvas.clientHeight);
+        canvas.dataset.renderedFrames = String(renderedFrames);
+        canvas.dataset.drawCalls = String(renderer.info.render.calls);
+      } catch (error) {
+        consecutiveFrameErrors++;
+        const message = error instanceof Error ? error.message : String(error);
+        console.error("WebGPU lab frame error:", error);
+        status.textContent = `WEBGPU LAB FRAME ERROR\n${message}`;
+      } finally {
+        if ((!temporalTest || renderedFrames < 40) && consecutiveFrameErrors < 10) {
+          requestAnimationFrame(frame);
+        }
       }
     }
-  }
-  renderedFrames++;
-  const targetScreen = temporalTarget.getWorldPosition(new Vector3()).project(camera);
-  canvas.dataset.temporalTargetX = String((targetScreen.x * 0.5 + 0.5) * canvas.clientWidth);
-  canvas.dataset.temporalTargetY = String((-targetScreen.y * 0.5 + 0.5) * canvas.clientHeight);
-  canvas.dataset.renderedFrames = String(renderedFrames);
-  canvas.dataset.drawCalls = String(renderer.info.render.calls);
-  if (!temporalTest || renderedFrames < 40) requestAnimationFrame(frame);
-}
-(window as any).__stepWebgpuLab = () => requestAnimationFrame(frame);
-requestAnimationFrame(frame);
+    (window as any).__stepWebgpuLab = () => requestAnimationFrame(frame);
+    requestAnimationFrame(frame);
 
-addEventListener("resize", () => {
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-});
+    addEventListener("resize", () => {
+      camera.aspect = innerWidth / innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(innerWidth, innerHeight);
+      if (hizEnabled && (hizRuntime?.width !== canvas.width || hizRuntime?.height !== canvas.height)) {
+        const generation = ++hizResizeGeneration;
+        hizRuntime?.dispose();
+        hizRuntime = null;
+        void createWebGpuHiZRuntime(renderer, canvas.width, canvas.height, camera.near, camera.far)
+          .then((nextRuntime) => {
+            if (generation !== hizResizeGeneration) {
+              nextRuntime.dispose();
+              return;
+            }
+            hizRuntime = nextRuntime;
+            if (hizTexture) hizTexture.value = nextRuntime.texture;
+            canvas.dataset.hiz = `MIN_MAX_DEPTH_COMPUTE_${nextRuntime.levels}_LEVEL`;
+          })
+          .catch((error) => {
+            console.error("WebGPU lab Hi-Z resize error:", error);
+          });
+      }
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error("WebGPU lab initialization error:", error);
+    canvas.dataset.backend = "ERROR";
+    status.textContent = `WEBGPU LAB ERROR\n${message}`;
+  }
+}
+
+void startWebGpuLab();

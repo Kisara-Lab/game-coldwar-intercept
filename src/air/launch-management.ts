@@ -53,6 +53,7 @@ export function fireControlAvailable(input: {
 
 export function chooseAirWeapon(input: {
   aircraft: AirPlatformInstance;
+  friendlyAircraft?: readonly AirPlatformInstance[];
   missiles: readonly AirMissileInstance[];
   classification: AirTrack["classification"];
   range: number;
@@ -64,17 +65,22 @@ export function chooseAirWeapon(input: {
   if (input.classification === "unknown") return undefined;
   const targetId = input.track?.targetId;
   if (input.classification === "aircraft" && targetId) {
+    const fleet = input.friendlyAircraft ?? [input.aircraft];
     const weaponsInFlight = input.missiles.filter((missile) =>
       missile.alive && missile.targetId === targetId).length +
-      input.aircraft.hardpoints.filter((hardpoint) =>
+      fleet.reduce((sum, friendly) => sum + friendly.hardpoints.filter((hardpoint) =>
         (hardpoint.state === "reserved" || hardpoint.state === "releasing") &&
-        hardpoint.targetId === targetId).length;
+        hardpoint.targetId === targetId).length, 0);
     if (weaponsInFlight >= 2) return undefined;
   }
   const isTomcat = input.aircraft.definition.id === "F-14A";
   const priorityLongRangeTarget = input.track?.targetRole === "bomber" ||
     input.track?.targetRole === "aew";
-  const sparrowAvailable = (input.aircraft.ammo.get("AIM-7F") ?? 0) > 0;
+  const sparrowDef = input.weaponCatalog["AIM-7F"];
+  const sparrowAvailable = (input.aircraft.ammo.get("AIM-7F") ?? 0) > 0 &&
+    !!sparrowDef &&
+    input.aircraft.hardpoints.some((hp) => hp.state === "ready" && hp.weaponId === "AIM-7F") &&
+    fireControlAvailable({ ...input, weapon: sparrowDef });
   // Both Phoenix variants share the conservative long-range reserve pool;
   // the CEC-native variant remains restricted to the explicit CEC era.
   const phoenixRemaining = (input.aircraft.ammo.get("AIM-54A") ?? 0) + (input.aircraft.ammo.get("AIM-54X-CEC") ?? 0);

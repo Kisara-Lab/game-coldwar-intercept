@@ -16,21 +16,32 @@ export class SovietSeadRuntime {
     const cues = group.flatMap(a => [...a.passiveTracks.values()].filter(t => t.passive?.emitterId && armEmitterTrackIsAdmissible(t, time)).map(t => ({ a, t: t as AirTrack, emitterId: t.passive!.emitterId! })));
     const byEmitter = new Map<string, typeof cues[number]>();
     for (const cue of cues) if (!byEmitter.has(cue.emitterId) || cue.t.quality > byEmitter.get(cue.emitterId)!.t.quality) byEmitter.set(cue.emitterId, cue);
-    for (const [emitterId, cue] of byEmitter) {
-      if (!emitters.emitters.has(emitterId)) continue;
-      const shooters = group.slice().sort((l, r) => l.id.localeCompare(r.id));
-      const primary = shooters.find(a => a.id === cue.a.id) ?? shooters[0];
-      if (!primary) continue;
-      const nextPrimary = { shooterId: primary.id, role: "primary" as const, emitterId, cueQuality: cue.t.quality, createdAt: time, expiresAt: time + 12 };
+    const sortedEmitters = [...byEmitter.entries()]
+      .filter(([emitterId]) => emitters.emitters.has(emitterId))
+      .sort((a, b) => b[1].t.quality - a[1].t.quality);
+    const shooters = group.slice().sort((l, r) => l.id.localeCompare(r.id));
+    const assignedInTick = new Set<string>();
+    const primaryAssignments: Array<{ emitterId: string; cue: typeof cues[number]; primary: AirPlatformInstance }> = [];
+    for (const [emitterId, cue] of sortedEmitters) {
+      const available = shooters.filter(s => !assignedInTick.has(s.id));
+      const primary = available.find(a => a.id === cue.a.id) ?? available[0];
+      if (!primary) break;
+      assignedInTick.add(primary.id);
+      primaryAssignments.push({ emitterId, cue, primary });
       const previousPrimary = this.assignments.get(primary.id);
-      if (!previousPrimary || previousPrimary.role !== nextPrimary.role || previousPrimary.emitterId !== emitterId)
-        this.assignments.set(primary.id, nextPrimary);
-      const backup = shooters.find(a => a.id !== primary.id);
-      if (backup && capability.coordinatedPairAttack) {
-        const nextBackup = { shooterId: backup.id, role: "backup" as const, emitterId, cueQuality: cue.t.quality * .9, createdAt: time, expiresAt: time + 12 };
+      const createdAt = previousPrimary && previousPrimary.role === "primary" && previousPrimary.emitterId === emitterId
+        ? previousPrimary.createdAt : time;
+      this.assignments.set(primary.id, { shooterId: primary.id, role: "primary", emitterId, cueQuality: cue.t.quality, createdAt, expiresAt: time + 12 });
+    }
+    if (capability.coordinatedPairAttack) {
+      for (const { emitterId, cue } of primaryAssignments) {
+        const backup = shooters.find(s => !assignedInTick.has(s.id));
+        if (!backup) break;
+        assignedInTick.add(backup.id);
         const previousBackup = this.assignments.get(backup.id);
-        if (!previousBackup || previousBackup.role !== nextBackup.role || previousBackup.emitterId !== emitterId)
-          this.assignments.set(backup.id, nextBackup);
+        const createdAt = previousBackup && previousBackup.role === "backup" && previousBackup.emitterId === emitterId
+          ? previousBackup.createdAt : time;
+        this.assignments.set(backup.id, { shooterId: backup.id, role: "backup", emitterId, cueQuality: cue.t.quality * .9, createdAt, expiresAt: time + 12 });
       }
     }
     for (const [id, assignment] of this.assignments) if (assignment.expiresAt < time || !group.some(a => a.id === id)) this.assignments.delete(id);

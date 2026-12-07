@@ -172,7 +172,7 @@ export class SovietGciNetwork {
       return deterministic(`${this.era}:${target.id}:${Math.floor(time / parameters.scanInterval)}`) < probability;
     });
     const controlledParticipants = participants
-      .filter((candidate) => candidate.alive && candidate.platformId === "MIG-29A")
+      .filter((candidate) => candidate.alive && (candidate.platformId === "MIG-29A" || candidate.platformId === "MIG-29A-SEAD"))
       .sort((left, right) => {
         const leftRange = detected.length ? Math.min(...detected.map((target) => target.position.distanceTo(left.position))) : Infinity;
         const rightRange = detected.length ? Math.min(...detected.map((target) => target.position.distanceTo(right.position))) : Infinity;
@@ -186,9 +186,21 @@ export class SovietGciNetwork {
       if (!target) continue;
       const range = SOVIET_GCI_CONTROLLER_POSITION.distanceTo(target.position);
       const quality = THREE.MathUtils.clamp(.88 - range / parameters.range * .42, .25, .86);
-      const uncertainty = parameters.uncertainty * (1.15 - quality * .35);
+      const baseUncertainty = parameters.uncertainty * (1.15 - quality * .35);
       const attempt = ++this.serial;
       const noiseSeed = `${target.id}:${participant.id}:${attempt}`;
+      const jitter = (deterministic(`${noiseSeed}:delay`) - .5) * parameters.delay * .3;
+      const baseDelay = Math.max(.4, parameters.delay + jitter);
+      const propagation = this.propagationSnapshot ? evaluatePropagation(this.propagationSnapshot, {
+        channel:"soviet-gci",messageId:noiseSeed,senderId:"soviet-gci-controller",recipientId:participant.id,
+        baseQuality:quality,baseDelaySeconds:baseDelay,baseSuccessProbability:parameters.reliability,
+      }) : null;
+      this.transmitted++;
+      if (propagation?.dropped || (!propagation && deterministic(`${noiseSeed}:link`) > parameters.reliability)) {
+        this.dropped++;
+        continue;
+      }
+      const uncertainty = baseUncertainty * (propagation?.uncertaintyMultiplier ?? 1);
       const measured = target.position.clone().add(new THREE.Vector3(
         (deterministic(`${noiseSeed}:x`) - .5) * uncertainty * 2,
         (deterministic(`${noiseSeed}:y`) - .5) * uncertainty * .45,
@@ -199,16 +211,6 @@ export class SovietGciNetwork {
       let interceptPoint = measured.addScaledVector(target.velocity, leadTime * .72);
       const commandMode = SOVIET_COMMAND_ERAS[this.era].automaticGci ? "automated" : "voice";
       if (commandMode === "voice") interceptPoint = quantizeVoiceIntercept(participant, interceptPoint);
-      const jitter = (deterministic(`${noiseSeed}:delay`) - .5) * parameters.delay * .3;
-      const baseDelay = Math.max(.4, parameters.delay + jitter);
-      const propagation = this.propagationSnapshot ? evaluatePropagation(this.propagationSnapshot, {
-        channel:"soviet-gci",messageId:noiseSeed,senderId:"soviet-gci-controller",recipientId:participant.id,
-        baseQuality:quality,baseDelaySeconds:baseDelay,baseSuccessProbability:parameters.reliability,
-      }) : null;
-      if (propagation?.dropped || (!propagation && deterministic(`${noiseSeed}:link`) > parameters.reliability)) {
-        this.dropped++;
-        continue;
-      }
       const delay = propagation?.delaySeconds ?? baseDelay;
       const deliveredAt = time + delay;
       this.pending.push({
@@ -227,13 +229,12 @@ export class SovietGciNetwork {
           radarActivationRange: parameters.radarActivationRange,
           commandMode,
           quality: quality * (propagation?.qualityMultiplier ?? 1),
-          uncertainty: uncertainty * (propagation?.uncertaintyMultiplier ?? 1),
+          uncertainty,
           observedAt: time,
           deliveredAt,
           expiresAt: deliveredAt + parameters.commandLife,
         },
       });
-      this.transmitted++;
     }
   }
 

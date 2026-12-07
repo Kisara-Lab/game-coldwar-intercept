@@ -175,13 +175,21 @@ export class SovietMaritimeTargetingNetwork {
       const seed = `${this.era}:${source}:${target.id}:${participant.id}:${attempt}`;
       const detected = deterministic(`${seed}:detect`) < parameters.reliability;
       if (!detected) {
-        this.dropped++;
         continue;
       }
       const rcsQuality = radarCrossSectionFactor(target.radarCrossSection, "maritimeCue");
       const quality = THREE.MathUtils.clamp((source === "legenda" ? 0.67 : 0.55) * (0.72 + rcsQuality * 0.28), 0.28, 0.72);
-      const major = parameters.uncertaintyMajor * (1.18 - quality * 0.35);
-      const minor = parameters.uncertaintyMinor * (1.15 - quality * 0.3);
+      const jitter = (deterministic(`${seed}:delay`) - 0.5) * parameters.delay * 0.3;
+      const baseDelay = Math.max(1, parameters.delay + jitter);
+      const propagation = this.propagationSnapshot ? evaluatePropagation(this.propagationSnapshot, {
+        channel:"soviet-maritime-c2",messageId:seed,senderId:source,recipientId:participant.id,
+        baseQuality:quality,baseDelaySeconds:baseDelay,baseSuccessProbability:parameters.reliability,
+      }) : null;
+      this.transmitted++;
+      if (propagation?.dropped) { this.dropped++; continue; }
+      const uncertaintyMultiplier = propagation?.uncertaintyMultiplier ?? 1;
+      const major = parameters.uncertaintyMajor * (1.18 - quality * 0.35) * uncertaintyMultiplier;
+      const minor = parameters.uncertaintyMinor * (1.15 - quality * 0.3) * uncertaintyMultiplier;
       const bearing = deterministic(`${seed}:bearing`) * Math.PI * 2;
       const majorNoise = (deterministic(`${seed}:major`) - 0.5) * major * 2;
       const minorNoise = (deterministic(`${seed}:minor`) - 0.5) * minor * 2;
@@ -196,13 +204,6 @@ export class SovietMaritimeTargetingNetwork {
         0,
         (deterministic(`${seed}:vz`) - 0.5) * velocityError,
       ));
-      const jitter = (deterministic(`${seed}:delay`) - 0.5) * parameters.delay * 0.3;
-      const baseDelay = Math.max(1, parameters.delay + jitter);
-      const propagation = this.propagationSnapshot ? evaluatePropagation(this.propagationSnapshot, {
-        channel:"soviet-maritime-c2",messageId:seed,senderId:source,recipientId:participant.id,
-        baseQuality:quality,baseDelaySeconds:baseDelay,baseSuccessProbability:parameters.reliability,
-      }) : null;
-      if (propagation?.dropped) { this.dropped++; continue; }
       const delay = propagation?.delaySeconds ?? baseDelay;
       const predictedPosition = measuredPosition.clone().addScaledVector(measuredVelocity, delay + 12);
       const inbound = predictedPosition.clone().sub(participant.position).setY(0);
@@ -219,8 +220,8 @@ export class SovietMaritimeTargetingNetwork {
         estimatedPosition: predictedPosition,
         estimatedVelocity: measuredVelocity,
         launchRegionCenter,
-        uncertaintyMajor: major * (propagation?.uncertaintyMultiplier ?? 1),
-        uncertaintyMinor: minor * (propagation?.uncertaintyMultiplier ?? 1),
+        uncertaintyMajor: major,
+        uncertaintyMinor: minor,
         uncertaintyBearing: bearing,
         quality: quality * (propagation?.qualityMultiplier ?? 1),
         observedAt: time,
@@ -228,7 +229,6 @@ export class SovietMaritimeTargetingNetwork {
         expiresAt: deliveredAt + parameters.life,
       };
       this.pending.push({ cue, deliverAt: deliveredAt });
-      this.transmitted++;
     }
   }
 

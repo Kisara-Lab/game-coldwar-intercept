@@ -289,6 +289,7 @@ export interface AirHardpointInstance {
   commandPoint: THREE.Vector3;
   commandVelocity: THREE.Vector3;
   trackQuality: number;
+  targetEmitterId?: string | null;
 }
 
 export interface AirMissileInstance extends TargetableEntity {
@@ -325,6 +326,8 @@ export interface AirMissileInstance extends TargetableEntity {
   armSeekerMode?: import("../arm/types.js").ArmSeekerMode;
   targetEmitterId?: string;
   armMemoryExpiresAt?: number;
+  armReacquisitionUntil?: number;
+  armLastSignalAt?: number;
 }
 
 export interface AirDecoyInstance extends CombatEntity {

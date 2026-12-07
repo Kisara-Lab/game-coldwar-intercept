@@ -429,7 +429,7 @@ export class AirCombatSystem {
     this.targetSources.register(
       createDefenseTargetSource("aircraft", () =>
         this.aircraft
-          .filter((target) => target.alive)
+          .filter((target) => target.alive && target.state !== "departed-safe")
           .map((target) => [target.id, target] as const),
       ),
     );
@@ -561,6 +561,12 @@ export class AirCombatSystem {
     this.group.userData.context = { blueShip, redShip };
   }
   private disposeObjects() {
+    const disposeMaterial = (material: THREE.Material) => {
+      for (const value of Object.values(material)) {
+        if (value instanceof THREE.Texture) value.dispose();
+      }
+      material.dispose();
+    };
     for (const o of [
       ...this.aircraft.map((x) => x.model),
       ...this.missiles.map((x) => x.model),
@@ -568,11 +574,16 @@ export class AirCombatSystem {
     ]) {
       this.group.remove(o);
       o.traverse((c) => {
-        if (c instanceof THREE.Mesh) {
-          c.geometry.dispose();
+        if (
+          c instanceof THREE.Mesh ||
+          c instanceof THREE.Line ||
+          c instanceof THREE.Points ||
+          c instanceof THREE.Sprite
+        ) {
+          c.geometry?.dispose();
           const m = c.material;
-          if (Array.isArray(m)) m.forEach((x) => x.dispose());
-          else m.dispose();
+          if (Array.isArray(m)) m.forEach(disposeMaterial);
+          else if (m) disposeMaterial(m);
         }
       });
     }
@@ -582,6 +593,7 @@ export class AirCombatSystem {
       this.events.length =
         0;
     this.lastEventIndex = 0;
+    this.group.userData = {};
   }
   dispose() {
     this.disposeObjects();
@@ -883,9 +895,13 @@ export class AirCombatSystem {
       if (time - publishedAt > 20) this.externalLink16Published.delete(key);
     this.link16.update(time);
     this.link11.update(time);
-    for (const aircraft of this.aircraft)
+    for (const aircraft of this.aircraft) {
+      this.ageNetworkTracks(aircraft, time);
       if (this.activeLink16ParticipantIds.has(aircraft.id))
         this.receiveLink16Tracks(aircraft, time);
+      if (this.activeLink11ParticipantIds.has(aircraft.id))
+        this.receiveLink11Tracks(aircraft, time);
+    }
     for (const participant of tacticalParticipants) {
       if (!this.activeLink16ParticipantIds.has(participant.entity.id)) continue;
       const cues = this.link16.drainInbox(participant.entity.id)
@@ -1226,7 +1242,7 @@ export class AirCombatSystem {
     }
   }
 
-  private receiveLink16Tracks(aircraft: AirPlatformInstance, time: number) {
+  private ageNetworkTracks(aircraft: AirPlatformInstance, time: number) {
     const previous = new Map(aircraft.networkTracks);
     advanceAirTracks(aircraft.networkTracks, 0, time);
     for (const [id, track] of previous)
@@ -1238,6 +1254,9 @@ export class AirCombatSystem {
           participantId: aircraft.id,
           trackId: id,
         });
+  }
+
+  private receiveLink16Tracks(aircraft: AirPlatformInstance, time: number) {
     for (const delivery of this.link16.drainInbox(aircraft.id)) {
       const report = delivery.report;
       if (time - report.observedAt > 8 || report.side !== aircraft.side) continue;
@@ -1260,6 +1279,55 @@ export class AirCombatSystem {
             ? report.classification
             : "unknown",
         source: "link16",
+        engagementQuality: "cue",
+        originSensorId: report.originSensorId,
+        observationId: report.observationId,
+        senderId: report.senderId,
+        receivedAt: delivery.receivedAt,
+      });
+    }
+  }
+
+  private receiveLink11Tracks(aircraft: AirPlatformInstance, time: number) {
+    for (const delivery of this.link11.drainInbox(aircraft.id)) {
+      const report = delivery.report;
+      if (time - report.observedAt > 24 || report.side !== aircraft.side) continue;
+      const age = Math.max(0, time - report.observedAt),
+        quality = clamp(report.quality * 0.68 - age * 0.025, 0.03, 0.58),
+        uncertainty = report.uncertainty + 20 + age * 2.8,
+        networkTrackId = `link11:${report.trackId}`,
+        existing = aircraft.networkTracks.get(networkTrackId);
+      if (existing && existing.quality > quality && existing.lastUpdate >= report.observedAt)
+        continue;
+      aircraft.networkTracks.set(networkTrackId, {
+        targetId: networkTrackId,
+        position: report.position.clone().addScaledVector(report.velocity, age),
+        velocity: report.velocity.clone(),
+        quality,
+        uncertainty,
+        lastUpdate: report.observedAt,
+        classification:
+          report.classification === "aircraft" || report.classification === "ship"
+            ? report.classification
+            : "unknown",
+        targetRole: report.targetRole,
+        passive: report.passive
+          ? {
+              source:
+                report.sensorMode === "irst" || report.sensorMode === "esm"
+                  ? report.sensorMode
+                  : "passive-fusion",
+              bearingDeg: report.passiveBearingDeg ?? 0,
+              bearingUncertaintyDeg: report.passiveBearingUncertaintyDeg ?? 16,
+              rangeEstimate: report.rangeEstimate,
+              rangeUncertainty: report.rangeUncertainty,
+              signalStrength: report.passiveSignalStrength ?? report.quality,
+              emitterType: report.passiveEmitterType,
+              emitterId: report.passiveEmitterId,
+              passiveOnly: true,
+            }
+          : undefined,
+        source: "link11",
         engagementQuality: "cue",
         originSensorId: report.originSensorId,
         observationId: report.observationId,
@@ -1695,7 +1763,15 @@ export class AirCombatSystem {
       joinDistance: 8,
       breakDistance: 45,
     });
+    const formationLocked =
+      aircraft.mission === "egress" ||
+      aircraft.mission === "return" ||
+      aircraft.state === "departed-safe" ||
+      (this.activeAdvancedAirAi &&
+        (aircraft.tacticalState.formationRole === "shooter" ||
+          aircraft.tacticalState.formationRole === "supporter"));
     if (
+      !formationLocked &&
       (aircraft.formationStatus === "separated" ||
         aircraft.formationStatus === "rejoining") &&
       aircraft.state !== "defending"
@@ -1711,7 +1787,7 @@ export class AirCombatSystem {
   shipDefenseContacts(defender: TargetableEntity): AirShipDefenseContact[] {
     return [
       ...this.aircraft
-        .filter((a) => a.alive && opposingSides(defender, a))
+        .filter((a) => a.alive && a.state !== "departed-safe" && opposingSides(defender, a))
         .map((a) => ({
           entity: a,
           name: a.definition.name,
@@ -1745,6 +1821,9 @@ export class AirCombatSystem {
   ) {
     this.radarStandbyParticipants.delete(a.id);
     advanceAirTracks(a.tracks, dt, time);
+    for (const [id, track] of a.passiveTracks) {
+      if (time - track.lastUpdate > 12) a.passiveTracks.delete(id);
+    }
     const awaitingMaritimeCue =
       a.definition.id === "TU-16K" &&
       a.mission === "anti-ship" &&
@@ -1979,6 +2058,9 @@ export class AirCombatSystem {
   ) {
     return chooseAirWeapon({
       aircraft: a,
+      friendlyAircraft: this.aircraft.filter(
+        (candidate) => candidate.alive && candidate.side === a.side,
+      ),
       missiles: this.missiles,
       classification: track.classification,
       range: a.position.distanceTo(track.position),
@@ -2016,14 +2098,17 @@ export class AirCombatSystem {
         { platformId: a.id, entityId: a.id, targetTrackId: target.id, weaponId: weapon.id });
       return false;
     }
+    let authorizedEmitterId: string | null = null;
     if (weapon.guidance === "anti-radiation") {
       const armAuth = armReleaseAuthorization({ aircraft: a, track, emitters: this.armEmitters, time });
       if (!armAuth.allowed) {
-        this.emit(time, "guidance", `${a.definition.name} ARM RELEASE REJECTED / ${armAuth.reason}`, {
+        const reason = "reason" in armAuth ? armAuth.reason : "REJECTED";
+        this.emit(time, "guidance", `${a.definition.name} ARM RELEASE REJECTED / ${reason}`, {
           side: a.side, platformId: a.formationId, entityId: a.id, targetTrackId: target.id,
         });
         return false;
       }
+      authorizedEmitterId = armAuth.emitterId;
     }
     if (this.activeAdvancedAirAi) {
       const zone = calculateDynamicLaunchZone({
@@ -2047,6 +2132,7 @@ export class AirCombatSystem {
       authorize: () => {
         hardpoint.state = "reserved";
         hardpoint.targetId = target.id;
+        hardpoint.targetEmitterId = authorizedEmitterId;
         hardpoint.commandPoint
           .copy(track.position)
           .addScaledVector(track.velocity, weapon.datalinkInterval);
@@ -2146,9 +2232,11 @@ export class AirCombatSystem {
             midcourseSource: "launch-solution",
             armSeekerMode: weapon.guidance === "anti-radiation" ? "emitter-search" : undefined,
             targetEmitterId: weapon.guidance === "anti-radiation"
-              ? `${hardpoint.targetId}:primary-emitter`
+              ? (hardpoint.targetEmitterId ?? `${hardpoint.targetId}:primary-emitter`)
               : undefined,
             armMemoryExpiresAt: undefined,
+            armReacquisitionUntil: undefined,
+            armLastSignalAt: undefined,
           };
         this.missiles.push(missile);
         aircraft.ammo.set(
@@ -2158,10 +2246,24 @@ export class AirCombatSystem {
         hardpoint.weaponId = null;
         hardpoint.mountedModel = null;
         hardpoint.targetId = null;
+        hardpoint.targetEmitterId = null;
         hardpoint.state = "empty";
         if (aircraft.mission === "anti-ship" || aircraft.mission === "sead") {
-          aircraft.mission = "egress";
-          aircraft.state = "egress";
+          const hasMissionOrdnance = aircraft.hardpoints.some((hp) => {
+            if (
+              (hp.state !== "ready" && hp.state !== "reserved" && hp.state !== "releasing") ||
+              !hp.weaponId
+            )
+              return false;
+            const def = AIR_WEAPONS[hp.weaponId];
+            return aircraft.mission === "sead"
+              ? def.guidance === "anti-radiation"
+              : def.targets.includes("ship");
+          });
+          if (!hasMissionOrdnance) {
+            aircraft.mission = "egress";
+            aircraft.state = "egress";
+          }
         }
         if (aircraft.scenarioStrikeWaveId)
           this.strikeWaveRuntime.recordLaunch(aircraft.scenarioStrikeWaveId, aircraft.id);
@@ -2663,6 +2765,7 @@ export class AirCombatSystem {
           a.targetId = null;
           a.tracks.clear();
           a.networkTracks.clear();
+          a.passiveTracks.clear();
           a.missileWarnings.clear();
           a.engagements.clear();
           a.model.visible = false;
@@ -2815,6 +2918,9 @@ export class AirCombatSystem {
         .sort((left, right) => right.quality - left.quality)[0];
       const track = passiveTrack as AirTrack | undefined;
       const assignment = this.sovietSead.assignmentFor(a.id, time);
+      const gciCue = a.definition.id === "MIG-29A-SEAD"
+        ? this.sovietSeadEmitterCueFor(a.id, time)
+        : undefined;
       const assignedTrack = assignment
         ? [...a.passiveTracks.values()].find(candidate => candidate.passive?.emitterId === assignment.emitterId && armEmitterTrackIsAdmissible(candidate, time))
         : undefined;
@@ -2833,13 +2939,16 @@ export class AirCombatSystem {
         // SEAD must obey the same scenario hold/launch-zone command gate as
         // every other strike mission; passive emitter confirmation alone is
         // never sufficient to release a weapon.
+        let launched = false;
         if (weapon?.guidance === "anti-radiation" && this.strikeCommandAllowsRelease(a, time))
-          this.launch(a, target, selectedTrack, time);
-        if (a.definition.id === "MIG-29A-SEAD" && weapon?.guidance === "anti-radiation") a.sovietSeadState = "launch";
+          launched = this.launch(a, target, selectedTrack, time);
+        if (a.definition.id === "MIG-29A-SEAD" && launched) a.sovietSeadState = "launch";
       } else {
-        if (a.definition.id === "MIG-29A-SEAD") a.sovietSeadState = assignment ? "gci-cued-search" : "ingress";
+        if (a.definition.id === "MIG-29A-SEAD") a.sovietSeadState = (assignment || gciCue) ? "gci-cued-search" : "ingress";
         a.state = "formation";
-        if (a.scenarioRoute.length) {
+        if (gciCue && a.definition.id === "MIG-29A-SEAD") {
+          a.desiredDirection.copy(gciCue.areaCenter).sub(a.position).normalize();
+        } else if (a.scenarioRoute.length) {
           const waypoint = a.scenarioRoute[Math.min(a.scenarioRouteIndex, a.scenarioRoute.length - 1)];
           a.desiredDirection.copy(waypoint).sub(a.position).normalize();
         }
@@ -3668,17 +3777,50 @@ export class AirCombatSystem {
       return;
     }
     if (missile.definition.guidance === "anti-radiation") {
-      const emitter = this.armEmitters.emitters.get(`${target.id}:primary-emitter`) ?? emitterFromEntity(target, time, "X");
+      const allEmitters = [...this.armEmitters.emitters.values()];
+      const fallbackEmitter = emitterFromEntity(target, time, "X");
+      const emitters =
+        fallbackEmitter && !allEmitters.some((e) => e.id === fallbackEmitter.id || e.platformId === target.id)
+          ? [...allEmitters, fallbackEmitter]
+          : allEmitters;
       const profile = ARM_WEAPONS[missile.definition.id as keyof typeof ARM_WEAPONS];
       if (!profile) { this.terminateMissile(missile,"miss",time); return; }
       const previousArmMode = missile.armSeekerMode ?? "emitter-search";
-      const armState = updateArmSeeker({ state:{ mode:previousArmMode as any, targetEmitterId:missile.targetEmitterId, memoryExpiresAt:missile.armMemoryExpiresAt, lastKnownPosition:missile.commandPoint.clone() }, profile, missilePosition:missile.position, emitters:emitter?[emitter]:[], time, dt, sample:roll(this.serial+Math.floor(time*10)) });
-      missile.armSeekerMode=armState.mode; missile.targetEmitterId=armState.targetEmitterId; missile.armMemoryExpiresAt=armState.memoryExpiresAt;
+      const armState = updateArmSeeker({
+        state: {
+          mode: previousArmMode as any,
+          targetEmitterId: missile.targetEmitterId,
+          memoryExpiresAt: missile.armMemoryExpiresAt,
+          reacquisitionUntil: missile.armReacquisitionUntil,
+          lastSignalAt: missile.armLastSignalAt,
+          lastKnownPosition: missile.commandPoint.clone(),
+        },
+        profile,
+        missilePosition: missile.position,
+        emitters,
+        time,
+        dt,
+        sample: roll(this.serial + Math.floor(time * 10)),
+      });
+      missile.armSeekerMode = armState.mode;
+      missile.targetEmitterId = armState.targetEmitterId;
+      missile.armMemoryExpiresAt = armState.memoryExpiresAt;
+      missile.armReacquisitionUntil = armState.reacquisitionUntil;
+      missile.armLastSignalAt = armState.lastSignalAt;
       if (armState.mode !== previousArmMode)
         this.emit(time, "guidance", `${missile.definition.name} ARM SEEKER ${previousArmMode.toUpperCase()} -> ${armState.mode.toUpperCase()}`, { entityId: missile.id, launchId: missile.id, targetTrackId: missile.targetId, targetEmitterId: missile.targetEmitterId, armSeekerMode: armState.mode });
       if (armState.lastKnownPosition) missile.commandPoint.copy(armState.lastKnownPosition);
       missile.age += dt; this.integrateAirToAirMissile(missile, missile.commandPoint.clone(), dt);
-      if (emitter && target.kind !== "decoy" && missile.position.distanceTo(emitter.position)<=missile.definition.proximityRadius) { target.applyDamage(missile.definition.damage,missile.position); this.emit(time,"kill",`${missile.definition.name} ARM EMITTER HIT / ${emitter.id}`); this.terminateMissile(missile,"hit",time); }
+      const lockedEmitter =
+        (armState.targetEmitterId ? emitters.find((e) => e.id === armState.targetEmitterId) : undefined) ??
+        emitters.find((e) => e.platformId === target.id);
+      if (lockedEmitter && target.kind !== "decoy" && missile.position.distanceTo(lockedEmitter.position)<=missile.definition.proximityRadius) {
+        const candidateHit = lockedEmitter.platformId ? this.targetById(lockedEmitter.platformId, context) : undefined;
+        const hitTarget = candidateHit && candidateHit.kind !== "decoy" ? candidateHit : target;
+        hitTarget.applyDamage(missile.definition.damage, missile.position);
+        this.emit(time,"kill",`${missile.definition.name} ARM EMITTER HIT / ${lockedEmitter.id}`);
+        this.terminateMissile(missile,"hit",time);
+      }
       else if (armState.mode === "lost" ||
         !shouldContinueArmFlight({
           age: missile.age,
@@ -3864,6 +4006,18 @@ export class AirCombatSystem {
       this.standardDamageApplications++;
       this.terminateMissile(m, "hit", time);
       this.emit(time, "hit", `${m.definition.name} HIT / ${target.id}`);
+      return;
+    }
+    const maximumFlightSeconds =
+      m.definition.airToAirFlight?.maximumFlightSeconds ??
+      Math.ceil(
+        (m.definition.maxRange /
+          Math.max(1, m.definition.speed * flight.cruiseSpeedFactor)) *
+          1.25,
+      );
+    if (m.age > maximumFlightSeconds) {
+      this.terminateMissile(m, "miss", time);
+      this.emit(time, "guidance", `${m.definition.name} MAX FLIGHT TIME EXPIRED`);
     }
   }
   private applyAircraftDamage(

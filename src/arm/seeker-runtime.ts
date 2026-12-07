@@ -2,10 +2,16 @@ import * as THREE from "three";
 import type { ArmSeekerState, ArmWeaponProfile, EmitterInstance } from "./types.js";
 export function updateArmSeeker(input:{state:ArmSeekerState; profile:ArmWeaponProfile; missilePosition:THREE.Vector3; emitters:readonly EmitterInstance[]; time:number; dt:number; sample?:number}):ArmSeekerState {
   const s=input.state, target=s.targetEmitterId ? input.emitters.find(e=>e.id===s.targetEmitterId) : undefined;
-  if (s.mode === "impact" || s.mode === "miss") return s;
-  const candidates=input.emitters.filter(e=>e.active && e.health>.1 && input.profile.seekerBands.includes((e as EmitterInstance & {band?:string}).band ?? ""));
-  if (target?.active) { s.mode="terminal-home"; s.lastSignalAt=input.time; s.lastKnownPosition=target.position.clone(); return s; }
-  if (target && !target.active && s.mode !== "memory-track" && s.mode !== "reacquisition") {
+  if (s.mode === "impact" || s.mode === "miss" || s.mode === "lost") return s;
+  const candidates=input.emitters.filter(e=>
+    e.active &&
+    e.health>.1 &&
+    input.profile.seekerBands.includes((e as EmitterInstance & {band?:string}).band ?? "") &&
+    (e.mode !== "jam" || input.profile.homeOnJam)
+  );
+  const targetAllowed = target ? candidates.some(e=>e.id===target.id) : false;
+  if (targetAllowed && target) { s.mode="terminal-home"; s.lastSignalAt=input.time; s.lastKnownPosition=target.position.clone(); return s; }
+  if (target && !targetAllowed && s.mode !== "memory-track" && s.mode !== "reacquisition") {
     s.mode="memory-track"; s.memoryExpiresAt=input.time+input.profile.memoryDuration; s.lastKnownPosition=target.position.clone();
   }
   if (s.mode === "memory-track") {

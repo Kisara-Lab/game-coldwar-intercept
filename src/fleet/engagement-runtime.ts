@@ -143,6 +143,20 @@ export function forceEngagementSuppressesAssignment(
   );
 }
 
+function isTargetActiveInForce(force: NavalForceRuntime, targetId: string) {
+  if (force.picture.has(targetId)) return true;
+  const organicMarker = ":organic:";
+  const idx = targetId.indexOf(organicMarker);
+  if (idx > 0) {
+    const shipId = targetId.slice(0, idx);
+    const localId = targetId.slice(idx + organicMarker.length);
+    const ship = force.ships.get(shipId);
+    const disconnected = force.shipComms.get(shipId)?.connected === false;
+    return Boolean(ship?.alive && disconnected && ship.localTracks.has(localId));
+  }
+  return false;
+}
+
 export function updateForceEngagements(force: NavalForceRuntime, now: number) {
   for (const item of force.assignments.values()) {
     if ((item.status !== "assigned" && item.status !== "accepted") || now < item.expiresAt) continue;
@@ -154,7 +168,7 @@ export function updateForceEngagements(force: NavalForceRuntime, now: number) {
       record.lastUpdatedAt = now;
     }
   }
-  for (const record of force.engagements.values()) {
+  for (const [targetId, record] of force.engagements) {
     if (record.status === "weapons-away" && now >= record.assessmentDueAt) {
       record.status = "assessing";
       record.lastUpdatedAt = now;
@@ -162,6 +176,24 @@ export function updateForceEngagements(force: NavalForceRuntime, now: number) {
       && now >= record.assessmentDueAt + ASSESSMENT_OBSERVATION_SECONDS) {
       record.status = "leaker";
       record.lastUpdatedAt = now;
+    }
+    const isOrganic = targetId.includes(":organic:");
+    if (isOrganic && !isTargetActiveInForce(force, targetId)
+      && (record.status === "assigned" || record.status === "resolved" || record.status === "leaker")) {
+      force.engagements.delete(targetId);
+      continue;
+    }
+    if ((record.status === "resolved" || record.status === "leaker")
+      && !isTargetActiveInForce(force, targetId)
+      && now - record.lastUpdatedAt > 15) {
+      force.engagements.delete(targetId);
+    }
+  }
+  for (const [id, item] of force.assignments) {
+    if (item.status !== "expired" && item.status !== "rejected" && item.status !== "weapons-away") continue;
+    const engagementGone = !force.engagements.has(item.forceTrackId);
+    if (now - item.updatedAt > 45 || (engagementGone && now - item.updatedAt > 15)) {
+      force.assignments.delete(id);
     }
   }
 }

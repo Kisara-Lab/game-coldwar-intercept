@@ -99,17 +99,18 @@ export class Link11Network {
   }
 
   private rollCall(time:number) {
-    const live=[...this.participants.values()].filter(p=>p.alive&&!p.radioSilent);
-    const ncs=live.filter(p=>p.netControlCapable&&p.transmitEnabled).sort((a,b)=>b.terminalHealth-a.terminalHealth||a.id.localeCompare(b.id))[0];
+    const active=[...this.participants.values()].filter(p=>p.alive&&!p.radioSilent);
+    const transmitters=active.filter(p=>p.transmitEnabled&&p.terminalHealth>.05);
+    const ncs=transmitters.filter(p=>p.netControlCapable).sort((a,b)=>b.terminalHealth-a.terminalHealth||a.id.localeCompare(b.id))[0];
     this.diagnosticsState.netControlStation=ncs?.id??null;
-    this.diagnosticsState.cycleSeconds=live.length*this.pollSeconds;
-    if(!ncs||!live.length)return;
-    const sender=live[this.pollIndex++%live.length]; this.diagnosticsState.rollCalls++;
+    this.diagnosticsState.cycleSeconds=transmitters.length*this.pollSeconds;
+    if(!ncs||!transmitters.length)return;
+    const sender=transmitters[this.pollIndex++%transmitters.length]; this.diagnosticsState.rollCalls++;
     this.record({kind:"poll",time,senderId:ncs.id,recipientId:sender.id});
     const queue=this.queues.get(sender.id); const item=queue?.shift(); if(!item)return;
     this.diagnosticsState.transmitted++;
     this.record({kind:"transmit",time,senderId:sender.id,recipientId:ncs.id,trackId:item.report.trackId});
-    for(const recipient of live) {
+    for(const recipient of active) {
       if(recipient.id===sender.id||recipient.side!==sender.side||!recipient.receiveEnabled||recipient.terminalHealth<=.05)continue;
       const range=sender.position.distanceTo(recipient.position);
       if(range>this.maximumRange){this.diagnosticsState.droppedLink++;this.record({kind:"drop",time,senderId:sender.id,recipientId:recipient.id,trackId:item.report.trackId,reason:"out-of-range"});continue;}
@@ -124,7 +125,7 @@ export class Link11Network {
       this.pending.push({recipientId:recipient.id,report,receivedAt:time+deliveryDelay,
         networkDelay,deliverAt:time+deliveryDelay});
       this.record({kind:"transmit",time,senderId:sender.id,recipientId:recipient.id,
-        trackId:item.report.trackId,delay:1.1});
+        trackId:item.report.trackId,delay:deliveryDelay});
     }
   }
 

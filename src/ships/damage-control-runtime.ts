@@ -67,8 +67,8 @@ export class ShipDamageControlRuntime {
     if (state.flooding > 18) damageSystem(ship, "propulsion", dt * state.flooding * 0.004);
     const propulsion = (ship.subsystemHealth.get("propulsion") ?? 0) / 100;
     ship.commandedSpeedKnots = Math.min(ship.commandedSpeedKnots, ship.definition.platform.maxSpeedKnots * propulsion);
-    if (Math.floor(fireBefore / 20) !== Math.floor(state.fireIntensity / 20)) this.record(ship, now, "fire", state.fireIntensity);
-    if (Math.floor(floodBefore / 20) !== Math.floor(state.flooding / 20)) this.record(ship, now, "flooding", state.flooding);
+    if (Math.floor(state.fireIntensity / 20) > Math.floor(fireBefore / 20)) this.record(ship, now, "fire", state.fireIntensity);
+    if (Math.floor(state.flooding / 20) > Math.floor(floodBefore / 20)) this.record(ship, now, "flooding", state.flooding);
     this.updateDisposition(ship, now);
   }
 
@@ -85,5 +85,6 @@ export class ShipDamageControlRuntime {
 
   private record(ship: ShipCombatantInstance, time: number, kind: ShipDamageEvent["kind"], amount: number, subsystem?: SubsystemId) {
     this.events.push({ shipId: ship.id, time, kind, hullIntegrity: ship.hullIntegrity, subsystem, amount });
+    if (this.events.length > 256) this.events.splice(0, this.events.length - 256);
   }
 }

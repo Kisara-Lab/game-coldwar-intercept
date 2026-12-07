@@ -42,21 +42,26 @@ export function updateAntiShipGuidance(input: {
   input.commandPoint.addScaledVector(input.commandVelocity, input.dt);
   const commandRange = input.position.distanceTo(input.commandPoint);
   const targetRange = input.position.distanceTo(input.targetPosition);
-  state.phase =
-    state.age < config.boostSeconds
-      ? "boost"
-      : commandRange <= config.terminalRange
-        ? "terminal"
-        : "midcourse";
+  if (state.phase !== "destroyed" && state.phase !== "terminal") {
+    state.phase =
+      state.age < config.boostSeconds
+        ? "boost"
+        : commandRange <= config.terminalRange
+          ? "terminal"
+          : "midcourse";
+  }
   const terminal = state.phase === "terminal";
   const seaClutterFactor = input.seaClutterFactor ?? (config.terminalAltitude < 1 ? 0.84 : 0.94);
   const captureProbability = THREE.MathUtils.clamp(input.seekerCaptureProbability ?? 1, 0, 1) * THREE.MathUtils.clamp(seaClutterFactor, 0, 1);
   let acquiredNow = false;
   if (terminal && !state.seekerAcquired && targetRange <= config.seekerRange) {
-    const offBoresight = input.velocity
-      .clone()
-      .normalize()
-      .angleTo(input.targetPosition.clone().sub(input.position).normalize());
+    const targetOffset = input.targetPosition.clone().sub(input.position);
+    const velDir = input.velocity.lengthSq() > 1e-8
+      ? input.velocity.clone().normalize()
+      : new THREE.Vector3(0, 0, -1);
+    const offBoresight = targetOffset.lengthSq() > 1e-8
+      ? velDir.angleTo(targetOffset.normalize())
+      : 0;
     const sample = input.seekerSample ?? 0;
     if (offBoresight <= THREE.MathUtils.degToRad(config.seekerFovDeg / 2) && sample < captureProbability) {
       state.seekerAcquired = true;
@@ -77,15 +82,19 @@ export function updateAntiShipGuidance(input: {
       : terminal
         ? config.terminalAltitude
         : config.cruiseAltitude;
-  const desired = aimPoint.setY(desiredAltitude).sub(input.position).normalize();
-  const current = input.velocity.clone().normalize();
+  const rawDesired = aimPoint.setY(desiredAltitude).sub(input.position);
+  const current = input.velocity.lengthSq() > 1e-8
+    ? input.velocity.clone().normalize()
+    : new THREE.Vector3(0, 0, -1);
+  const desired = rawDesired.lengthSq() > 1e-8
+    ? rawDesired.normalize()
+    : current.clone();
   const angle = current.angleTo(desired);
   const turnRate = THREE.MathUtils.degToRad(
     terminal ? config.terminalTurnRateDeg : config.midcourseTurnRateDeg,
   );
-  const direction = current
-    .lerp(desired, angle > 0 ? Math.min(1, (turnRate * input.dt) / angle) : 1)
-    .normalize();
+  const lerped = current.lerp(desired, angle > 0 ? Math.min(1, (turnRate * input.dt) / angle) : 1);
+  const direction = lerped.lengthSq() > 1e-8 ? lerped.normalize() : desired.clone();
   const targetSpeed =
     state.phase === "boost"
       ? config.boostSpeed

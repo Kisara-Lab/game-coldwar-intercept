@@ -13,15 +13,22 @@ export class ShipElectronicWarfareRuntime {
   private serial = 0;
 
   update(ship: ShipCombatantInstance, dt: number) {
-    for (const decoy of ship.electronicWarfare.decoys) {
-      if (!decoy.alive) continue;
+    for (let i = ship.electronicWarfare.decoys.length - 1; i >= 0; i--) {
+      const decoy = ship.electronicWarfare.decoys[i];
+      if (!decoy.alive) {
+        ship.electronicWarfare.decoys.splice(i, 1);
+        continue;
+      }
       decoy.age += dt;
       decoy.position.addScaledVector(decoy.velocity, dt);
       decoy.velocity.multiplyScalar(Math.max(0, 1 - dt * 0.18));
       decoy.velocity.y -= dt * 0.035;
       decoy.radarCrossSection = ship.electronicWarfare.decoyRcs
         * Math.max(0, 1 - decoy.age / decoy.lifeSeconds);
-      if (decoy.age >= decoy.lifeSeconds) decoy.alive = false;
+      if (decoy.age >= decoy.lifeSeconds) {
+        decoy.alive = false;
+        ship.electronicWarfare.decoys.splice(i, 1);
+      }
     }
   }
 

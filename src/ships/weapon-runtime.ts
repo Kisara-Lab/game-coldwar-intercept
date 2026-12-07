@@ -127,11 +127,26 @@ export function executeShipDefenseAssignment(
   return { accepted: true, orders };
 }
 
+export function refundShipLaunchAmmo(
+  ship: ShipCombatantInstance,
+  order: ShipLaunchOrder,
+) {
+  ship.magazines.rounds.set(order.weapon, (ship.magazines.rounds.get(order.weapon) ?? 0) + 1);
+}
+
+export function cancelShipLaunchEngagement(
+  ship: ShipCombatantInstance,
+  order: ShipLaunchOrder,
+  now: number,
+) {
+  resolveEngagement(ship.engagements, order.localTrackId, "cancel", now);
+}
+
 export function cancelShipLaunchOrder(
   ship: ShipCombatantInstance,
   order: ShipLaunchOrder,
   now: number,
 ) {
-  ship.magazines.rounds.set(order.weapon, (ship.magazines.rounds.get(order.weapon) ?? 0) + 1);
-  resolveEngagement(ship.engagements, order.localTrackId, "cancel", now);
+  refundShipLaunchAmmo(ship, order);
+  cancelShipLaunchEngagement(ship, order, now);
 }

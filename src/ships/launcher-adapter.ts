@@ -8,6 +8,7 @@ import type {
   VlsCellState,
 } from "../combat-types.js";
 import {
+  applyVlsDamageIsolation,
   reserveLauncherResource,
   resetMk10LauncherRuntime,
   resetVlsRuntime,
@@ -16,18 +17,14 @@ import {
 } from "../ship-defense/launcher-runtime.js";
 import { reportForceWeaponsAway } from "../fleet/engagement-runtime.js";
 import type { NavalForceRuntime } from "../fleet/types.js";
+import { desiredDisabledCells, vlsCellDistance, vlsLoadOrder } from "../vls.js";
 import type { ShipCombatantInstance } from "./types.js";
 import {
-  cancelShipLaunchOrder,
+  cancelShipLaunchEngagement,
   executeShipDefenseAssignment,
+  refundShipLaunchAmmo,
   type ShipLaunchOrder,
 } from "./weapon-runtime.js";
-
-function vlsCellDistance(left: number, right: number, columns: number) {
-  if (left < 0 || right < 0) return Number.POSITIVE_INFINITY;
-  const leftRow = Math.floor(left / columns), rightRow = Math.floor(right / columns);
-  return Math.max(Math.abs(leftRow - rightRow), Math.abs(left % columns - right % columns));
-}
 
 export interface ShipPhysicalLaunch {
   ship: ShipCombatantInstance;
@@ -116,9 +113,11 @@ export class ShipLauncherAdapter {
   }
 
   private configureVlsLoadout() {
+    const launcher = this.options.ship.definition.launcher;
+    if (launcher.kind !== "mk41") return;
     const mr = this.options.ship.magazines.rounds.get("SM-2MR") ?? 0;
     const er = this.options.ship.magazines.rounds.get("SM-2ER") ?? 0;
-    const ordered = [...this.vlsCells].sort((a, b) => a.index - b.index || a.bank.localeCompare(b.bank));
+    const ordered = vlsLoadOrder(this.vlsCells, launcher);
     for (let index = 0; index < Math.min(mr, ordered.length); index++)
       ordered[index].loadout = "SM-2MR";
     for (let index = mr; index < Math.min(mr + er, ordered.length); index++)
@@ -185,10 +184,17 @@ export class ShipLauncherAdapter {
     }
   }
 
+  private returnAmmo(request: LauncherRequest) {
+    const order = this.orders.get(request);
+    if (!order) return;
+    refundShipLaunchAmmo(this.options.ship, order);
+  }
+
   private cancel(request: LauncherRequest, now: number) {
     const order = this.orders.get(request);
     if (!order) return;
-    cancelShipLaunchOrder(this.options.ship, order, now);
+    cancelShipLaunchEngagement(this.options.ship, order, now);
+    this.orders.delete(request);
   }
 
   private depart(
@@ -198,11 +204,18 @@ export class ShipLauncherAdapter {
     origin: THREE.Vector3,
     direction: THREE.Vector3,
     now: number,
-  ) {
+  ): Interceptor | null {
     const order = this.orders.get(request);
-    if (!order) throw new Error(`${this.options.ship.id} launcher departed without owned order`);
+    if (!order) {
+      this.options.log(`${this.options.ship.id} / LAUNCH ABORT / ORDER LOST`);
+      return null;
+    }
     const target = this.options.resolveTarget(order.localTrackId);
-    if (!target) throw new Error(`${this.options.ship.id} departed after target adapter was lost`);
+    if (!target) {
+      this.options.log(`${this.options.ship.id} / LAUNCH ABORT / TARGET LOST (${order.localTrackId})`);
+      return null;
+    }
+    this.orders.delete(request);
     const interceptor = this.options.launch({
       ship: this.options.ship,
       order,
@@ -238,7 +251,7 @@ export class ShipLauncherAdapter {
           return track && now - track.updatedAt <= 2.2 ? track.position : null;
         },
         worldToLocal: (position) => ship.model.worldToLocal(position),
-        returnAmmo: () => undefined,
+        returnAmmo: (request) => this.returnAmmo(request),
         cancel: (request) => this.cancel(request, now),
         launch: (request, label, point, origin, direction) =>
           this.depart(request, label, point, origin, direction, now),
@@ -246,15 +259,36 @@ export class ShipLauncherAdapter {
       });
       return;
     }
+    const launcherConfig = ship.definition.launcher;
+    for (const bank of ["FWD", "AFT"] as const) {
+      applyVlsDamageIsolation({
+        config: launcherConfig,
+        cells: this.vlsCells,
+        banks: this.vlsBanks,
+        bank,
+        health: this.subsystemHealth(bank),
+        elapsed: now,
+        desiredDisabled: desiredDisabledCells,
+        cellDistance: (a, b) => vlsCellDistance(a, b, launcherConfig.columns),
+        removeAmmo: (cell) => {
+          if (cell.loadout === "SM-2MR" || cell.loadout === "SM-2ER") {
+            const current = ship.magazines.rounds.get(cell.loadout) ?? 0;
+            ship.magazines.rounds.set(cell.loadout, Math.max(0, current - 1));
+          }
+        },
+        cancel: (request) => this.cancel(request, now),
+        log: (message) => this.options.log(`${ship.id} / ${message}`),
+      });
+    }
     updateVlsRuntime({
-      config: ship.definition.launcher,
+      config: launcherConfig,
       cells: this.vlsCells,
       banks: this.vlsBanks,
       elapsed: now,
       dt,
       health: (bank) => this.subsystemHealth(bank),
       shipQuaternion: () => ship.model.getWorldQuaternion(new THREE.Quaternion()),
-      returnAmmo: () => undefined,
+      returnAmmo: (request) => this.returnAmmo(request),
       cancel: (request) => this.cancel(request, now),
       launch: (request, label, point, origin, direction) =>
         this.depart(request, label, point, origin, direction, now),

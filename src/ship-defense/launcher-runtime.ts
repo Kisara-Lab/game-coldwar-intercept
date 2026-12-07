@@ -53,7 +53,7 @@ export type Mk10RuntimeDependencies = {
     launchPoint: string,
     origin: THREE.Vector3,
     direction: THREE.Vector3,
-  ) => Interceptor;
+  ) => Interceptor | null;
   log: (message: string) => void;
 };
 
@@ -138,13 +138,18 @@ export function updateMk10LauncherRuntime(deps: Mk10RuntimeDependencies): void {
         deps.log(
           `${deps.config.displayName} ${launcher.name} ON BEARING / AZ ${Math.round(THREE.MathUtils.radToDeg(launcher.azimuth))} / EL ${Math.round(THREE.MathUtils.radToDeg(launcher.elevation))}`,
         );
-        deps.launch(
+        const launched = deps.launch(
           launcher.pending,
           `${deps.config.displayName} ${launcher.name}`,
           `RAIL ${railIndex + 1}`,
           origin,
           direction,
         );
+        if (!launched) {
+          round.visible = true;
+          abortMk10Task(launcher, launcher.pending, deps, "TASK CANCEL / TARGET LOST");
+          continue;
+        }
         launcher.pending = null;
         launcher.phase = "firing";
         launcher.phaseSince = deps.elapsed;
@@ -179,7 +184,10 @@ export function updateMk10LauncherRuntime(deps: Mk10RuntimeDependencies): void {
         deps.log(`${deps.config.displayName} ${launcher.name} LOADING / RAIL ${launcher.reloadRail + 1}`);
       }
     } else if (launcher.phase === "loading") {
-      if (health <= 0.05) continue;
+      if (health <= 0.05) {
+        launcher.phaseSince += deps.dt;
+        continue;
+      }
       const round = launcher.rounds[launcher.reloadRail];
       const home = round.userData.homePosition as THREE.Vector3;
       const reloadTime = deps.config.reloadSeconds / (0.3 + 0.7 * health);
@@ -449,7 +457,7 @@ export type VlsRuntimeDependencies = {
     launchPoint: string,
     origin: THREE.Vector3,
     direction: THREE.Vector3,
-  ) => Interceptor;
+  ) => Interceptor | null;
   launchEffect: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
   log: (message: string) => void;
   report?: (snapshot: VlsRuntimeSnapshot) => void;
@@ -488,11 +496,6 @@ export function updateVlsRuntime(deps: VlsRuntimeDependencies): void {
       ) {
         const origin = cell.origin.getWorldPosition(new THREE.Vector3());
         const up = new THREE.Vector3(0, 1, 0).applyQuaternion(deps.shipQuaternion()).normalize();
-        const gap = deps.elapsed - bank.lastLaunchAt;
-        if (Number.isFinite(gap)) bank.minimumObservedGap = Math.min(bank.minimumObservedGap, gap);
-        bank.lastLaunchAt = deps.elapsed;
-        bank.lastCellIndex = cell.index;
-        bank.launchHistory.push(cell.index + 1);
         const interceptor = deps.launch(
           cell.pending,
           `MK 41 ${cell.bank}`,
@@ -500,6 +503,22 @@ export function updateVlsRuntime(deps: VlsRuntimeDependencies): void {
           origin,
           up,
         );
+        if (!interceptor) {
+          const request = cell.pending;
+          deps.returnAmmo(request);
+          deps.cancel(request);
+          cell.pending = null;
+          cell.closeTo = "ready";
+          cell.phase = "closing";
+          cell.phaseSince = deps.elapsed;
+          deps.log(`MK 41 ${cell.bank} CELL ${cell.index + 1} TASK CANCEL / TARGET LOST / ROUND RETAINED`);
+          continue;
+        }
+        const gap = deps.elapsed - bank.lastLaunchAt;
+        if (Number.isFinite(gap)) bank.minimumObservedGap = Math.min(bank.minimumObservedGap, gap);
+        bank.lastLaunchAt = deps.elapsed;
+        bank.lastCellIndex = cell.index;
+        bank.launchHistory.push(cell.index + 1);
         interceptor.mesh.userData.vlsLaunch = true;
         interceptor.mesh.userData.verticalDirection = up.clone();
         deps.launchEffect(origin, up);

@@ -215,7 +215,6 @@ export class ShipLauncherAdapter {
       this.options.log(`${this.options.ship.id} / LAUNCH ABORT / TARGET LOST (${order.localTrackId})`);
       return null;
     }
-    this.orders.delete(request);
     const interceptor = this.options.launch({
       ship: this.options.ship,
       order,
@@ -225,6 +224,10 @@ export class ShipLauncherAdapter {
       origin,
       direction,
     });
+    if (!interceptor) {
+      return null;
+    }
+    this.orders.delete(request);
     reportForceWeaponsAway(this.options.force, {
       assignmentId: order.assignmentId,
       shooterId: this.options.ship.id,

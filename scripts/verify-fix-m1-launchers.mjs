@@ -376,12 +376,78 @@ const makeForce = () =>
   );
 }
 
+// 4. Test M1-1: depart() returning null from options.launch refunds ammo and cancels engagement
+{
+  const force = makeForce();
+  const ship = force.ships.get("blue-cg-57");
+  assert(ship, "missing cg-57 for M1-1");
+  const target = {
+    mesh: new THREE.Group(),
+    velocity: new THREE.Vector3(),
+    phase: "terminal",
+    threatType: "P-500",
+    rcs: 1,
+  };
+  target.mesh.position.set(100, 12, 0);
+  ship.localTracks.set("T-M1-1", {
+    targetId: "T-M1-1",
+    position: target.mesh.position.clone(),
+    velocity: new THREE.Vector3(),
+    quality: 0.9,
+    uncertainty: 50,
+    classification: "missile",
+    source: "local-radar",
+    updatedAt: 1,
+    weaponQuality: true,
+  });
+  registerForceAssignment(force, {
+    id: "AAW-M1-1-VLS",
+    forceTrackId: "T-M1-1",
+    shooterId: ship.id,
+    localTrackId: "T-M1-1",
+    weapon: "SM-2MR",
+    requestedShots: 1,
+    threatScore: 100,
+    estimatedTimeToImpact: 20,
+    assignedAt: 1,
+    expiresAt: 10,
+    status: "assigned",
+    updatedAt: 1,
+  });
+  const adapter = new ShipLauncherAdapter({
+    force,
+    ship,
+    resolveTarget: (id) => (id === "T-M1-1" ? target : undefined),
+    launch: () => null,
+    launchEffect: () => {},
+    log: () => {},
+  });
+  const initialMr = ship.magazines.rounds.get("SM-2MR");
+  adapter.executeAssignments(1.1);
+  assert(ship.magazines.rounds.get("SM-2MR") === initialMr - 1, "M1-1 expected 1 round reserved");
+  for (let t = 1.2; t <= 3.0; t += 0.1) {
+    adapter.update(t, 0.1);
+  }
+  assert(
+    ship.magazines.rounds.get("SM-2MR") === initialMr &&
+      (ship.engagements.get("T-M1-1")?.pending ?? 0) === 0 &&
+      adapter.diagnostics().pending === 0,
+    `M1-1 launch() === null leaked ammo or engagement (mr=${ship.magazines.rounds.get("SM-2MR")}/${initialMr}, pending=${ship.engagements.get("T-M1-1")?.pending})`,
+  );
+  const assignment = force.assignments.get("AAW-M1-1-VLS");
+  assert(
+    (assignment?.weaponsAway ?? 0) === 0,
+    `M1-1 launch() === null must not report weaponsAway (got ${assignment?.weaponsAway})`,
+  );
+}
+
 console.log(
   JSON.stringify(
     {
       "1A-01_no_crash_on_lost_target": true,
       "1A-02_vls_isolation_and_trapped_ammo_sync": true,
       "1A-04_mk10_loading_pause": true,
+      "M1-1_null_launch_refunds_ammo_and_cancels": true,
     },
     null,
     2,

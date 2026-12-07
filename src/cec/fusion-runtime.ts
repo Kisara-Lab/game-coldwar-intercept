@@ -36,7 +36,8 @@ export class CecFusionRuntime {
       const existing = this.tracks.get(targetId);
       const canMergeExisting = existing && Math.max(0, now - existing.lastMeasurementAt) <= maxAge;
       if (canMergeExisting) {
-        let pos = existing.position.clone();
+        const dtExisting = Math.max(0, now - existing.lastMeasurementAt);
+        let pos = existing.position.clone().addScaledVector(existing.velocity, dtExisting);
         let vel = existing.velocity.clone();
         let cov = existing.covariance;
         let total = Math.max(.01, existing.quality);
@@ -46,10 +47,12 @@ export class CecFusionRuntime {
         const accepted: string[] = [];
         const rejected: string[] = [];
         for (const m of ms) {
-          const d = pos.distanceTo(m.position);
+          const dtMeas = Math.max(0, now - m.observedAt);
+          const mPos = dtMeas > 0 ? m.position.clone().addScaledVector(m.velocity, dtMeas) : m.position;
+          const d = pos.distanceTo(mPos);
           if (d > gateDistance) { rejected.push(m.id); continue; }
           const w = Math.max(.01, m.quality * m.timeSyncQuality);
-          pos.lerp(m.position, w / (total + w));
+          pos.lerp(mPos, w / (total + w));
           vel.lerp(m.velocity, w / (total + w));
           cov = covarianceFuse(cov, m.covariance, total, w);
           total += w;
@@ -60,7 +63,9 @@ export class CecFusionRuntime {
         }
         if (rejected.length) {
           const rejectedM = ms.find(m => m.id === rejected[0])!;
-          this.pushConflict({ targetId, accepted, rejected, residual: pos.distanceTo(rejectedM.position), time: now });
+          const dtRej = Math.max(0, now - rejectedM.observedAt);
+          const rejPos = dtRej > 0 ? rejectedM.position.clone().addScaledVector(rejectedM.velocity, dtRej) : rejectedM.position;
+          this.pushConflict({ targetId, accepted, rejected, residual: pos.distanceTo(rejPos), time: now });
         }
         if (accepted.length) {
           const contributorList = [...contributors];

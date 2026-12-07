@@ -291,8 +291,11 @@ export class ScenarioGuidanceUi {
   }
 
   private escape(value: string) {
-    const span = document.createElement("span");
-    span.textContent = value;
-    return span.innerHTML;
+    return value
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
   }
 }

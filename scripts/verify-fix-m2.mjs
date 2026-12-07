@@ -15,6 +15,7 @@ import { ShipElectronicWarfareRuntime } from "../dist-test/ships/electronic-warf
 import { FleetElectronicWarfareVisuals } from "../dist-test/fleet/electronic-warfare-visuals.js";
 import { updateForceEngagements } from "../dist-test/fleet/engagement-runtime.js";
 import { fleetVisualCommands } from "../dist-test/fleet/visuals.js";
+import { build as esbuild } from "esbuild";
 
 // 1B-03: anti-ship-guidance terminal latching & zero-vector guard
 {
@@ -282,6 +283,104 @@ import { fleetVisualCommands } from "../dist-test/fleet/visuals.js";
     ],
   });
   assert.equal(commands.filter((c) => c.kind === "task-line").length, 0, "3A-04: expired/rejected assignments must not render task lines");
+}
+
+// M2-2: CecFusionRuntime extrapolates moving existing track before gating
+{
+  const fusion = new CecFusionRuntime({ gateDistance: 180, maxAge: 10 });
+  const m0 = createCecMeasurement({
+    sourcePlatformId: "s1",
+    sourceSensorId: "r",
+    targetId: "fast-asm",
+    position: new THREE.Vector3(0, 20, -1000),
+    velocity: new THREE.Vector3(0, 0, -200),
+    classification: "missile",
+    observedAt: 0,
+    sourceMode: "ship-radar",
+    quality: 0.9,
+  });
+  const m2 = createCecMeasurement({
+    sourcePlatformId: "s2",
+    sourceSensorId: "r",
+    targetId: "fast-asm",
+    position: new THREE.Vector3(0, 20, -1400),
+    velocity: new THREE.Vector3(0, 0, -200),
+    classification: "missile",
+    observedAt: 2,
+    sourceMode: "airborne-radar",
+    quality: 0.9,
+  });
+  // Make measurements deterministic without noise
+  m0.position.set(0, 20, -1000);
+  m0.velocity.set(0, 0, -200);
+  m2.position.set(0, 20, -1400);
+  m2.velocity.set(0, 0, -200);
+  fusion.ingest([m0], 0);
+  const fused = fusion.ingest([m2], 2);
+  assert.equal(fusion.conflicts.length, 0, "M2-2: moving target measurement at t=2 must not trigger conflict");
+  assert.equal(fused.length, 1);
+  assert.ok(Math.abs(fused[0].position.z - (-1400)) < 1e-3, `M2-2: expected z=-1400 after extrapolation, got ${fused[0].position.z}`);
+  assert.deepEqual(fused[0].contributors.sort(), ["s1", "s2"]);
+}
+
+// M2-1: updateSurfaceStrikeMissile preserves both seeker-search and seeker-acquired on same tick
+{
+  await esbuild({
+    stdin: {
+      contents: `export { createSurfaceStrikeMissile, updateSurfaceStrikeMissile } from "./src/surface-combat.ts";
+export { MOSKVA } from "./src/platforms/models/moskva.ts";`,
+      resolveDir: process.cwd(),
+      loader: "ts",
+    },
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    external: ["three"],
+    outfile: "dist-test/surface-combat-bundle.mjs",
+  });
+  const { createSurfaceStrikeMissile, updateSurfaceStrikeMissile, MOSKVA } = await import(
+    "../dist-test/surface-combat-bundle.mjs"
+  );
+  globalThis.window ??= { devicePixelRatio: 1 };
+  const targetModel = new THREE.Group();
+  targetModel.position.set(0, 0, -200);
+  const target = {
+    definition: MOSKVA,
+    model: targetModel,
+    velocity: new THREE.Vector3(),
+    hullIntegrity: 100,
+    destroyed: false,
+    subsystemHealth: new Map([["electronic-warfare", 100], ["point-defense", 100], ["surface-radar", 100]]),
+    incomingTracks: new Map(),
+    defenseEngagements: new Map(),
+    pointDefenseMounts: [],
+    pointDefenseChannelReady: [0],
+    pointDefenseEngagementsRemaining: 0,
+    pointDefenseOfflineLogged: true,
+    pointDefenseDepletedLogged: true,
+    casualties: [],
+  };
+  const mount = new THREE.Group();
+  mount.position.set(0, 2, -100);
+  const missile = createSurfaceStrikeMissile(
+    99,
+    { id: "hp-1", mount, localDirection: new THREE.Vector3(0, 0, -1) },
+    target,
+    { damage: 25, fuseDelay: 0.1 },
+    new THREE.Vector3(0, 0, -200),
+    new THREE.Vector3(),
+    new THREE.Vector3(),
+    50,
+    10,
+    10,
+  );
+  const events = [];
+  for (let i = 1; i <= 5; i++) {
+    const ev = updateSurfaceStrikeMissile(missile, 0.1, i * 0.1, false, false, []);
+    if (ev) events.push(ev.kind);
+  }
+  assert.ok(events.includes("seeker-search"), `M2-1: seeker-search must not be dropped (got ${events.join(",")})`);
+  assert.ok(events.includes("seeker-acquired"), `M2-1: seeker-acquired must be emitted (got ${events.join(",")})`);
 }
 
 console.log("ALL M2 FIX VERIFICATIONS PASSED");

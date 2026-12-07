@@ -6,6 +6,7 @@ import { FleetAarRecorder } from "../dist-test-m5/aar/fleet-recorder.js";
 import { SovietC2AarRecorder } from "../dist-test-m5/aar/soviet-c2-recorder.js";
 import { DynamicScoreRuntime } from "../dist-test-m5/audio/dynamic-score-runtime.js";
 import { TacticalRadarDisplay } from "../dist-test-m5/visual/tactical-radar.js";
+import { build as esbuild } from "esbuild";
 
 // 1. 3B-01: ACMI dangling references & per-snapshot OTC succession
 {
@@ -229,6 +230,24 @@ import { TacticalRadarDisplay } from "../dist-test-m5/visual/tactical-radar.js";
   assert.match(indexHtml, /<div class="reticle" id="reticle" aria-hidden="true">/, "3B-12: #reticle must have aria-hidden='true'");
   assert.doesNotMatch(indexHtml, /Sekai6\/game-coldwar-intercept/, "3B-11: Stale Sekai6 repo URL must be removed");
   assert.match(indexHtml, /Kisara-Lab\/game-coldwar-intercept/, "3B-11: Kisara-Lab repo URL must be present");
+}
+
+// 7. M5-1: ScenarioGuidanceUi.escape() escapes quotes and apostrophes to prevent attribute-injection XSS
+{
+  await esbuild({
+    entryPoints: ["src/visual/scenario-guidance-ui.ts"],
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    outfile: "dist-test/scenario-guidance-ui-bundle.mjs",
+  });
+  const { ScenarioGuidanceUi } = await import("../dist-test/scenario-guidance-ui-bundle.mjs");
+  const escaped = ScenarioGuidanceUi.prototype.escape(`Dossier" data-injected="pwned'<> &`);
+  assert.equal(
+    escaped,
+    "Dossier&quot; data-injected=&quot;pwned&#39;&lt;&gt; &amp;",
+    `M5-1: ScenarioGuidanceUi.escape() must escape quotes and apostrophes, got ${escaped}`,
+  );
 }
 
 console.log(JSON.stringify({ m5RegressionSuite: "PASSED" }, null, 2));

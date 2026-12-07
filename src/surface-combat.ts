@@ -70,6 +70,7 @@ export type SurfaceStrikeMissile = {
     localImpact: THREE.Vector3;
     zone: string;
   } | null;
+  pendingEvents: SurfaceStrikeEvent[];
 };
 
 export type SurfaceStrikeEvent =
@@ -226,6 +227,7 @@ export function createSurfaceStrikeMissile(
     targetLostAt: null,
     pendingPointDefense: null,
     pendingDetonation: null,
+    pendingEvents: [] as SurfaceStrikeEvent[],
   };
 }
 
@@ -536,12 +538,15 @@ export function updateSurfaceStrikeMissile(
     elapsed,
     platformSensorsEnabled,
   );
-  let pendingEvent: SurfaceStrikeEvent | null = platformTrack.event;
+  const queueEvent = (event: SurfaceStrikeEvent | null) => {
+    if (event) missile.pendingEvents.push(event);
+  };
+  queueEvent(platformTrack.event);
 
   if (terminal && !missile.seekerLogged) {
     missile.seekerLogged = true;
     missile.mesh.userData.seekerState = "ACTIVE SEARCH";
-    pendingEvent = { kind: "seeker-search", missile } satisfies SurfaceStrikeEvent;
+    queueEvent({ kind: "seeker-search", missile });
   }
 
   if (terminal && !missile.seekerAcquired && missile.targetLostAt === null) {
@@ -566,12 +571,12 @@ export function updateSurfaceStrikeMissile(
       missile.seekerAcquired = true;
       missile.datalinkValid = false;
       missile.mesh.userData.seekerState = "ACTIVE / ACQUIRED";
-      pendingEvent = {
+      queueEvent({
         kind: "seeker-acquired",
         missile,
         range: trueRange,
         offBoresightDeg: THREE.MathUtils.radToDeg(offBoresight),
-      } satisfies SurfaceStrikeEvent;
+      });
     }
   }
 
@@ -672,11 +677,11 @@ export function updateSurfaceStrikeMissile(
       } satisfies SurfaceStrikeEvent;
     }
     settlePlatformDefenseShot(missile, "miss", elapsed);
-    pendingEvent = {
+    queueEvent({
       kind: "point-defense-miss",
       missile,
       ...shot,
-    } satisfies SurfaceStrikeEvent;
+    });
   }
   const availableChannel = missile.target.pointDefenseChannelReady.findIndex(
     (readyAt, index) =>
@@ -704,20 +709,20 @@ export function updateSurfaceStrikeMissile(
     !missile.target.pointDefenseOfflineLogged
   ) {
     missile.target.pointDefenseOfflineLogged = true;
-    pendingEvent = {
+    queueEvent({
       kind: "point-defense-offline",
       missile,
-    } satisfies SurfaceStrikeEvent;
+    });
   } else if (
     pointDefenseEligible &&
     missile.target.pointDefenseEngagementsRemaining <= 0 &&
     !missile.target.pointDefenseDepletedLogged
   ) {
     missile.target.pointDefenseDepletedLogged = true;
-    pendingEvent = {
+    queueEvent({
       kind: "point-defense-depleted",
       missile,
-    } satisfies SurfaceStrikeEvent;
+    });
   } else if (
     pointDefenseEligible &&
     missile.target.pointDefenseEngagementsRemaining > 0 &&
@@ -783,7 +788,7 @@ export function updateSurfaceStrikeMissile(
               3 + engagement * 5.17 + Math.floor(missile.age),
             ) < pk,
         };
-        pendingEvent = {
+        queueEvent({
           kind: "point-defense-fire",
           missile,
           pk,
@@ -795,7 +800,7 @@ export function updateSurfaceStrikeMissile(
           origin: mountSolution.origin,
           targetBearing: mountSolution.targetBearing,
           traverseError: mountSolution.traverseError,
-        } satisfies SurfaceStrikeEvent;
+        });
       }
     }
   }
@@ -986,5 +991,5 @@ export function updateSurfaceStrikeMissile(
           : "TARGET DESTROYED / AIMPOINT LOST",
     } satisfies SurfaceStrikeEvent;
   }
-  return pendingEvent;
+  return missile.pendingEvents.shift() ?? null;
 }

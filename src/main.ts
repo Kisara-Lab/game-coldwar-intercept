@@ -6689,7 +6689,7 @@ function updateSurfaceCombat(
       log(`HARPOON ${missile.id} DATALINK LOST / INERTIAL COAST`);
     }
     deployPlatformDecoy(missile);
-    const event = updateSurfaceStrikeMissile(
+    const primaryEvent = updateSurfaceStrikeMissile(
       missile,
       dt,
       elapsed,
@@ -6699,7 +6699,10 @@ function updateSurfaceCombat(
         ? chaffClouds.filter((cloud) => cloud.side === "platform")
         : [],
     );
-    if (!event) continue;
+    const tickEvents = [primaryEvent, ...missile.pendingEvents.splice(0)].filter(
+      (entry): entry is NonNullable<typeof entry> => entry !== null,
+    );
+    for (const event of tickEvents) {
     if (event.kind === "seeker-search")
       log(`RGM-84 HARPOON ${missile.id} ACTIVE SEEKER / SEARCH`);
     else if (event.kind === "seeker-acquired")
@@ -6802,6 +6805,7 @@ function updateSurfaceCombat(
       event.kind === "hit"
     )
       missile.target.incomingTracks.delete(missile.id);
+    }
   }
   canvas.dataset.surfaceTrackQuality = (track?.quality ?? 0).toFixed(3);
   canvas.dataset.surfaceTrackHorizonLimited = String(

@@ -61,8 +61,10 @@ function createModel() {
   wingShape.lineTo(3.7, 1.75);
   wingShape.lineTo(0, 1.05);
   wingShape.closePath();
+  const wingMaterial = skin.clone();
+  wingMaterial.side = THREE.DoubleSide;
   for (const side of [-1, 1]) {
-    const wing = new THREE.Mesh(new THREE.ShapeGeometry(wingShape), skin);
+    const wing = new THREE.Mesh(new THREE.ShapeGeometry(wingShape), wingMaterial);
     wing.rotation.x = Math.PI / 2;
     wing.rotation.z = side < 0 ? Math.PI : 0;
     wing.position.set(side * radius * 0.35, -0.08, 0.65);

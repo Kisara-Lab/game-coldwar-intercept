@@ -34,5 +34,8 @@ export function applySpatialWeather(
     vhfUhfReliability: Math.max(snapshot.vhfUhfReliability * reliabilityPenalty, windowStrength),
     satelliteReliability: Math.max(snapshot.satelliteReliability * reliabilityPenalty, windowStrength * .64),
   };
-  return { snapshot: localized, activeZoneIds: weights.map((entry) => entry.zone.id), disturbanceWeight, windowWeight };
+  const activeZoneIds = weights
+    .filter((entry) => entry.zone.kind !== "comms-window" || snapshot.communicationWindowOpen)
+    .map((entry) => entry.zone.id);
+  return { snapshot: localized, activeZoneIds, disturbanceWeight, windowWeight };
 }

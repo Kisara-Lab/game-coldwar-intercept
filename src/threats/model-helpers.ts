@@ -218,8 +218,10 @@ export function createSovietThreatModel(options: SovietThreatModelOptions) {
   wingShape.lineTo(options.wingSpan * 0.78, -options.wingChord * 0.45);
   wingShape.lineTo(0, -options.wingChord * 0.7);
   wingShape.closePath();
+  const wingMaterial = skin.clone();
+  wingMaterial.side = THREE.DoubleSide;
   for (const side of [-1, 1]) {
-    const wing = new THREE.Mesh(new THREE.ShapeGeometry(wingShape), skin);
+    const wing = new THREE.Mesh(new THREE.ShapeGeometry(wingShape), wingMaterial);
     wing.rotation.x = Math.PI / 2;
     wing.rotation.z = side < 0 ? Math.PI : 0;
     wing.position.set(

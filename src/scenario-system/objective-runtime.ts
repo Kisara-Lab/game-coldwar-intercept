@@ -48,7 +48,7 @@ export class ScenarioObjectiveRuntime {
         launch.side === objective.side &&
         (!criteria?.requiredLaunchByFormationIds?.length || criteria.requiredLaunchByFormationIds.includes(launch.formationId ?? launch.platformId)) &&
         (!criteria?.requiredWeaponIds?.length || criteria.requiredWeaponIds.includes(launch.weaponId)));
-      const forbiddenLaunch = this.launches.find((launch) =>
+      const forbiddenLaunches = this.launches.filter((launch) =>
         criteria?.forbiddenLaunchByFormationIds?.includes(launch.formationId ?? launch.platformId) &&
         (!criteria.requiredWeaponIds?.length || criteria.requiredWeaponIds.includes(launch.weaponId)));
       let state: ScenarioObjectiveState = previous;
@@ -64,9 +64,7 @@ export class ScenarioObjectiveRuntime {
       } else if (context.ended && (objective.kind === "protect" || objective.kind === "survive")) {
         state=alive.some(Boolean)?"complete":"failed"; reason=alive.some(Boolean)?"protected force survived to scenario end":"protected force did not survive";
       } else if (context.ended && objective.kind === "intercept") {
-        const raidLaunches = this.launches.filter((launch) =>
-          criteria?.forbiddenLaunchByFormationIds?.includes(launch.formationId ?? launch.platformId) &&
-          (!criteria.requiredWeaponIds?.length || criteria.requiredWeaponIds.includes(launch.weaponId))).length;
+        const raidLaunches = forbiddenLaunches.length;
         state = raidLaunches <= 4 ? "complete" : "failed";
         reason = raidLaunches === 0 ? "main strike released no weapons" :
           raidLaunches <= 2 ? `main strike limited to ${raidLaunches} weapons` :
@@ -79,8 +77,9 @@ export class ScenarioObjectiveRuntime {
       }
       if (state !== previous) {
         this.states.set(objective.id,state);
-        const launchCount = relevantLaunches.length || (objective.kind === "intercept"
-          ? this.launches.filter((launch) => criteria?.forbiddenLaunchByFormationIds?.includes(launch.formationId ?? launch.platformId)).length : 0);
+        const launchCount = objective.kind === "intercept"
+          ? forbiddenLaunches.length
+          : relevantLaunches.length;
         const assessment = objective.kind === "intercept"
           ? launchCount === 0 ? "complete-success" : launchCount <= 2 ? "success" : launchCount <= 4 ? "partial-success" : "failure"
           : state === "complete" ? "success" : "failure";

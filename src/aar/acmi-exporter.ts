@@ -271,13 +271,11 @@ export function exportTacviewAcmi(
   const metersPerWorldUnit = 1000 / resolveWorldUnitsPerKm(options.worldUnitsPerKm);
   const ids = new Map<string, number>();
   const aliases = new Map<string, string>([
-    ["blue-surface-ship", "ship:blue"],
     ["red-surface-ship", "ship:red"],
   ]);
   for (const snapshot of snapshots) {
     for (const member of snapshot.fleet?.members ?? []) {
       aliases.set(member.id, `fleet-ship:${member.id}`);
-      if (member.commandRoles.includes("otc")) aliases.set("blue-surface-ship", `fleet-ship:${member.id}`);
     }
   }
   for (const snapshot of snapshots) {
@@ -293,8 +291,22 @@ export function exportTacviewAcmi(
     if (!ids.has(key)) ids.set(key, nextId++);
     return ids.get(key)!;
   };
-  const referenceKey = (reference: string | number): string | undefined => {
+  const resolveBlueShipKey = (snapshot: AarSnapshot, current: ReadonlySet<string>): string | undefined => {
+    if (snapshot.fleet) {
+      const activeOtc =
+        snapshot.fleet.members.find((member) => member.commandRoles.includes("otc") && current.has(`fleet-ship:${member.id}`)) ??
+        snapshot.fleet.members.find((member) => member.commandRoles.includes("otc"));
+      return activeOtc ? `fleet-ship:${activeOtc.id}` : undefined;
+    }
+    return "ship:blue";
+  };
+  const referenceKey = (
+    reference: string | number,
+    snapshot: AarSnapshot,
+    current: ReadonlySet<string>,
+  ): string | undefined => {
     const value = String(reference);
+    if (value === "blue-surface-ship") return resolveBlueShipKey(snapshot, current);
     if (aliases.has(value)) return aliases.get(value);
     if (value === "ship:blue" || value === "ship:red") return value;
     if (value.startsWith("air-weapon-")) return `airweapon:${value}`;
@@ -316,10 +328,13 @@ export function exportTacviewAcmi(
     `0,ReferenceLatitude=${latitude.toFixed(7)}`,
     `0,ReferenceLongitude=${longitude.toFixed(7)}`,
   ];
+  const sortedEvents = [...events].sort((a, b) => a.time - b.time);
   let previous = new Set<string>();
   const terminated = new Set<string>();
   let eventIndex = 0;
+  let lastFrameTime = -Infinity;
   for (const snapshot of snapshots) {
+    lastFrameTime = snapshot.time;
     lines.push(`#${snapshot.time.toFixed(2)}`);
     const objects = frameObjects(snapshot, options.blueShipName).filter(
       (object) => !terminated.has(object.key),
@@ -345,11 +360,13 @@ export function exportTacviewAcmi(
         properties.push(`${clean(key)}=${clean(String(value))}`);
       if (!previous.has(object.key)) {
         properties.push(`Type=${object.type}`, `Name=${clean(object.name)}`, `Coalition=${object.coalition}`);
-        const targetKey = object.target === undefined ? undefined : referenceKey(object.target);
-        const parentKey = object.parent === undefined ? undefined : referenceKey(object.parent);
-        if (targetKey) properties.push(`Target=${idFor(targetKey)}`);
-        if (parentKey) properties.push(`Parent=${idFor(parentKey)}`);
-        if (parentKey && object.type.includes("Weapon")) firedBy = idFor(parentKey);
+        const targetKey = object.target === undefined ? undefined : referenceKey(object.target, snapshot, current);
+        const parentKey = object.parent === undefined ? undefined : referenceKey(object.parent, snapshot, current);
+        const validTargetKey = targetKey && (current.has(targetKey) || previous.has(targetKey)) ? targetKey : undefined;
+        const validParentKey = parentKey && (current.has(parentKey) || previous.has(parentKey)) ? parentKey : undefined;
+        if (validTargetKey) properties.push(`Target=${idFor(validTargetKey)}`);
+        if (validParentKey) properties.push(`Parent=${idFor(validParentKey)}`);
+        if (validParentKey && object.type.includes("Weapon")) firedBy = idFor(validParentKey);
       }
       lines.push(`${id},${properties.join(",")}`);
       if (firedBy !== undefined) lines.push(`0,Event=HasFired|${firedBy}|${id}`);
@@ -360,12 +377,21 @@ export function exportTacviewAcmi(
         current.delete(object.key);
       }
     }
-    while (eventIndex < events.length && events[eventIndex].time <= snapshot.time + 0.001) {
-      lines.push(`0,Event=Message|${clean(events[eventIndex].text)}`);
+    while (eventIndex < sortedEvents.length && sortedEvents[eventIndex].time <= snapshot.time + 0.001) {
+      lines.push(`0,Event=Message|${clean(sortedEvents[eventIndex].text)}`);
       eventIndex++;
     }
     previous = current;
   }
   for (const key of previous) lines.push(`-${idFor(key)}`);
+  while (eventIndex < sortedEvents.length) {
+    const event = sortedEvents[eventIndex];
+    if (event.time > lastFrameTime + 0.001) {
+      lastFrameTime = event.time;
+      lines.push(`#${event.time.toFixed(2)}`);
+    }
+    lines.push(`0,Event=Message|${clean(event.text)}`);
+    eventIndex++;
+  }
   return `${lines.join("\n")}\n`;
 }

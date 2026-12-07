@@ -111,7 +111,7 @@ export class ScenarioGuidanceRuntime {
     } else {
       if (this.current && !this.visible(this.current.cue)) this.current = undefined;
       this.queue = this.queue.filter((entry) => this.visible(entry.cue));
-      if (!this.current) this.current = this.queue.shift();
+      if (!this.current) this.current = this.promoteNext();
     }
   }
 
@@ -150,7 +150,7 @@ export class ScenarioGuidanceRuntime {
 
   dismissCurrent() {
     if (this.current) this.audit.push({ time: this.time, action: "cue-dismissed", cueId: this.current.cue.id, category: this.current.cue.category, triggerType: this.current.cue.trigger.type });
-    this.current = this.queue.shift();
+    this.current = this.promoteNext();
     return this.snapshot();
   }
 
@@ -201,10 +201,20 @@ export class ScenarioGuidanceRuntime {
     if (cue.trigger.type === "inactivity" && !cue.once) this.inactivityArmedAt.set(cue.id, this.time + cue.trigger.seconds);
   }
 
+  private promoteNext(): ActiveGuidanceCue | undefined {
+    const next = this.queue.shift();
+    if (!next) return undefined;
+    return {
+      cue: next.cue,
+      activatedAt: this.time,
+      expiresAt: next.cue.expiresAfter == null ? undefined : this.time + next.cue.expiresAfter,
+    };
+  }
+
   private expireAndAdvance() {
     while (this.current?.expiresAt != null && this.time >= this.current.expiresAt) {
       this.audit.push({ time: this.time, action: "cue-expired", cueId: this.current.cue.id, category: this.current.cue.category, triggerType: this.current.cue.trigger.type });
-      this.current = this.queue.shift();
+      this.current = this.promoteNext();
     }
   }
 }

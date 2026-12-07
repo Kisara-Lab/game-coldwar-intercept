@@ -46,8 +46,10 @@ export class WeatherFrontRuntime {
   effectAt(position: THREE.Vector3, time: number): LocalWeatherEffect {
     let combined = 0, visibilityKm = Infinity, radarAttenuation = 0, noise = 0, turbulence = 0;
     const zoneIds: string[] = [];
-    for (const front of this.fronts) {
-      const snapshot = this.snapshotsAt(time).find((candidate) => candidate.id === front.id)!;
+    const snapshots = this.snapshotsAt(time);
+    for (let index = 0; index < this.fronts.length; index++) {
+      const front = this.fronts[index];
+      const snapshot = snapshots[index];
       const distance = Math.hypot(position.x - snapshot.center.x, position.z - snapshot.center.z);
       const horizontal = clamp01(1 - distance / snapshot.radius);
       const vertical = position.y < snapshot.cloudBase

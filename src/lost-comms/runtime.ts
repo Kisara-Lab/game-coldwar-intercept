@@ -7,6 +7,8 @@ export class LostCommsRuntime {
 
   register(platformId: string, doctrineId: LostCommsDoctrineId, time = 0): LostCommsState {
     const doctrine = LOST_COMMS_DOCTRINES[doctrineId];
+    if (!doctrine) throw new Error(`Unknown lost-comms doctrine: ${String(doctrineId)}`);
+    this.belowSince.delete(platformId);
     const state: LostCommsState = { platformId, doctrineId, enteredAt:null,lastCommandAt:time,lastNetworkTrackAt:time,autonomyLevel:doctrine.autonomyLevel,commandAssumed:false,connected:true,recoveryStartedAt:null };
     this.states.set(platformId,state); return state;
   }

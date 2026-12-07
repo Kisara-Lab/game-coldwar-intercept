@@ -166,6 +166,10 @@ export class CombatPicture {
     this.lastTrackForSource.clear();
     this.rng = 0x41c64e6d;
   }
+  private pushEvent(event: string) {
+    this.events.push(event);
+    if (this.events.length > 256) this.events.splice(0, this.events.length - 256);
+  }
   drainEvents() {
     return this.events.splice(0);
   }
@@ -248,7 +252,7 @@ export class CombatPicture {
             sensor.maxRange *
             radarCrossSectionFactor(target.rcs, "shipSearch") *
             targetHealth * (environment.rangeFactor ?? 1);
-        if (range > effective * 1.05) continue;
+        if (effective <= 1e-6 || range > effective * 1.05) continue;
         const horizon = this.radarHorizon(sensor.radarHeight, target.altitude),
           horizonLimited = target.domain === "surface" && range > horizon,
           horizonFactor =
@@ -316,7 +320,7 @@ export class CombatPicture {
             );
             existing.solutionTime = 0;
             if (now - existing.lastSolutionReset > 1.5) {
-              this.events.push(
+              this.pushEvent(
                 `FIRE CONTROL RESET / TRACK ${existing.id} / MANEUVER ${THREE.MathUtils.radToDeg(maneuverAngle).toFixed(1)} DEG`,
               );
               existing.lastSolutionReset = now;
@@ -362,7 +366,7 @@ export class CombatPicture {
           const priorId = this.lastTrackForSource.get(target.id),
             id = this.nextTrackId++;
           if (priorId !== undefined && priorId !== id)
-            this.events.push(`CORRELATION BREAK / TRACK ${priorId} -> ${id}`);
+            this.pushEvent(`CORRELATION BREAK / TRACK ${priorId} -> ${id}`);
           this.lastTrackForSource.set(target.id, id);
           claimed.add(id);
           this.tracks.set(id, {
@@ -395,8 +399,14 @@ export class CombatPicture {
         }
       }
     }
-    for (const [id, track] of this.tracks)
-      if (track.quality < 0.03 || track.age > 160) this.tracks.delete(id);
+    for (const [id, track] of this.tracks) {
+      if (track.quality < 0.03 || track.age > 160) {
+        this.tracks.delete(id);
+        if (this.lastTrackForSource.get(track.sourceId) === id) {
+          this.lastTrackForSource.delete(track.sourceId);
+        }
+      }
+    }
   }
   trackForTarget(sourceId: TrackSourceId) {
     return [...this.tracks.values()]

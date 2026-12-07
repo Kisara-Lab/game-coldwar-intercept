@@ -2,13 +2,25 @@ import * as THREE from "three";
 import type { CecCompositeTrack, CecMeasurement, CecEngagementQuality } from "./types.js";
 import { covarianceFuse, covarianceInflate, covarianceQuality, covarianceTrace } from "./covariance.js";
 
+function pickClassification(current: string | undefined, next: string | undefined): string {
+  const rank = (value: string | undefined) =>
+    value === "missile" ? 4 : value === "aircraft" ? 3 : value === "ship" ? 2 : value === "suspect" ? 1 : 0;
+  return rank(next) >= rank(current) ? (next ?? current ?? "unknown") : (current ?? "unknown");
+}
+
 export interface FusionOptions { gateDistance?:number; maxAge?:number; weaponTraceLimit?:number; }
 export interface FusionConflict { targetId:string; accepted:string[]; rejected:string[]; residual:number; time:number; }
 export class CecFusionRuntime {
   readonly tracks=new Map<string,CecCompositeTrack>(); readonly conflicts:FusionConflict[]=[];
   constructor(private readonly options:FusionOptions={}) {}
   reset(){this.tracks.clear();this.conflicts.length=0;}
+  private pushConflict(conflict: FusionConflict) {
+    this.conflicts.push(conflict);
+    if (this.conflicts.length > 256) this.conflicts.splice(0, this.conflicts.length - 256);
+  }
   ingest(measurements:readonly CecMeasurement[], now:number):CecCompositeTrack[] {
+    const maxAge = this.options.maxAge ?? 15;
+    const gateDistance = this.options.gateDistance ?? 180;
     const grouped=new Map<string,CecMeasurement[]>();
     const seen=new Set<string>();
     for(const m of measurements){
@@ -16,16 +28,91 @@ export class CecFusionRuntime {
       // sensor observation. Measurement IDs are immutable event identities.
       if(seen.has(m.id)) continue;
       seen.add(m.id);
-      if(now-m.observedAt<0 || now-m.observedAt>(this.options.maxAge??15))continue;
+      if(now-m.observedAt<0 || now-m.observedAt>maxAge)continue;
       const a=grouped.get(m.targetId)??[];a.push(m);grouped.set(m.targetId,a);
     }
-    for(const [targetId,ms] of grouped){ ms.sort((a,b)=>b.quality-a.quality); const anchor=ms[0]; const accepted:string[]=[anchor.id], rejected:string[]=[]; let pos=anchor.position.clone(), vel=anchor.velocity.clone(), cov=anchor.covariance, total=Math.max(.01,anchor.quality);
-      for(const m of ms.slice(1)){const d=pos.distanceTo(m.position); if(d>(this.options.gateDistance??180)){rejected.push(m.id);continue;} const w=Math.max(.01,m.quality*m.timeSyncQuality); pos.lerp(m.position,w/(total+w)); vel.lerp(m.velocity,w/(total+w)); cov=covarianceFuse(cov,m.covariance,total,w);total+=w;accepted.push(m.id);}
-      if(rejected.length)this.conflicts.push({targetId,accepted,rejected,residual:anchor.position.distanceTo(ms.find(m=>m.id===rejected[0])!.position),time:now});
-      const q=Math.min(1,total/Math.max(1,ms.length)); const age=Math.max(0,now-anchor.observedAt); const trace=covarianceTrace(cov); const quality: CecEngagementQuality =  trace <= (this.options.weaponTraceLimit??9000) && accepted.length>=1 ? "weapon" : accepted.length>1 ? "composite" : "cue";
-      this.tracks.set(targetId,{id:`CEC-${targetId}`,targetId,contributors:[...new Set(ms.filter(m=>accepted.includes(m.id)).map(m=>m.sourcePlatformId))],position:pos,velocity:vel,altitude:pos.y,covariance:cov,quality:q,lastMeasurementAt:anchor.observedAt,fusionAge:age,engagementQuality:quality,weaponSupport:{allowed:quality==="weapon",supportingPlatforms:[...new Set(ms.filter(m=>accepted.includes(m.id)).map(m=>m.sourcePlatformId))],requiredLocalChecks:["local-fire-control","weapon-channel","launcher-available"],rejectionReason:quality==="weapon"?undefined:"local confirmation or covariance required"}});
+    for(const [targetId,ms] of grouped){
+      ms.sort((a,b)=>b.quality-a.quality);
+      const existing = this.tracks.get(targetId);
+      const canMergeExisting = existing && Math.max(0, now - existing.lastMeasurementAt) <= maxAge;
+      if (canMergeExisting) {
+        let pos = existing.position.clone();
+        let vel = existing.velocity.clone();
+        let cov = existing.covariance;
+        let total = Math.max(.01, existing.quality);
+        let lastMeasurementAt = existing.lastMeasurementAt;
+        let classification = existing.classification;
+        const contributors = new Set(existing.contributors);
+        const accepted: string[] = [];
+        const rejected: string[] = [];
+        for (const m of ms) {
+          const d = pos.distanceTo(m.position);
+          if (d > gateDistance) { rejected.push(m.id); continue; }
+          const w = Math.max(.01, m.quality * m.timeSyncQuality);
+          pos.lerp(m.position, w / (total + w));
+          vel.lerp(m.velocity, w / (total + w));
+          cov = covarianceFuse(cov, m.covariance, total, w);
+          total += w;
+          accepted.push(m.id);
+          contributors.add(m.sourcePlatformId);
+          if (m.observedAt > lastMeasurementAt) lastMeasurementAt = m.observedAt;
+          classification = pickClassification(classification, m.classification);
+        }
+        if (rejected.length) {
+          const rejectedM = ms.find(m => m.id === rejected[0])!;
+          this.pushConflict({ targetId, accepted, rejected, residual: pos.distanceTo(rejectedM.position), time: now });
+        }
+        if (accepted.length) {
+          const contributorList = [...contributors];
+          const q = Math.min(1, Math.max(existing.quality, total / Math.max(1, contributorList.length)));
+          const age = Math.max(0, now - lastMeasurementAt);
+          const trace = covarianceTrace(cov);
+          const quality: CecEngagementQuality = trace <= (this.options.weaponTraceLimit ?? 9000) && contributorList.length >= 1 ? "weapon" : contributorList.length > 1 ? "composite" : "cue";
+          this.tracks.set(targetId, {
+            id: `CEC-${targetId}`, targetId, classification, contributors: contributorList,
+            position: pos, velocity: vel, altitude: pos.y, covariance: cov, quality: q,
+            lastMeasurementAt, fusionAge: age, engagementQuality: quality,
+            weaponSupport: {
+              allowed: quality === "weapon",
+              supportingPlatforms: contributorList,
+              requiredLocalChecks: ["local-fire-control", "weapon-channel", "launcher-available"],
+              rejectionReason: quality === "weapon" ? undefined : "local confirmation or covariance required",
+            },
+          });
+        }
+        continue;
+      }
+      const anchor=ms[0]; const accepted:string[]=[anchor.id], rejected:string[]=[];
+      let pos=anchor.position.clone(), vel=anchor.velocity.clone(), cov=anchor.covariance, total=Math.max(.01,anchor.quality);
+      let classification = anchor.classification;
+      let lastMeasurementAt = anchor.observedAt;
+      for(const m of ms.slice(1)){
+        const d=pos.distanceTo(m.position);
+        if(d>gateDistance){rejected.push(m.id);continue;}
+        const w=Math.max(.01,m.quality*m.timeSyncQuality);
+        pos.lerp(m.position,w/(total+w)); vel.lerp(m.velocity,w/(total+w));
+        cov=covarianceFuse(cov,m.covariance,total,w); total+=w; accepted.push(m.id);
+        if (m.observedAt > lastMeasurementAt) lastMeasurementAt = m.observedAt;
+        classification = pickClassification(classification, m.classification);
+      }
+      if(rejected.length)this.pushConflict({targetId,accepted,rejected,residual:anchor.position.distanceTo(ms.find(m=>m.id===rejected[0])!.position),time:now});
+      const contributorList = [...new Set(ms.filter(m=>accepted.includes(m.id)).map(m=>m.sourcePlatformId))];
+      const q=Math.min(1,total/Math.max(1,ms.length)); const age=Math.max(0,now-lastMeasurementAt); const trace=covarianceTrace(cov); const quality: CecEngagementQuality = trace <= (this.options.weaponTraceLimit??9000) && accepted.length>=1 ? "weapon" : accepted.length>1 ? "composite" : "cue";
+      this.tracks.set(targetId,{id:`CEC-${targetId}`,targetId,classification,contributors:contributorList,position:pos,velocity:vel,altitude:pos.y,covariance:cov,quality:q,lastMeasurementAt,fusionAge:age,engagementQuality:quality,weaponSupport:{allowed:quality==="weapon",supportingPlatforms:contributorList,requiredLocalChecks:["local-fire-control","weapon-channel","launcher-available"],rejectionReason:quality==="weapon"?undefined:"local confirmation or covariance required"}});
     }
     return [...this.tracks.values()];
   }
-  tick(now:number){for(const [id,t] of this.tracks){t.fusionAge=Math.max(0,now-t.lastMeasurementAt);if(t.fusionAge>(this.options.maxAge??15)){t.engagementQuality="cue";t.weaponSupport.allowed=false;t.weaponSupport.rejectionReason="TRACK_EXPIRED";} else if(t.fusionAge>4){t.engagementQuality="cue";t.weaponSupport.allowed=false; t.covariance=covarianceInflate(t.covariance,1.15);}}}
+  tick(now:number){
+    const maxAge = this.options.maxAge ?? 15;
+    for(const [id,t] of this.tracks){
+      t.fusionAge=Math.max(0,now-t.lastMeasurementAt);
+      if(t.fusionAge>maxAge){
+        this.tracks.delete(id);
+      } else if(t.fusionAge>4){
+        t.engagementQuality="cue";
+        t.weaponSupport.allowed=false;
+        t.covariance=covarianceInflate(t.covariance,1.15);
+      }
+    }
+  }
 }

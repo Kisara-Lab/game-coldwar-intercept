@@ -405,7 +405,10 @@ function damagePlatform(
     nextTick:
       elapsed + platform.definition.survivability.damageControl.tickInterval,
   });
-  if (platform.hullIntegrity <= 0) platform.destroyed = true;
+  if (platform.hullIntegrity <= 0) {
+    platform.destroyed = true;
+    platform.incomingTracks.clear();
+  }
   return {
     subsystem,
     zone: zone?.label ?? "UNZONED",
@@ -467,8 +470,12 @@ export function updateSurfaceStrikeMissile(
   platformSensorsEnabled: boolean,
   platformDecoys: readonly ChaffCloud[],
 ) {
-  if (missile.phase === "destroyed") return null;
+  if (missile.phase === "destroyed") {
+    missile.target.incomingTracks.delete(missile.id);
+    return null;
+  }
   if (missile.phase === "penetrating") {
+    missile.target.incomingTracks.delete(missile.id);
     const detonation = missile.pendingDetonation;
     if (!detonation || elapsed < detonation.detonateAt) return null;
     missile.pendingDetonation = null;
@@ -500,6 +507,10 @@ export function updateSurfaceStrikeMissile(
     missile.datalinkValid = false;
     missile.seekerAcquired = false;
     missile.mesh.userData.seekerState = "TARGET LOST";
+    cancelPendingPlatformDefenseShot(missile, elapsed);
+  }
+  if (missile.target.destroyed && missile.pendingPointDefense) {
+    cancelPendingPlatformDefenseShot(missile, elapsed);
   }
   missile.age += dt;
   missile.commandPoint.addScaledVector(missile.commandVelocity, dt);
@@ -508,9 +519,15 @@ export function updateSurfaceStrikeMissile(
   const commandRange = missile.mesh.position.distanceTo(missile.commandPoint);
   const trueRange = missile.mesh.position.distanceTo(trueTargetPosition);
   const profile = getThreatDefinition("RGM-84 Harpoon").profile;
-  const terminal = commandRange < profile.terminalAt;
+  const terminal = missile.phase === "terminal" || commandRange < profile.terminalAt;
   missile.phase =
-    missile.age < 1.35 ? "boost" : terminal ? "terminal" : "midcourse";
+    missile.phase === "terminal"
+      ? "terminal"
+      : missile.age < 1.35
+        ? "boost"
+        : terminal
+          ? "terminal"
+          : "midcourse";
   if (terminal && missile.terminalEnteredAt === null)
     missile.terminalEnteredAt = elapsed;
   const platformTrack = updatePlatformIncomingTrack(
@@ -519,22 +536,27 @@ export function updateSurfaceStrikeMissile(
     elapsed,
     platformSensorsEnabled,
   );
+  let pendingEvent: SurfaceStrikeEvent | null = platformTrack.event;
 
   if (terminal && !missile.seekerLogged) {
     missile.seekerLogged = true;
     missile.mesh.userData.seekerState = "ACTIVE SEARCH";
-    return { kind: "seeker-search", missile } satisfies SurfaceStrikeEvent;
+    pendingEvent = { kind: "seeker-search", missile } satisfies SurfaceStrikeEvent;
   }
 
   if (terminal && !missile.seekerAcquired && missile.targetLostAt === null) {
-    const targetDirection = trueTargetPosition
-        .clone()
-        .sub(missile.mesh.position)
-        .normalize(),
-      offBoresight = missile.velocity
-        .clone()
-        .normalize()
-        .angleTo(targetDirection),
+    const rawTargetDir = trueTargetPosition.clone().sub(missile.mesh.position);
+    const targetDirection =
+      rawTargetDir.lengthSq() > 1e-8
+        ? rawTargetDir.normalize()
+        : missile.velocity.lengthSq() > 1e-8
+          ? missile.velocity.clone().normalize()
+          : new THREE.Vector3(0, 0, -1);
+    const velDir =
+      missile.velocity.lengthSq() > 1e-8
+        ? missile.velocity.clone().normalize()
+        : targetDirection.clone();
+    const offBoresight = velDir.angleTo(targetDirection),
       fieldOfView = THREE.MathUtils.degToRad(
         profile.seekerFieldOfViewDeg ?? 50,
       ),
@@ -544,7 +566,7 @@ export function updateSurfaceStrikeMissile(
       missile.seekerAcquired = true;
       missile.datalinkValid = false;
       missile.mesh.userData.seekerState = "ACTIVE / ACQUIRED";
-      return {
+      pendingEvent = {
         kind: "seeker-acquired",
         missile,
         range: trueRange,
@@ -596,6 +618,7 @@ export function updateSurfaceStrikeMissile(
         } = contest;
       if (deterministicRoll(missile, 1) < pk) {
         cancelPendingPlatformDefenseShot(missile, elapsed);
+        missile.target.incomingTracks.delete(missile.id);
         missile.phase = "destroyed";
         missile.mesh.visible = false;
         missile.path.visible = false;
@@ -630,6 +653,7 @@ export function updateSurfaceStrikeMissile(
     missile.target.model.position,
   );
   if (
+    !missile.target.destroyed &&
     missile.pendingPointDefense &&
     elapsed >= missile.pendingPointDefense.resolveAt
   ) {
@@ -637,6 +661,7 @@ export function updateSurfaceStrikeMissile(
     missile.pendingPointDefense = null;
     if (shot.willHit) {
       settlePlatformDefenseShot(missile, "hit", elapsed);
+      missile.target.incomingTracks.delete(missile.id);
       missile.phase = "destroyed";
       missile.mesh.visible = false;
       missile.path.visible = false;
@@ -647,7 +672,7 @@ export function updateSurfaceStrikeMissile(
       } satisfies SurfaceStrikeEvent;
     }
     settlePlatformDefenseShot(missile, "miss", elapsed);
-    return {
+    pendingEvent = {
       kind: "point-defense-miss",
       missile,
       ...shot,
@@ -679,23 +704,21 @@ export function updateSurfaceStrikeMissile(
     !missile.target.pointDefenseOfflineLogged
   ) {
     missile.target.pointDefenseOfflineLogged = true;
-    return {
+    pendingEvent = {
       kind: "point-defense-offline",
       missile,
     } satisfies SurfaceStrikeEvent;
-  }
-  if (
+  } else if (
     pointDefenseEligible &&
     missile.target.pointDefenseEngagementsRemaining <= 0 &&
     !missile.target.pointDefenseDepletedLogged
   ) {
     missile.target.pointDefenseDepletedLogged = true;
-    return {
+    pendingEvent = {
       kind: "point-defense-depleted",
       missile,
     } satisfies SurfaceStrikeEvent;
-  }
-  if (
+  } else if (
     pointDefenseEligible &&
     missile.target.pointDefenseEngagementsRemaining > 0 &&
     availableChannel >= 0
@@ -706,73 +729,75 @@ export function updateSurfaceStrikeMissile(
       elapsed,
       true,
     );
-    if (!mountSolution || !mountSolution.aligned) return null;
-    const health = capability.health;
-    const pk = THREE.MathUtils.clamp(
-      (pointDefense.basePk -
-        Math.max(0, platformTrack.track.localTrackDensity - 1) *
-          pointDefense.localSaturationPenalty) *
-        health *
-        THREE.MathUtils.lerp(0.62, 1, platformTrack.track.quality) *
-        THREE.MathUtils.clamp(
-          1 - platformTrack.track.uncertainty / 32,
-          0.55,
-          1,
-        ),
-      0.05,
-      0.72,
-    );
-    const timeOfFlight = Math.max(
-      pointDefense.minimumTimeOfFlight,
-      defenseTrackRange / Math.max(1, pointDefense.effectorSpeed),
-    );
-    const resolveAt = elapsed + timeOfFlight;
-    const authorization = commitEngagementAuthorization({
-      engagements: missile.target.defenseEngagements,
-      target: platformDefenseTargetId(missile.id),
-      authorize: () => {
-        missile.target.pointDefenseEngagementsRemaining--;
-        missile.target.pointDefenseChannelReady[availableChannel] = Math.max(
-          elapsed + pointDefense.interval * capability.cycleMultiplier,
+    if (mountSolution && mountSolution.aligned) {
+      const health = capability.health;
+      const pk = THREE.MathUtils.clamp(
+        (pointDefense.basePk -
+          Math.max(0, platformTrack.track.localTrackDensity - 1) *
+            pointDefense.localSaturationPenalty) *
+          health *
+          THREE.MathUtils.lerp(0.62, 1, platformTrack.track.quality) *
+          THREE.MathUtils.clamp(
+            1 - platformTrack.track.uncertainty / 32,
+            0.55,
+            1,
+          ),
+        0.05,
+        0.72,
+      );
+      const timeOfFlight = Math.max(
+        pointDefense.minimumTimeOfFlight,
+        defenseTrackRange / Math.max(1, pointDefense.effectorSpeed),
+      );
+      const resolveAt = elapsed + timeOfFlight;
+      const authorization = commitEngagementAuthorization({
+        engagements: missile.target.defenseEngagements,
+        target: platformDefenseTargetId(missile.id),
+        authorize: () => {
+          missile.target.pointDefenseEngagementsRemaining--;
+          missile.target.pointDefenseChannelReady[availableChannel] = Math.max(
+            elapsed + pointDefense.interval * capability.cycleMultiplier,
+            resolveAt,
+          );
+          platformTrack.track.nextEngagementReadyAt =
+            resolveAt + pointDefense.reengagementDelay;
+          return true;
+        },
+      });
+      if (authorization) {
+        const engagement = authorization.shots;
+        const engagementData = {
+          pk,
+          threatScore: platformTrack.track.threatScore,
+          estimatedTimeToImpact: platformTrack.track.estimatedTimeToImpact,
+          localTrackDensity: platformTrack.track.localTrackDensity,
+          engagement,
+          maximumEngagements: pointDefense.engagementsPerTarget,
+        };
+        missile.pendingPointDefense = {
           resolveAt,
-        );
-        platformTrack.track.nextEngagementReadyAt =
-          resolveAt + pointDefense.reengagementDelay;
-        return true;
-      },
-    });
-    if (!authorization) return null;
-    const engagement = authorization.shots;
-    const engagementData = {
-      pk,
-      threatScore: platformTrack.track.threatScore,
-      estimatedTimeToImpact: platformTrack.track.estimatedTimeToImpact,
-      localTrackDensity: platformTrack.track.localTrackDensity,
-      engagement,
-      maximumEngagements: pointDefense.engagementsPerTarget,
-    };
-    missile.pendingPointDefense = {
-      resolveAt,
-      ...engagementData,
-      willHit:
-        deterministicRoll(
+          ...engagementData,
+          willHit:
+            deterministicRoll(
+              missile,
+              3 + engagement * 5.17 + Math.floor(missile.age),
+            ) < pk,
+        };
+        pendingEvent = {
+          kind: "point-defense-fire",
           missile,
-          3 + engagement * 5.17 + Math.floor(missile.age),
-        ) < pk,
-    };
-    return {
-      kind: "point-defense-fire",
-      missile,
-      pk,
-      timeOfFlight,
-      engagement,
-      maximumEngagements: pointDefense.engagementsPerTarget,
-      engagementsRemaining: missile.target.pointDefenseEngagementsRemaining,
-      mountId: mountSolution.mount.id,
-      origin: mountSolution.origin,
-      targetBearing: mountSolution.targetBearing,
-      traverseError: mountSolution.traverseError,
-    } satisfies SurfaceStrikeEvent;
+          pk,
+          timeOfFlight,
+          engagement,
+          maximumEngagements: pointDefense.engagementsPerTarget,
+          engagementsRemaining: missile.target.pointDefenseEngagementsRemaining,
+          mountId: mountSolution.mount.id,
+          origin: mountSolution.origin,
+          targetBearing: mountSolution.targetBearing,
+          traverseError: mountSolution.traverseError,
+        } satisfies SurfaceStrikeEvent;
+      }
+    }
   }
 
   const desiredAltitude =
@@ -805,18 +830,24 @@ export function updateSurfaceStrikeMissile(
     : missile.commandPoint
         .clone()
         .addScaledVector(missile.routeOffset, routeWeight);
-  const aim = aimPosition
+  const rawAim = aimPosition
     .clone()
     .add(weave)
     .setY(desiredAltitude)
-    .sub(missile.mesh.position)
-    .normalize();
-  const current = missile.velocity.clone().normalize();
+    .sub(missile.mesh.position);
+  const current =
+    missile.velocity.lengthSq() > 1e-8
+      ? missile.velocity.clone().normalize()
+      : new THREE.Vector3(0, 0, -1);
+  const aim = rawAim.lengthSq() > 1e-8 ? rawAim.normalize() : current.clone();
   const angle = current.angleTo(aim);
   const maxTurn = THREE.MathUtils.degToRad(terminal ? 32 : 11.5) * dt;
-  const direction = current
-    .lerp(aim, angle > 0 ? Math.min(1, maxTurn / angle) : 1)
-    .normalize();
+  const lerped = current.lerp(
+    aim,
+    angle > 0 ? Math.min(1, maxTurn / angle) : 1,
+  );
+  const direction =
+    lerped.lengthSq() > 1e-8 ? lerped.normalize() : aim.clone();
   const baseCruiseSpeed = 5.8;
   // Coordinate the routed cruise leg against the common terminal-entry clock.
   const remainingArrivalTime = missile.plannedArrivalAt - elapsed;
@@ -845,10 +876,12 @@ export function updateSurfaceStrikeMissile(
     ),
   );
   missile.distanceTraveled += missile.mesh.position.distanceTo(previous);
-  missile.mesh.quaternion.setFromUnitVectors(
-    new THREE.Vector3(0, 0, -1),
-    missile.velocity.clone().normalize(),
-  );
+  if (missile.velocity.lengthSq() > 1e-8) {
+    missile.mesh.quaternion.setFromUnitVectors(
+      new THREE.Vector3(0, 0, -1),
+      missile.velocity.clone().normalize(),
+    );
+  }
 
   const particleTrail = missile.mesh.userData.particleTrail as
     ThreatParticleTrail | undefined;
@@ -888,6 +921,7 @@ export function updateSurfaceStrikeMissile(
     : null;
   if (missile.seekerAcquired && localImpact) {
     cancelPendingPlatformDefenseShot(missile, elapsed);
+    missile.target.incomingTracks.delete(missile.id);
     missile.phase = "penetrating";
     missile.mesh.visible = false;
     missile.path.visible = false;
@@ -915,6 +949,7 @@ export function updateSurfaceStrikeMissile(
     postRange > previousClosest + 0.8
   ) {
     cancelPendingPlatformDefenseShot(missile, elapsed);
+    missile.target.incomingTracks.delete(missile.id);
     missile.phase = "destroyed";
     missile.mesh.visible = false;
     missile.path.visible = false;
@@ -938,6 +973,7 @@ export function updateSurfaceStrikeMissile(
             (profile.targetLostCoastSeconds ?? 8) * 1.5))
   ) {
     cancelPendingPlatformDefenseShot(missile, elapsed);
+    missile.target.incomingTracks.delete(missile.id);
     missile.phase = "destroyed";
     missile.mesh.visible = false;
     missile.path.visible = false;
@@ -950,5 +986,5 @@ export function updateSurfaceStrikeMissile(
           : "TARGET DESTROYED / AIMPOINT LOST",
     } satisfies SurfaceStrikeEvent;
   }
-  return platformTrack.event;
+  return pendingEvent;
 }

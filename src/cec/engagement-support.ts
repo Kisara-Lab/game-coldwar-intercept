@@ -70,10 +70,11 @@ export function assignCecShooters(
   tracks: readonly CecCompositeTrack[],
   shooters: readonly CecShooterCandidate[],
   now: number,
+  maxTrackAge = 12,
 ): CecAssignment[] {
-  const available = shooters.filter(s => s.alive && s.side === "blue" && s.fireControlChannels > 0 && s.availableInterceptors > 0);
+  const available = shooters.filter(s => s.alive && s.side === "blue" && s.fireControlChannels > 0 && s.availableInterceptors > 0 && s.localFireControlConfirmed);
   const results: CecAssignment[] = [];
-  for (const track of tracks.filter(t => t.engagementQuality === "weapon")) {
+  for (const track of tracks.filter(t => t.engagementQuality === "weapon" && Math.max(0, now - t.lastMeasurementAt) <= maxTrackAge)) {
     const ranked = [...available].sort((a, b) => a.position.distanceTo(track.position) - b.position.distanceTo(track.position));
     const primary = ranked[0];
     if (!primary) continue;

@@ -124,16 +124,26 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
   });
 
   const forces = Array.isArray(document.forces) ? document.forces : [];
-  const referencedZoneIds = new Set((Array.isArray(document.zones) ? document.zones : []).flatMap((zone) => record(zone) && text(zone.id) ? [zone.id] : []));
+  const referencedZoneKinds = new Map<string, string>();
+  for (const zone of Array.isArray(document.zones) ? document.zones : []) {
+    if (record(zone) && text(zone.id) && text(zone.kind)) referencedZoneKinds.set(zone.id, zone.kind);
+  }
+  const referencedZoneIds = new Set(referencedZoneKinds.keys());
   if (!Array.isArray(document.forces) || forces.length === 0) fail("forces", "At least one force entity is required");
   const entityIds = new Set<string>();
+  const shipEntityIds = new Set<string>();
   const forceIds = new Set<string>();
+  const shipGroups = new Map<string, { side: string; forceId: string; roles: Set<string>; firstIndex: number }>();
   forces.forEach((force, index) => {
     const path = `forces[${index}]`;
     if (!record(force)) return fail(path, "Force must be an object");
     if (!FORCE_KINDS.has(String(force.kind))) fail(`${path}.kind`, "Unknown force kind");
     if (!text(force.id)) fail(`${path}.id`, "Entity id is required");
-    else if (entityIds.has(force.id)) fail(`${path}.id`, `Duplicate entity id ${force.id}`); else entityIds.add(force.id);
+    else if (entityIds.has(force.id)) fail(`${path}.id`, `Duplicate entity id ${force.id}`);
+    else {
+      entityIds.add(force.id);
+      if (force.kind === "ship") shipEntityIds.add(force.id);
+    }
     if (!text(force.platformId)) fail(`${path}.platformId`, "Platform catalog id is required");
     else if (force.kind === "ship" && knownShips && !knownShips.has(force.platformId)) fail(`${path}.platformId`, `Unknown ship platform ${force.platformId}`);
     else if (force.kind === "air-formation" && !knownAir.has(force.platformId)) fail(`${path}.platformId`, `Unknown air platform ${force.platformId}`);
@@ -149,6 +159,19 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
       if (!finite(force.speedKnots) || force.speedKnots < 0 || force.speedKnots > 80) fail(`${path}.speedKnots`, "Ship speed must be in 0..80 knots");
       if (!FORMATION_ROLES.has(String(force.formationRole))) fail(`${path}.formationRole`, "Unknown formation role");
       if (!Array.isArray(force.commandRoles) || !force.commandRoles.every((role) => COMMAND_ROLES.has(String(role)))) fail(`${path}.commandRoles`, "Invalid command roles");
+      else if (text(force.forceId) && (force.side === "blue" || force.side === "red")) {
+        const groupKey = `${force.side}:${force.forceId}`;
+        let group = shipGroups.get(groupKey);
+        if (!group) {
+          group = { side: force.side, forceId: force.forceId, roles: new Set<string>(), firstIndex: index };
+          shipGroups.set(groupKey, group);
+        }
+        for (const role of force.commandRoles) {
+          const roleName = String(role);
+          if (group.roles.has(roleName)) fail(`${path}.commandRoles`, `Duplicate command role ${roleName} in force ${force.forceId}`);
+          else group.roles.add(roleName);
+        }
+      }
       if (force.ecmEnabled !== undefined && typeof force.ecmEnabled !== "boolean") fail(`${path}.ecmEnabled`, "ecmEnabled must be boolean");
       if (force.loadout !== undefined && (!record(force.loadout) || Object.values(force.loadout).some((count) => !Number.isInteger(count) || Number(count) < 0))) fail(`${path}.loadout`, "Loadout counts must be non-negative integers");
       else if (record(force.loadout)) for (const weaponId of Object.keys(force.loadout))
@@ -162,13 +185,20 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
       if (force.loadout !== undefined && (!record(force.loadout) || Object.values(force.loadout).some((count) => !Number.isInteger(count) || Number(count) < 0))) fail(`${path}.loadout`, "Loadout counts must be non-negative integers");
       else if (record(force.loadout)) for (const weaponId of Object.keys(force.loadout))
         if (!knownAirWeapons.has(weaponId as typeof SCENARIO_AIR_WEAPON_IDS[number])) fail(`${path}.loadout.${weaponId}`, `Unknown air loadout weapon ${weaponId}`);
-      if (force.launchZoneId !== undefined && (!text(force.launchZoneId) || !referencedZoneIds.has(force.launchZoneId))) fail(`${path}.launchZoneId`, `Unknown launch zone ${String(force.launchZoneId)}`);
+      if (force.launchZoneId !== undefined) {
+        if (!text(force.launchZoneId) || !referencedZoneIds.has(force.launchZoneId)) fail(`${path}.launchZoneId`, `Unknown launch zone ${String(force.launchZoneId)}`);
+        else if (referencedZoneKinds.get(force.launchZoneId) !== "launch-corridor") fail(`${path}.launchZoneId`, `Launch zone ${force.launchZoneId} must have kind launch-corridor`);
+      }
       if (force.weaponsHoldUntil !== undefined && (!finite(force.weaponsHoldUntil) || Number(force.weaponsHoldUntil) < 0)) fail(`${path}.weaponsHoldUntil`, "weaponsHoldUntil must be non-negative");
-      if (force.exitZoneId !== undefined && (!text(force.exitZoneId) || !referencedZoneIds.has(force.exitZoneId))) fail(`${path}.exitZoneId`, `Unknown exit zone ${String(force.exitZoneId)}`);
+      if (force.exitZoneId !== undefined) {
+        if (!text(force.exitZoneId) || !referencedZoneIds.has(force.exitZoneId)) fail(`${path}.exitZoneId`, `Unknown exit zone ${String(force.exitZoneId)}`);
+        else if (referencedZoneKinds.get(force.exitZoneId) !== "rendezvous") fail(`${path}.exitZoneId`, `Exit zone ${force.exitZoneId} must have kind rendezvous`);
+      }
       if (force.deployment !== undefined) {
         if (!record(force.deployment)) fail(`${path}.deployment`, "Deployment must be an object");
         else {
           if (!text(force.deployment.zoneId) || !referencedZoneIds.has(force.deployment.zoneId)) fail(`${path}.deployment.zoneId`, `Unknown deployment zone ${String(force.deployment.zoneId)}`);
+          else if (referencedZoneKinds.get(force.deployment.zoneId) !== "deployment-zone") fail(`${path}.deployment.zoneId`, `Deployment zone ${force.deployment.zoneId} must have kind deployment-zone`);
           if (force.deployment.groupId !== undefined && !text(force.deployment.groupId)) fail(`${path}.deployment.groupId`, "groupId must be a non-empty string");
           if (force.deployment.offset !== undefined && !finiteVec3(force.deployment.offset)) fail(`${path}.deployment.offset`, "offset must be a finite three-number tuple");
           for (const key of ["minRadiusFactor", "maxRadiusFactor"])
@@ -179,6 +209,9 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
       }
     }
   });
+  for (const group of shipGroups.values()) {
+    if (!group.roles.has("otc")) fail(`forces[${group.firstIndex}].commandRoles`, `Naval force ${group.forceId} (${group.side}) requires an otc command role`);
+  }
 
   const strikeWaves = document.strikeWaves === undefined ? [] :
     (Array.isArray(document.strikeWaves) ? document.strikeWaves : []);
@@ -225,6 +258,7 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     else if (commandIds.has(message.id)) fail(`${path}.id`, `Duplicate message ${message.id}`); else commandIds.add(message.id);
     if (!text(message.senderId) || !entityIds.has(message.senderId)) fail(`${path}.senderId`, "Unknown sender");
     if (!stringArray(message.recipientIds) || message.recipientIds.some((id) => !entityIds.has(id))) fail(`${path}.recipientIds`, "Unknown recipient");
+    if (message.sourceFormationId !== undefined && (!text(message.sourceFormationId) || !entityIds.has(message.sourceFormationId))) fail(`${path}.sourceFormationId`, `Unknown source formation ${String(message.sourceFormationId)}`);
     if (!commandPayloadTypes.has(String(message.payloadType))) fail(`${path}.payloadType`, "Unknown command payload type");
     if (!commandActions.has(String(message.action))) fail(`${path}.action`, "Unknown command action");
     if (!finite(message.createdAt) || !finite(message.deliverAt) || !finite(message.expiresAt) || Number(message.createdAt) > Number(message.deliverAt) || Number(message.deliverAt) > Number(message.expiresAt)) fail(path, "Message times must satisfy createdAt <= deliverAt <= expiresAt");
@@ -242,7 +276,7 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (wave.side !== "blue" && wave.side !== "red") fail(`${path}.side`, "Threat side must be blue or red");
     if (wave.source !== "in-flight" && wave.source !== "surface-platform") fail(`${path}.source`, "Unknown threat source");
     if (wave.source === "surface-platform" && SCENARIO_IN_FLIGHT_ONLY_THREAT_IDS.includes(String(wave.threatId))) fail(`${path}.source`, "This threat currently supports in-flight waves only; no physical launch platform is registered");
-    if (wave.source === "surface-platform" && (!text(wave.sourcePlatformId) || !entityIds.has(wave.sourcePlatformId))) fail(`${path}.sourcePlatformId`, "Surface-platform wave requires a valid source entity");
+    if (wave.source === "surface-platform" && (!text(wave.sourcePlatformId) || !shipEntityIds.has(wave.sourcePlatformId))) fail(`${path}.sourcePlatformId`, "Surface-platform wave requires a valid ship entity");
     if (!Number.isInteger(wave.count) || Number(wave.count) < 1 || Number(wave.count) > 48) fail(`${path}.count`, "Wave count must be 1..48");
     if (!finite(wave.firstLaunchAt) || wave.firstLaunchAt < 0) fail(`${path}.firstLaunchAt`, "First launch time must be non-negative");
     if (!finite(wave.intervalSeconds) || wave.intervalSeconds < 0) fail(`${path}.intervalSeconds`, "Launch interval must be non-negative");
@@ -385,8 +419,23 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
         else {
           if (cue.trigger.type === "time" && (!finite(cue.trigger.at) || cue.trigger.at < 0)) fail(`${path}.trigger.at`, "Trigger time must be non-negative");
           if (cue.trigger.type === "space-weather-phase" && !WEATHER_PHASES.has(String(cue.trigger.phase))) fail(`${path}.trigger.phase`, "Unknown weather phase");
+          if (cue.trigger.type === "network-state") {
+            if (!SIDES.has(String(cue.trigger.side))) fail(`${path}.trigger.side`, "Unknown network-state side");
+            if (!["degraded", "disconnected", "recovering"].includes(String(cue.trigger.state))) fail(`${path}.trigger.state`, "Unknown network-state value");
+          }
           if (cue.trigger.type === "platform-lost-comms" && (!text(cue.trigger.platformId) || !entityIds.has(cue.trigger.platformId))) fail(`${path}.trigger.platformId`, "Unknown platform");
-          if (cue.trigger.type === "objective-state" && (!text(cue.trigger.objectiveId) || !objectiveIds.has(cue.trigger.objectiveId))) fail(`${path}.trigger.objectiveId`, "Unknown objective");
+          if (cue.trigger.type === "confirmed-track") {
+            if (!SIDES.has(String(cue.trigger.side))) fail(`${path}.trigger.side`, "Unknown confirmed-track side");
+            if (!["aircraft", "ship", "missile"].includes(String(cue.trigger.classification))) fail(`${path}.trigger.classification`, "Unknown confirmed-track classification");
+          }
+          if (cue.trigger.type === "weapon-launch") {
+            if (cue.trigger.side !== undefined && !SIDES.has(String(cue.trigger.side))) fail(`${path}.trigger.side`, "Unknown weapon-launch side");
+            if (cue.trigger.platformId !== undefined && (!text(cue.trigger.platformId) || !entityIds.has(cue.trigger.platformId))) fail(`${path}.trigger.platformId`, "Unknown weapon-launch platform");
+          }
+          if (cue.trigger.type === "objective-state") {
+            if (!text(cue.trigger.objectiveId) || !objectiveIds.has(cue.trigger.objectiveId)) fail(`${path}.trigger.objectiveId`, "Unknown objective");
+            if (!["active", "complete", "failed"].includes(String(cue.trigger.state))) fail(`${path}.trigger.state`, "Unknown objective state");
+          }
           if (cue.trigger.type === "inactivity" && (!finite(cue.trigger.seconds) || cue.trigger.seconds <= 0)) fail(`${path}.trigger.seconds`, "Inactivity must be positive");
         }
         if (cue.focus !== undefined) {

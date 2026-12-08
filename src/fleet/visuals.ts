@@ -23,6 +23,7 @@ export function fleetVisualCommands(fleet: FleetObservation): FleetVisualCommand
     }
   }
   for (const assignment of fleet.assignments) {
+    if (assignment.status === "expired" || assignment.status === "rejected") continue;
     const shooter = ships.get(assignment.shooterId), track = tracks.get(assignment.targetId);
     if (!shooter || !track) continue;
     const color = assignment.status === "weapons-away" || assignment.weaponsAway > 0 ? 0xff6a5f : 0xffd166;

@@ -27,7 +27,11 @@ export async function createWebGpuClusteredLighting(device: any): Promise<WebGpu
   });
   const lightBuffer = device.createBuffer({ size: MAX_LIGHTS * 32, usage: bufferUsage.STORAGE | bufferUsage.COPY_DST });
   const params = device.createBuffer({ size: 16, usage: bufferUsage.UNIFORM | bufferUsage.COPY_DST });
-  const module = device.createShaderModule({ code: `
+  const bytesPerRow = ATLAS_WIDTH * 4;
+  let readback: any = null;
+  let texture: THREE.DataTexture | null = null;
+  try {
+    const module = device.createShaderModule({ code: `
     struct Params { count: u32, width: u32, height: u32, depth: u32 };
     @group(0) @binding(0) var clusterAtlas: texture_storage_2d<rgba8unorm, write>;
     @group(0) @binding(1) var<storage, read> lights: array<vec4<f32>, ${MAX_LIGHTS * 2}>;
@@ -54,79 +58,103 @@ export async function createWebGpuClusteredLighting(device: any): Promise<WebGpu
       let atlasPosition = vec2<i32>(tile * vec2<u32>(${CLUSTER_WIDTH}u, ${CLUSTER_HEIGHT}u) + id.xy);
       textureStore(clusterAtlas, atlasPosition, vec4<f32>(mapped, clamp(energy * 0.24, 0.0, 1.0)));
     }` });
-  const compilation = await module.getCompilationInfo();
-  const shaderErrors = compilation.messages.filter((message: any) => message.type === "error");
-  if (shaderErrors.length) throw new Error(shaderErrors.map((message: any) => `${message.lineNum}:${message.linePos} ${message.message}`).join(" | "));
-  device.pushErrorScope("validation");
-  const pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } });
-  const validationError = await device.popErrorScope();
-  if (validationError) throw new Error(`Clustered lighting validation: ${validationError.message}`);
-  const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
-    { binding: 0, resource: output.createView() },
-    { binding: 1, resource: { buffer: lightBuffer } },
-    { binding: 2, resource: { buffer: params } },
-  ] });
-  const pixels = new Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
-  const texture = new THREE.DataTexture(pixels, ATLAS_WIDTH, ATLAS_HEIGHT, THREE.RGBAFormat);
-  texture.minFilter = THREE.LinearFilter;
-  texture.magFilter = THREE.LinearFilter;
-  texture.wrapS = THREE.ClampToEdgeWrapping;
-  texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.colorSpace = THREE.NoColorSpace;
-  texture.needsUpdate = true;
-  let pending = false;
-  let disposed = false;
-  let updates = 0;
-  let lightCount = 0;
-  let occupied = 0;
-
-  async function update(input: readonly FroxelLightInput[]) {
-    if (pending || disposed) return false;
-    pending = true;
-    const selected = input.slice(0, MAX_LIGHTS);
-    lightCount = selected.length;
-    const packed = new Float32Array(MAX_LIGHTS * 8);
-    selected.forEach((light, index) => packed.set([
-      light.screenX, light.screenY, light.depth, light.radius,
-      light.color.r, light.color.g, light.color.b, Math.min(2.5, light.intensity),
-    ], index * 8));
-    device.queue.writeBuffer(lightBuffer, 0, packed);
-    device.queue.writeBuffer(params, 0, new Uint32Array([selected.length, CLUSTER_WIDTH, CLUSTER_HEIGHT, CLUSTER_DEPTH]));
-    const bytesPerRow = ATLAS_WIDTH * 4;
-    const readback = device.createBuffer({ size: bytesPerRow * ATLAS_HEIGHT, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
-    const encoder = device.createCommandEncoder();
-    const pass = encoder.beginComputePass();
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, bindGroup);
-    pass.dispatchWorkgroups(Math.ceil(CLUSTER_WIDTH / 8), Math.ceil(CLUSTER_HEIGHT / 3), CLUSTER_DEPTH);
-    pass.end();
-    encoder.copyTextureToBuffer({ texture: output }, { buffer: readback, bytesPerRow, rowsPerImage: ATLAS_HEIGHT }, [ATLAS_WIDTH, ATLAS_HEIGHT]);
-    device.queue.submit([encoder.finish()]);
+    const compilation = await module.getCompilationInfo();
+    const shaderErrors = compilation.messages.filter((message: any) => message.type === "error");
+    if (shaderErrors.length) throw new Error(shaderErrors.map((message: any) => `${message.lineNum}:${message.linePos} ${message.message}`).join(" | "));
+    let pipeline: any;
+    let validationError: any = null;
+    device.pushErrorScope("validation");
     try {
-      await readback.mapAsync(mapMode.READ);
-      pixels.set(new Uint8Array(readback.getMappedRange()));
-      occupied = 0;
-      for (let index = 3; index < pixels.length; index += 4) if (pixels[index] > 1) occupied++;
-      texture.needsUpdate = true;
-      updates++;
-      readback.unmap();
-      return true;
+      pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } });
     } finally {
-      readback.destroy();
-      pending = false;
+      validationError = await device.popErrorScope().catch(() => null);
     }
-  }
+    if (validationError) throw new Error(`Clustered lighting validation: ${validationError.message}`);
+    const bindGroup = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [
+      { binding: 0, resource: output.createView() },
+      { binding: 1, resource: { buffer: lightBuffer } },
+      { binding: 2, resource: { buffer: params } },
+    ] });
+    readback = device.createBuffer({ size: bytesPerRow * ATLAS_HEIGHT, usage: bufferUsage.COPY_DST | bufferUsage.MAP_READ });
+    const pixels = new Uint8Array(ATLAS_WIDTH * ATLAS_HEIGHT * 4);
+    texture = new THREE.DataTexture(pixels, ATLAS_WIDTH, ATLAS_HEIGHT, THREE.RGBAFormat);
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.wrapS = THREE.ClampToEdgeWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.colorSpace = THREE.NoColorSpace;
+    texture.needsUpdate = true;
+    const packed = new Float32Array(MAX_LIGHTS * 8);
+    const paramData = new Uint32Array([0, CLUSTER_WIDTH, CLUSTER_HEIGHT, CLUSTER_DEPTH]);
+    let pending = false;
+    let disposed = false;
+    let updates = 0;
+    let lightCount = 0;
+    let occupied = 0;
 
-  return {
-    texture,
-    update,
-    diagnostics: () => ({ updates, lights: lightCount, occupied }),
-    dispose() {
-      disposed = true;
-      output.destroy();
-      lightBuffer.destroy();
-      params.destroy();
-      texture.dispose();
-    },
-  };
+    async function update(input: readonly FroxelLightInput[]) {
+      if (pending || disposed) return false;
+      pending = true;
+      const selected = input.slice(0, MAX_LIGHTS);
+      lightCount = selected.length;
+      packed.fill(0);
+      selected.forEach((light, index) => packed.set([
+        light.screenX, light.screenY, light.depth, light.radius,
+        light.color.r, light.color.g, light.color.b, Math.min(2.5, light.intensity),
+      ], index * 8));
+      paramData[0] = selected.length;
+      device.queue.writeBuffer(lightBuffer, 0, packed);
+      device.queue.writeBuffer(params, 0, paramData);
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bindGroup);
+      pass.dispatchWorkgroups(Math.ceil(CLUSTER_WIDTH / 8), Math.ceil(CLUSTER_HEIGHT / 3), CLUSTER_DEPTH);
+      pass.end();
+      encoder.copyTextureToBuffer({ texture: output }, { buffer: readback, bytesPerRow, rowsPerImage: ATLAS_HEIGHT }, [ATLAS_WIDTH, ATLAS_HEIGHT]);
+      device.queue.submit([encoder.finish()]);
+      let mapped = false;
+      try {
+        await readback.mapAsync(mapMode.READ);
+        mapped = true;
+        if (disposed) return false;
+        pixels.set(new Uint8Array(readback.getMappedRange()));
+        occupied = 0;
+        for (let index = 3; index < pixels.length; index += 4) if (pixels[index] > 1) occupied++;
+        texture!.needsUpdate = true;
+        updates++;
+        return true;
+      } catch (error) {
+        if (disposed) return false;
+        throw error;
+      } finally {
+        if (mapped) {
+          try { readback.unmap(); } catch {}
+        }
+        pending = false;
+      }
+    }
+
+    return {
+      texture,
+      update,
+      diagnostics: () => ({ updates, lights: lightCount, occupied }),
+      dispose() {
+        if (disposed) return;
+        disposed = true;
+        readback?.destroy();
+        output.destroy();
+        lightBuffer.destroy();
+        params.destroy();
+        texture?.dispose();
+      },
+    };
+  } catch (error) {
+    readback?.destroy();
+    output.destroy();
+    lightBuffer.destroy();
+    params.destroy();
+    texture?.dispose();
+    throw error;
+  }
 }

@@ -96,6 +96,25 @@ export class FleetAarRecorder {
         emit(engagement.updatedAt, "effect", `FLEET ASSESSMENT / TRACK ${engagement.targetId} / ${engagement.status.toUpperCase()} / ${engagement.weaponsCommitted} COMMITTED / PK ${Math.round(engagement.estimatedPk * 100)}%`);
       this.engagementStates.set(engagement.targetId, state);
     }
+    if (this.seen.size > 4096) {
+      this.seen = new Set([
+        ...observation.tracks.map((track) => `track:${track.id}:${track.contributors.slice().sort().join("+")}`),
+        ...observation.networkActivities.map((activity) => `network:${activity.id}`),
+        ...(observation.physicalLaunches ?? []).map((launch) => `physical-launch:${launch.shipId}:${launch.launchPoint}:${launch.time}`),
+      ]);
+    }
+    if (this.assignmentStates.size > 512) {
+      const activeAssignmentIds = new Set(observation.assignments.map((assignment) => assignment.id));
+      for (const id of this.assignmentStates.keys()) {
+        if (!activeAssignmentIds.has(id)) this.assignmentStates.delete(id);
+      }
+    }
+    if (this.engagementStates.size > 512) {
+      const activeTargetIds = new Set(observation.engagements.map((engagement) => engagement.targetId));
+      for (const targetId of this.engagementStates.keys()) {
+        if (!activeTargetIds.has(targetId)) this.engagementStates.delete(targetId);
+      }
+    }
     return {
       events: events.sort((a, b) => a.time - b.time),
       snapshot: {

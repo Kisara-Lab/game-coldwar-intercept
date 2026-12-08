@@ -67,6 +67,7 @@ export class TacticalRadarDisplay {
     });
     options.canvas.addEventListener("pointerdown", (event) => {
       const rect = options.canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
       const x = (event.clientX - rect.left) * options.canvas.width / rect.width;
       const y = (event.clientY - rect.top) * options.canvas.height / rect.height;
       const hit = this.hits.find((candidate) => Math.hypot(candidate.x - x, candidate.y - y) <= candidate.radius);

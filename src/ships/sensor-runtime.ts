@@ -10,6 +10,15 @@ export interface ShipSensorObservation {
   altitudeMeters: number;
 }
 
+function hashSeed(value: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
 export class ShipSensorRuntime {
   private readonly pictures = new Map<string, CombatPicture>();
 
@@ -21,17 +30,18 @@ export class ShipSensorRuntime {
     localWeather?: (position: THREE.Vector3) => { radarRangeFactor:number; detectionProbabilityFactor:number; measurementNoiseFactor:number },
     worldUnitsPerKm?: number,
   ) {
+    if (!ship.alive) {
+      ship.localTracks.clear();
+      ship.passiveTracks.clear();
+      this.pictures.delete(ship.id);
+      return;
+    }
     let picture = this.pictures.get(ship.id);
     if (!picture) {
       picture = new CombatPicture(ship.definition.sensors);
       this.pictures.set(ship.id, picture);
     }
     picture.setWorldScale(worldUnitsPerKm);
-    if (!ship.alive) {
-      ship.localTracks.clear();
-      ship.passiveTracks.clear();
-      return;
-    }
     if (now >= ship.nextPassiveScan) {
       const suite = ship.definition.passiveSensors;
       const nextPassive = new Map<string, { irst?: PassiveObservation; esm?: PassiveObservation }>();
@@ -39,14 +49,15 @@ export class ShipSensorRuntime {
         if (!entity.alive || entity.side === ship.side || entity.id === ship.id) continue;
         const slot = nextPassive.get(entity.id) ?? {};
         // Deterministic per-scenario noise: passive tracks must be replayable in AAR/Tacview.
-        const seed = Math.floor(now * 10) + ship.id.length * 97 + entity.id.length * 193;
+        const seed = Math.floor(now * 10) + (hashSeed(`${ship.id}:${entity.id}`) % 1_000_000);
         const unit = (n: number) => {
           const x = Math.sin(seed + n * 17.17) * 43758.5453;
           return x - Math.floor(x);
         };
-        const noise = [unit(1), unit(2), unit(3)] as const;
-        if (suite?.irst) slot.irst = observePassive({ sensor: suite.irst, observer: ship, target: entity, emission: entity.emissionState, time: now, noise });
-        if (suite?.esm) slot.esm = observePassive({ sensor: suite.esm, observer: ship, target: entity, emission: entity.emissionState, time: now, noise });
+        const irstNoise = [unit(1), unit(2), unit(3)] as const;
+        const esmNoise = [unit(4), unit(5), unit(6)] as const;
+        if (suite?.irst) slot.irst = observePassive({ sensor: suite.irst, observer: ship, target: entity, emission: entity.emissionState, time: now, noise: irstNoise });
+        if (suite?.esm) slot.esm = observePassive({ sensor: suite.esm, observer: ship, target: entity, emission: entity.emissionState, time: now, noise: esmNoise });
         nextPassive.set(entity.id, slot);
       }
       ship.passiveTracks.clear();
@@ -59,19 +70,22 @@ export class ShipSensorRuntime {
     }
     const primary = ship.definition.sensors.find((sensor) => sensor.threeDimensional);
     const secondary = ship.definition.sensors.find((sensor) => !sensor.threeDimensional);
-    if (ship.emconMode === "active") picture.update(
+    const activeTargets = ship.emconMode === "active"
+      ? observations
+          .filter(({ entity }) => entity.alive && entity.side !== ship.side && entity.id !== ship.id)
+          .map(({ entity, altitudeMeters }) => ({
+            id: entity.id,
+            position: entity.position,
+            velocity: entity.velocity,
+            altitude: altitudeMeters,
+            rcs: entity.radarCrossSection,
+            domain: entity.kind === "ship" ? ("surface" as const) : ("air" as const),
+          }))
+      : [];
+    picture.update(
       now,
       dt,
-      observations
-        .filter(({ entity }) => entity.alive && entity.side !== ship.side && entity.id !== ship.id)
-        .map(({ entity, altitudeMeters }) => ({
-          id: entity.id,
-          position: entity.position,
-          velocity: entity.velocity,
-          altitude: altitudeMeters,
-          rcs: entity.radarCrossSection,
-          domain: entity.kind === "ship" ? ("surface" as const) : ("air" as const),
-        })),
+      activeTargets,
       {
         ...(primary ? { [primary.name]: (ship.subsystemHealth.get("primaryRadar") ?? 0) / 100 } : {}),
         ...(secondary ? { [secondary.name]: (ship.subsystemHealth.get("secondaryRadar") ?? 0) / 100 } : {}),
@@ -80,6 +94,7 @@ export class ShipSensorRuntime {
       {},
       localWeather ? (() => { const weather=localWeather(ship.position); return {rangeFactor:weather.radarRangeFactor,probabilityFactor:weather.detectionProbabilityFactor,measurementNoiseFactor:weather.measurementNoiseFactor}; })() : {},
     );
+    picture.drainEvents();
     const classifications = new Map(observations.map(({ entity }) => [entity.id, entity.kind]));
     const next = new Map<string, ShipTrackEstimate>();
     for (const track of ship.emconMode === "active" ? picture.tracks.values() : []) {
@@ -109,5 +124,6 @@ export class ShipSensorRuntime {
 
   reset() {
     for (const picture of this.pictures.values()) picture.reset();
+    this.pictures.clear();
   }
 }

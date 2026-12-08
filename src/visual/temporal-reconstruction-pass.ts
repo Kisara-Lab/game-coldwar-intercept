@@ -61,6 +61,11 @@ export class TemporalReconstructionPass extends Pass {
   private jitterIndex = 0;
   private readonly unjitteredProjection = new THREE.Matrix4();
   private jitterApplied = false;
+  private readonly scratchCameraPosition = new THREE.Vector3();
+  private readonly scratchCameraQuaternion = new THREE.Quaternion();
+  private readonly scratchViewProjection = new THREE.Matrix4();
+  private readonly scratchClearColor = new THREE.Color();
+  private readonly velocityClearColor = new THREE.Color(0.5, 0.5, 0);
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -124,7 +129,7 @@ export class TemporalReconstructionPass extends Pass {
         void main(){
           vec4 current=sampleCurrent(vUv);float depth=texture2D(tDepth,vUv).r;float skyMask=smoothstep(.9985,.99995,depth);
           vec2 velocity=(texture2D(tVelocity,vUv).xy-.5)*2.;vec2 historyUv=vUv-velocity;
-          vec4 farWorld=inverseViewProjection*vec4(vUv*2.-1.,1.,1.);vec3 ray=normalize(farWorld.xyz/farWorld.w-cameraPositionWorld);vec3 skyWorld=cameraPositionWorld+ray*skyDistance;vec4 previousSky=previousViewProjection*vec4(skyWorld,1.);vec2 skyHistoryUv=previousSky.xy/max(previousSky.w,.0001)*.5+.5;historyUv=mix(historyUv,skyHistoryUv,skyMask);
+          vec4 farWorld=inverseViewProjection*vec4(vUv*2.-1.,1.,1.);vec3 rayOffset=farWorld.xyz/max(farWorld.w,.0001)-cameraPositionWorld;float rayLen=length(rayOffset);vec3 ray=rayLen>1e-5?rayOffset/rayLen:vec3(0.,0.,1.);vec3 skyWorld=cameraPositionWorld+ray*skyDistance;vec4 previousSky=previousViewProjection*vec4(skyWorld,1.);vec2 skyHistoryUv=previousSky.xy/max(previousSky.w,.0001)*.5+.5;historyUv=mix(historyUv,skyHistoryUv,skyMask);
           float inBounds=step(0.,historyUv.x)*step(historyUv.x,1.)*step(0.,historyUv.y)*step(historyUv.y,1.);vec4 history=texture2D(tHistory,clamp(historyUv,0.,1.));vec3 rawHistoryColor=history.rgb;
           vec2 texel=1./resolution;vec3 lo=current.rgb,hi=current.rgb;float mean=0.;float mean2=0.;
           for(int x=-1;x<=1;x++){for(int y=-1;y<=1;y++){vec3 sampleColor=sampleCurrent(vUv+vec2(float(x),float(y))*texel).rgb;lo=min(lo,sampleColor);hi=max(hi,sampleColor);float luma=dot(sampleColor,vec3(.2126,.7152,.0722));mean+=luma;mean2+=luma*luma;}}
@@ -231,8 +236,8 @@ export class TemporalReconstructionPass extends Pass {
 
   render(renderer: THREE.WebGLRenderer, writeBuffer: THREE.WebGLRenderTarget, readBuffer: THREE.WebGLRenderTarget) {
     if (!this.requested) return;
-    const cameraPosition = this.camera.getWorldPosition(new THREE.Vector3());
-    const cameraQuaternion = this.camera.getWorldQuaternion(new THREE.Quaternion());
+    const cameraPosition = this.camera.getWorldPosition(this.scratchCameraPosition);
+    const cameraQuaternion = this.camera.getWorldQuaternion(this.scratchCameraQuaternion);
     const cameraTranslation = cameraPosition.distanceTo(this.previousCameraPosition);
     const cameraRotation = cameraQuaternion.angleTo(this.previousCameraQuaternion);
     if (this.valid && (cameraTranslation > 24 || cameraRotation > THREE.MathUtils.degToRad(7))) this.invalidate();
@@ -243,49 +248,58 @@ export class TemporalReconstructionPass extends Pass {
     );
     this.resolveMaterial.uniforms.historyWeight.value = THREE.MathUtils.lerp(0.68, 0.38, motionFactor);
 
-    const currentViewProjection = new THREE.Matrix4().multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    const currentViewProjection = this.scratchViewProjection.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     this.inverseViewProjection.copy(currentViewProjection).invert();
     if (!this.valid) this.previousViewProjection.copy(currentViewProjection);
 
     const previousOverride = this.scene.overrideMaterial;
-    const previousClearColor = renderer.getClearColor(new THREE.Color()).clone();
+    const previousClearColor = renderer.getClearColor(this.scratchClearColor);
     const previousClearAlpha = renderer.getClearAlpha();
-    const velocityExcluded: THREE.Object3D[] = [];
-    this.scene.traverseVisible((object) => {
-      if (!(object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points)) return;
-      const materials = Array.isArray(object.material) ? object.material : [object.material];
-      const excludesVelocity = object instanceof THREE.Line || object instanceof THREE.Points || materials.some((material) =>
-        material.transparent || material.opacity < 0.999 || material.depthWrite === false
-      );
-      if (!excludesVelocity) return;
-      velocityExcluded.push(object);
-      object.visible = false;
-    });
-    this.scene.overrideMaterial = this.velocityMaterial;
-    renderer.setRenderTarget(this.velocityTarget);
-    renderer.setClearColor(new THREE.Color().setRGB(0.5, 0.5, 0), 1);
-    renderer.clear();
-    renderer.render(this.scene, this.camera);
-    this.scene.overrideMaterial = previousOverride;
-    velocityExcluded.forEach((object) => { object.visible = true; });
-
-    const reactiveHidden: THREE.Object3D[] = [];
-    this.scene.traverse((object) => {
-      if (!(object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points)) return;
-      if (object.userData.temporalReactive) return;
-      if (object.visible) {
-        reactiveHidden.push(object);
+    try {
+      const velocityExcluded: THREE.Object3D[] = [];
+      this.scene.traverseVisible((object) => {
+        if (!(object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points)) return;
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        const excludesVelocity = object instanceof THREE.Line || object instanceof THREE.Points || materials.some((material) =>
+          material.transparent || material.opacity < 0.999 || material.depthWrite === false
+        );
+        if (!excludesVelocity) return;
+        velocityExcluded.push(object);
         object.visible = false;
+      });
+      try {
+        this.scene.overrideMaterial = this.velocityMaterial;
+        renderer.setRenderTarget(this.velocityTarget);
+        renderer.setClearColor(this.velocityClearColor, 1);
+        renderer.clear();
+        renderer.render(this.scene, this.camera);
+      } finally {
+        this.scene.overrideMaterial = previousOverride;
+        velocityExcluded.forEach((object) => { object.visible = true; });
       }
-    });
-    this.scene.overrideMaterial = this.reactiveMaterial;
-    renderer.setRenderTarget(this.reactiveTarget);
-    renderer.setClearColor(0x000000, 1);
-    renderer.clear(true, false, false);
-    renderer.render(this.scene, this.camera);
-    this.scene.overrideMaterial = previousOverride;
-    reactiveHidden.forEach((object) => { object.visible = true; });
-    renderer.setClearColor(previousClearColor, previousClearAlpha);
+
+      const reactiveHidden: THREE.Object3D[] = [];
+      this.scene.traverse((object) => {
+        if (!(object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points)) return;
+        if (object.userData.temporalReactive) return;
+        if (object.visible) {
+          reactiveHidden.push(object);
+          object.visible = false;
+        }
+      });
+      try {
+        this.scene.overrideMaterial = this.reactiveMaterial;
+        renderer.setRenderTarget(this.reactiveTarget);
+        renderer.setClearColor(0x000000, 1);
+        renderer.clear(true, false, false);
+        renderer.render(this.scene, this.camera);
+      } finally {
+        this.scene.overrideMaterial = previousOverride;
+        reactiveHidden.forEach((object) => { object.visible = true; });
+      }
+    } finally {
+      renderer.setClearColor(previousClearColor, previousClearAlpha);
+    }
 
     this.resolveMaterial.uniforms.tDiffuse.value = readBuffer.texture;
     this.resolveMaterial.uniforms.tHistory.value = this.historyTarget.texture;

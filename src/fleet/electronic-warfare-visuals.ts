@@ -34,18 +34,27 @@ export class FleetElectronicWarfareVisuals {
   constructor(private readonly scene: THREE.Scene) {}
 
   update(decoys: readonly ShipRadarDecoy[]) {
+    const activeIds = new Set<string>();
     for (const decoy of decoys) {
+      if (!decoy.alive) continue;
+      activeIds.add(decoy.id);
       let object = this.objects.get(decoy.id);
-      if (!object && decoy.alive) {
+      if (!object) {
         object = createChaffCloud(decoy);
         this.objects.set(decoy.id, object);
         this.scene.add(object);
       }
-      if (!object) continue;
       object.position.copy(decoy.position);
       object.scale.setScalar(1 + decoy.age * 0.22);
       (object.material as THREE.PointsMaterial).opacity = Math.max(0, 0.82 * (1 - decoy.age / decoy.lifeSeconds));
-      object.visible = decoy.alive;
+      object.visible = true;
+    }
+    for (const [id, object] of this.objects) {
+      if (activeIds.has(id)) continue;
+      this.scene.remove(object);
+      object.geometry.dispose();
+      (object.material as THREE.Material).dispose();
+      this.objects.delete(id);
     }
   }
 

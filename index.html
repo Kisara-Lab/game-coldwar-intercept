@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -33,8 +33,8 @@
     "alternateName": "Cold War Intercept",
     "description": "A browser-based 3D Cold War naval and joint-air combat simulation with observable sensor uncertainty, datalinks, electronic warfare, physical shipboard launch chains, Tacview export and AAR telemetry.",
     "url": "https://cwi.kisara.info/",
-    "codeRepository": "https://github.com/Sekai6/game-coldwar-intercept",
-    "downloadUrl": "https://github.com/Sekai6/game-coldwar-intercept/releases/tag/v__APP_VERSION__",
+    "codeRepository": "https://github.com/Kisara-Lab/game-coldwar-intercept",
+    "downloadUrl": "https://github.com/Kisara-Lab/game-coldwar-intercept/releases/tag/v__APP_VERSION__",
     "softwareVersion": "__APP_VERSION__",
     "applicationCategory": "GameApplication",
     "applicationSubCategory": "Simulation game",
@@ -42,14 +42,14 @@
     "browserRequirements": "Requires JavaScript and WebGL; WebGPU is optional for Ultra quality.",
     "isAccessibleForFree": true,
     "inLanguage": ["zh-CN", "en"],
-    "license": "https://github.com/Sekai6/game-coldwar-intercept/blob/main/LICENSE",
+    "license": "https://github.com/Kisara-Lab/game-coldwar-intercept/blob/main/LICENSE",
     "image": "https://cwi.kisara.info/og-cover.png"
   }
   </script>
 </head>
 <body>
   <div id="app">
-    <canvas id="scene"></canvas>
+    <canvas id="scene" role="img" aria-label="3D Cold War naval and air combat simulation viewport"></canvas>
     <div class="cinema-bars" aria-hidden="true"></div>
     <div class="sensor-noise" aria-hidden="true"></div>
     <section class="hud">
@@ -69,21 +69,21 @@
       </div>
       <div class="help">LMB ORBIT&nbsp;&nbsp; WHEEL RANGE&nbsp;&nbsp; 1-9 VIEW&nbsp;&nbsp; 4 MISSILE&nbsp;&nbsp; 5 ENEMY PLATFORM&nbsp;&nbsp; 6 ALL AIRCRAFT&nbsp;&nbsp; 7 BLUE AIRCRAFT&nbsp;&nbsp; 8 RED AIRCRAFT&nbsp;&nbsp; 9 AIR OVERVIEW&nbsp;&nbsp; N NETWORK&nbsp;&nbsp; SHIFT+N FILTER&nbsp;&nbsp; C CINEMATIC&nbsp;&nbsp; SPACE PAUSE</div>
     </section>
-    <div class="reticle" id="reticle"><i></i></div>
+    <div class="reticle" id="reticle" aria-hidden="true"><i></i></div>
     <div class="target-marker" id="targetMarker" aria-hidden="true"><i></i><span id="targetMarkerLabel"></span></div>
     <div class="combat-flash" id="combatFlash" aria-hidden="true"></div>
     <div class="feed" id="feed"></div>
     <div class="radar-shell">
       <div class="radar-heading"><span id="radarName">AN/SPS-48E</span><b>TACTICAL PICTURE</b></div>
       <div class="radar-toolbar"><button id="radarRange" type="button">RNG 100 KM</button><button id="radarOrientation" type="button">NORTH UP</button></div>
-      <canvas id="radar" width="360" height="360"></canvas>
+      <canvas id="radar" width="360" height="360" role="img" aria-label="Tactical radar PPI display"></canvas>
       <div class="radar-legend"><span class="organic">● ORGANIC</span><span class="network">◇ DATALINK</span><span class="weapon">● FIRE CONTROL</span></div>
       <div class="radar-status" id="radarStatus">LOCAL PICTURE / ORG 0 / NET 0</div>
     </div>
   </div>
   <details class="project-info">
     <summary>ABOUT / PROJECT INFO</summary>
-    <div>
+    <div lang="zh-CN">
       <h1>NTU Intercept</h1>
       <p>一款可在浏览器中运行的 3D 冷战海空联合交战模拟。它强调可观察、可复核的完整作战链：雷达测量与航迹误差、Link 11 数据链、电子战、舰载火控授权、实体发射器离架、分阶段导引，以及 AAR 与 Tacview 遥测。</p>
       <p><strong>V1.21「全频带阻塞干扰：极夜断链」</strong>将极端空间天气、逐步失联、各平台不同态势和失联条令放进一个 15–18 分钟的挪威海联合想定。</p>
@@ -95,10 +95,10 @@
         <li>数百项遥测字段、AAR 时间线与 Tacview ACMI 导出</li>
       </ul>
       <nav aria-label="Project resources">
-        <a href="https://github.com/Sekai6/game-coldwar-intercept">SOURCE &amp; README</a>
-        <a href="https://github.com/Sekai6/game-coldwar-intercept/wiki">WIKI</a>
-        <a href="https://github.com/Sekai6/game-coldwar-intercept/releases/tag/v__APP_VERSION__">V__APP_VERSION__ RELEASE</a>
-        <a href="https://github.com/Sekai6/game-coldwar-intercept/blob/main/LICENSE">LICENSE</a>
+        <a href="https://github.com/Kisara-Lab/game-coldwar-intercept">SOURCE &amp; README</a>
+        <a href="https://github.com/Kisara-Lab/game-coldwar-intercept/wiki">WIKI</a>
+        <a href="https://github.com/Kisara-Lab/game-coldwar-intercept/releases/tag/v__APP_VERSION__">V__APP_VERSION__ RELEASE</a>
+        <a href="https://github.com/Kisara-Lab/game-coldwar-intercept/blob/main/LICENSE">LICENSE</a>
       </nav>
       <small>真实名称用于历史语境；性能参数经过游戏化处理，不代表现实装备能力，也不用于训练或工程用途。</small>
     </div>

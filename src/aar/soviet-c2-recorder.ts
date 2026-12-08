@@ -43,6 +43,14 @@ export class SovietC2AarRecorder {
     for (const assignment of observation.salvoAssignments)
       emitOnce(`salvo:${assignment.id}`, time,
         `SOVIET SALVO RELEASE PLAN / ${assignment.waveId} / ${assignment.participantId} / ROUND ${assignment.sequence}/${assignment.total} / RELEASE ${assignment.releaseAt.toFixed(1)} / ARRIVAL ${assignment.plannedArrivalAt.toFixed(1)}`);
+    if (this.seen.size > 4096) {
+      this.seen = new Set([
+        ...observation.gciCommands.map((command) => `gci:${command.id}`),
+        ...observation.maritimeAreas.map((area) => `area:${area.id}`),
+        ...observation.fleetOrders.map((order) => `order:${order.id}`),
+        ...observation.salvoAssignments.map((assignment) => `salvo:${assignment.id}`),
+      ]);
+    }
     return {
       events: events.sort((left, right) => left.time - right.time),
       snapshot: {

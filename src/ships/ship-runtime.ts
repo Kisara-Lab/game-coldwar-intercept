@@ -35,6 +35,8 @@ export function createShipCombatant(input: CreateShipCombatantInput): ShipCombat
     ["SM-2MR", input.loadout?.["SM-2MR"] ?? input.definition.ammo.sm2mr],
     ["SM-2ER", input.loadout?.["SM-2ER"] ?? input.definition.ammo.sm2er],
   ]);
+  const emconMode = input.definition.defaultEmconMode ?? "active";
+  const emconActive = emconMode === "active";
   const instance: ShipCombatantInstance = {
     id: input.id,
     forceId: input.forceId,
@@ -47,10 +49,10 @@ export function createShipCombatant(input: CreateShipCombatantInput): ShipCombat
     radarCrossSection: input.definition.platform.radarRcs,
     infraredSignature: 0.8,
     emissionState: {
-      radarEmitting: true,
-      communicationEmitting: true,
+      radarEmitting: emconActive,
+      communicationEmitting: emconMode !== "passive-only",
       jammerEmitting: Boolean(input.definition.electronicWarfare),
-      emissionStrength: 0.75,
+      emissionStrength: emconActive ? 0.75 : emconMode === "emcon" ? 0.18 : 0.05,
     },
     alive: true,
     heading: input.heading,
@@ -89,7 +91,7 @@ export function createShipCombatant(input: CreateShipCombatantInput): ShipCombat
     engagements: new Map(),
     launcherChannels: input.definition.ammo.channels,
     illuminatorChannels: input.definition.ammo.illuminators,
-    emconMode: input.definition.defaultEmconMode ?? "active",
+    emconMode,
     passiveTracks: new Map(),
     nextPassiveScan: 0,
     cecTracks: new Map(),

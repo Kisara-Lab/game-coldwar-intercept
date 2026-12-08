@@ -24,6 +24,7 @@ export class DynamicScoreRuntime {
   private requestedEnabled = false;
   private previewMuted = false;
   private volume = .72;
+  private loadGeneration = 0;
 
   constructor() {
     try {
@@ -43,6 +44,7 @@ export class DynamicScoreRuntime {
   configure(soundtrackId?: string) {
     const next = soundtrackId === "silent-meridian" ? soundtrackId : null;
     if (next === this.soundtrackId) return;
+    this.loadGeneration++;
     this.stopLayers();
     this.soundtrackId = next;
     this.loading = null;
@@ -97,7 +99,7 @@ export class DynamicScoreRuntime {
   }
 
   accent(side: "blue" | "red") {
-    if (!this.context || !this.isEnabled()) return;
+    if (!this.context || !this.master || !this.isEnabled()) return;
     const oscillator = this.context.createOscillator(), gain = this.context.createGain();
     oscillator.type = side === "blue" ? "triangle" : "sawtooth";
     oscillator.frequency.setValueAtTime(side === "blue" ? 92 : 72, this.context.currentTime);
@@ -105,14 +107,16 @@ export class DynamicScoreRuntime {
     gain.gain.setValueAtTime(.0001, this.context.currentTime);
     gain.gain.exponentialRampToValueAtTime(.13, this.context.currentTime + .018);
     gain.gain.exponentialRampToValueAtTime(.0001, this.context.currentTime + .55);
-    oscillator.connect(gain).connect(this.master!);
+    oscillator.connect(gain).connect(this.master);
     oscillator.start(); oscillator.stop(this.context.currentTime + .58);
   }
 
   dispose() {
+    this.loadGeneration++;
     this.stopLayers();
     void this.context?.close();
     this.context = null; this.master = null;
+    this.loading = null;
   }
 
   private async ensureStarted() {
@@ -123,22 +127,41 @@ export class DynamicScoreRuntime {
   }
 
   private async startLayers() {
-    this.context ??= new AudioContext();
-    await this.context.resume();
-    this.master = this.context.createGain();
-    this.master.gain.value = .0001;
-    this.master.connect(this.context.destination);
-    const buffers = await Promise.all(LAYERS.map(async layer => {
-      const response = await fetch(`/audio/${this.soundtrackId}/${layer}.wav`);
-      if (!response.ok) throw new Error(`Dynamic score layer failed: ${layer} (${response.status})`);
-      return [layer, await this.context!.decodeAudioData(await response.arrayBuffer())] as const;
-    }));
-    const startAt = this.context.currentTime + .08;
-    for (const [layer, buffer] of buffers) {
-      const source = this.context.createBufferSource(), gain = this.context.createGain();
-      source.buffer = buffer; source.loop = true; gain.gain.value = 0;
-      source.connect(gain).connect(this.master); source.start(startAt);
-      this.sources.set(layer, source); this.gains.set(layer, gain);
+    const generation = this.loadGeneration;
+    const soundtrackId = this.soundtrackId;
+    if (!soundtrackId) return;
+    const context = this.context ??= new AudioContext();
+    let master: GainNode | null = null;
+    try {
+      await context.resume();
+      if (generation !== this.loadGeneration || this.context !== context || this.soundtrackId !== soundtrackId) return;
+      master = context.createGain();
+      master.gain.value = .0001;
+      master.connect(context.destination);
+      this.master = master;
+      const buffers = await Promise.all(LAYERS.map(async layer => {
+        const response = await fetch(`/audio/${soundtrackId}/${layer}.wav`);
+        if (!response.ok) throw new Error(`Dynamic score layer failed: ${layer} (${response.status})`);
+        return [layer, await context.decodeAudioData(await response.arrayBuffer())] as const;
+      }));
+      if (generation !== this.loadGeneration || this.context !== context || this.master !== master || this.soundtrackId !== soundtrackId) {
+        master.disconnect();
+        if (this.master === master) this.master = null;
+        return;
+      }
+      const startAt = context.currentTime + .08;
+      for (const [layer, buffer] of buffers) {
+        const source = context.createBufferSource(), gain = context.createGain();
+        source.buffer = buffer; source.loop = true; gain.gain.value = 0;
+        source.connect(gain).connect(master); source.start(startAt);
+        this.sources.set(layer, source); this.gains.set(layer, gain);
+      }
+    } catch (error) {
+      if (master) {
+        master.disconnect();
+        if (this.master === master) this.master = null;
+      }
+      throw error;
     }
   }
 

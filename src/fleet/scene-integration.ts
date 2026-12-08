@@ -85,7 +85,7 @@ export class FleetSceneIntegration {
     this.electronicWarfareVisuals = new FleetElectronicWarfareVisuals(options.scene);
     this.cec = options.cecRuntime ?? new CecRuntime({
       enabled: options.scenario.datalinkEra === "cec-enabled",
-      maxParticipants: 3,
+      maxParticipants: 16,
       maxRange: 2500,
       baseDelay: 0.12,
       reliability: 0.98,
@@ -103,11 +103,14 @@ export class FleetSceneIntegration {
     flagship.applyDamage = options.applyFlagshipDamage;
     this.companions = [...this.force.ships.values()].filter((ship) => ship.id !== this.flagshipId);
     if (options.scenario.datalinkEra === "cec-enabled") {
-      for (const ship of this.force.ships.values()) this.cec.register({
-        id: ship.id, side: ship.side === "blue" ? "blue" : "red", position: ship.position,
-        cecCapable: ship.id === this.flagshipId || /cg-57/i.test(ship.id) || /cg-57/i.test(ship.definition.id), alive: ship.alive,
-        receiveEnabled: true, transmitEnabled: true, timeSyncQuality: 1,
-      });
+      for (const ship of this.force.ships.values()) {
+        const connected = this.force.shipComms.get(ship.id)?.connected !== false;
+        this.cec.register({
+          id: ship.id, side: ship.side === "blue" ? "blue" : "red", position: ship.position,
+          cecCapable: ship.id === this.flagshipId || /cg-57/i.test(ship.id) || /cg-57/i.test(ship.definition.id), alive: ship.alive,
+          receiveEnabled: ship.alive && connected, transmitEnabled: ship.alive && connected, timeSyncQuality: 1,
+        });
+      }
     }
     for (const entry of options.scenario.ships) if (entry.scenarioRoute?.length) {
       this.scenarioRoutes.set(entry.instanceId, {
@@ -210,26 +213,44 @@ export class FleetSceneIntegration {
     if (this.scenarioCecEnabled()) this.collectCecMeasurements(now);
   }
 
+  private syncCecParticipant(ship: ShipCombatantInstance) {
+    const participant = this.cec.network.roster.find((p) => p.id === ship.id);
+    if (!participant) return;
+    const connected = this.force.shipComms.get(ship.id)?.connected !== false;
+    participant.alive = ship.alive;
+    participant.transmitEnabled = ship.alive && connected;
+    participant.receiveEnabled = ship.alive && connected;
+  }
+
   updateNetwork(now: number, enabled: boolean) {
     this.link11.update(this.force, now, enabled);
     for(const event of this.link11.drainFusionEvents())this.recordFusionAarEvent(event,now);
     if (this.scenarioCecEnabled()) {
+      for (const ship of this.force.ships.values()) this.syncCecParticipant(ship);
       const tracks = enabled ? this.cec.update(now) : [];
       for (const ship of this.force.ships.values()) {
         ship.cecTracks.clear();
-        if (enabled) for (const track of tracks) {
+        const connected = this.force.shipComms.get(ship.id)?.connected !== false;
+        if (!enabled || !ship.alive || !connected) continue;
+        for (const track of tracks) {
           ship.cecTracks.set(track.targetId, track);
           // Promote the shared measurement picture into the ship's local
           // engagement view. The coordinator still performs local fire
           // control, channel, magazine and launcher checks before assignment.
           const existing = ship.localTracks.get(track.targetId);
+          const classification =
+            track.classification === "missile"
+              || track.classification === "aircraft"
+              || track.classification === "ship"
+              ? track.classification
+              : existing?.classification ?? "unknown";
           const cecEstimate: ShipTrackEstimate = {
             targetId: track.targetId,
             position: track.position.clone(),
             velocity: track.velocity.clone(),
             quality: track.quality,
             uncertainty: uncertaintyWorldToMeters(Math.sqrt(Math.max(0, track.covariance.positionVariance)), this.force.worldUnitsPerKm),
-            classification: "aircraft",
+            classification,
             source: "passive-fusion",
             updatedAt: track.lastMeasurementAt,
             weaponQuality: track.engagementQuality === "weapon" && track.weaponSupport.allowed,
@@ -246,8 +267,10 @@ export class FleetSceneIntegration {
 
   private collectCecMeasurements(now: number) {
     for (const ship of this.force.ships.values()) {
+      this.syncCecParticipant(ship);
       const participant = this.cec.network.roster.find((p) => p.id === ship.id);
-      if (!participant?.transmitEnabled || !ship.alive) continue;
+      const connected = this.force.shipComms.get(ship.id)?.connected !== false;
+      if (!participant?.transmitEnabled || !ship.alive || !connected) continue;
       for (const track of ship.localTracks.values()) {
         if (track.source !== "local-radar" || !track.weaponQuality) continue;
         const measurement = createCecMeasurement({
@@ -316,9 +339,14 @@ export class FleetSceneIntegration {
     return true;
   }
   setShipLostComms(shipId: string, connected: boolean, doctrineBehavior: string | undefined, now: number) {
-    if (!this.force.ships.has(shipId)) return false;
-    this.force.shipComms.set(shipId, { connected, doctrineBehavior, changedAt:now });
-    if (!connected) this.force.ships.get(shipId)!.networkTracks.clear();
+    const ship = this.force.ships.get(shipId);
+    if (!ship) return false;
+    this.force.shipComms.set(shipId, { connected, doctrineBehavior, changedAt: now });
+    if (!connected) {
+      ship.networkTracks.clear();
+      ship.cecTracks.clear();
+    }
+    this.syncCecParticipant(ship);
     return true;
   }
   reassessCommand(now: number) {
@@ -413,12 +441,20 @@ export class FleetSceneIntegration {
   }
 
   reset() {
+    this.currentTime = 0;
+    this.ciwsEnabled = true;
     this.force.commandRoles.clear();
+    this.force.shipComms.clear();
     const flagship = this.force.ships.get(this.flagshipId)!;
     for (const entry of this.options.scenario.ships) {
       const ship = this.force.ships.get(entry.instanceId);
       if (!ship) continue;
+      this.force.shipComms.set(ship.id, { connected: true, changedAt: 0 });
       for (const role of entry.commandRoles) this.force.commandRoles.set(role, ship.id);
+      ship.localTracks.clear();
+      ship.networkTracks.clear();
+      ship.cecTracks.clear();
+      ship.engagements.clear();
       if (ship.id === this.flagshipId) continue;
       const [stationX, stationY, stationZ] = this.force.stations.get(ship.id)!;
       const sin = Math.sin(flagship.heading), cos = Math.cos(flagship.heading);
@@ -438,10 +474,6 @@ export class FleetSceneIntegration {
       ship.damageControl.lastImpactAt = Number.NEGATIVE_INFINITY;
       ship.damageControl.casualtyCount = 0;
       ship.alive = true;
-      ship.localTracks.clear();
-      ship.networkTracks.clear();
-      ship.cecTracks.clear();
-      ship.engagements.clear();
       ship.magazines.rounds.set("RIM-67", entry.loadout?.["RIM-67"] ?? ship.definition.ammo.rim67);
       ship.magazines.rounds.set("SM-2MR", entry.loadout?.["SM-2MR"] ?? ship.definition.ammo.sm2mr);
       ship.magazines.rounds.set("SM-2ER", entry.loadout?.["SM-2ER"] ?? ship.definition.ammo.sm2er);
@@ -476,6 +508,25 @@ export class FleetSceneIntegration {
   dispose() {
     this.electronicWarfareVisuals.dispose();
     this.damageVisuals.dispose();
-    for (const ship of this.companions) this.options.scene.remove(ship.model);
+    for (const ship of this.companions) {
+      this.options.scene.remove(ship.model);
+      ship.model.traverse((object) => {
+        if (object instanceof THREE.Mesh || object instanceof THREE.Line || object instanceof THREE.Points) {
+          object.geometry.dispose();
+          const materials = Array.isArray(object.material) ? object.material : [object.material];
+          for (const material of materials) {
+            if (!material) continue;
+            for (const key of ["map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap"] as const) {
+              const texture = (material as Record<string, unknown>)[key];
+              if (texture instanceof THREE.Texture) texture.dispose();
+            }
+            material.dispose();
+          }
+        }
+      });
+    }
+    this.fusionAarStates.clear();
+    this.launchers.length = 0;
+    this.scenarioRoutes.clear();
   }
 }

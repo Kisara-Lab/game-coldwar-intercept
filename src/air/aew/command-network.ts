@@ -49,15 +49,15 @@ export class AewCommandNetwork {
   reset(){this.commands.clear();this.pending.length=0;this.nextAttemptAt.clear();this.serial=0;this.transmitted=this.delivered=this.dropped=this.totalDelay=0;}
   update(time:number,nodes:readonly AewCommandNode[],participants:readonly AewCommandParticipant[]){
     for(const [id,command] of this.commands)if(command.expiresAt<=time||!participants.some(p=>p.id===id&&p.alive))this.commands.delete(id);
-    for(let index=this.pending.length-1;index>=0;index--){const item=this.pending[index];if(item.deliverAt>time)continue;this.pending.splice(index,1);this.commands.set(item.command.participantId,item.command);this.delivered++;this.totalDelay+=item.command.deliveredAt-item.command.observedAt;}
+    for(let index=this.pending.length-1;index>=0;index--){const item=this.pending[index];if(item.deliverAt>time)continue;this.pending.splice(index,1);if(!participants.some(p=>p.id===item.command.participantId&&p.alive)){this.dropped++;continue;}this.commands.set(item.command.participantId,item.command);this.delivered++;this.totalDelay+=item.command.deliveredAt-item.command.observedAt;}
     for(const node of nodes.filter(n=>n.alive)){
       const occupied=[...this.commands.values()].filter(command=>command.controllerId===node.id).length+
         this.pending.filter(item=>item.command.controllerId===node.id).length;
       const available=Math.max(0,node.controllerCapacity-occupied);
       const candidates=participants.filter(p=>p.alive&&p.side===node.side&&node.fighterPlatformIds.includes(p.platformId)&&!this.commands.has(p.id)&&!this.pending.some(x=>x.command.participantId===p.id)&&(this.nextAttemptAt.get(p.id)??0)<=time).slice(0,available);
       const tracks=node.tracks.filter(isAirInterceptCue).sort((a,b)=>trackPriority(b)-trackPriority(a));
-      for(let index=0;index<Math.min(candidates.length,tracks.length);index++){
-        const participant=candidates[index],track=tracks[index],age=Math.max(0,time-track.lastUpdate);
+      if(tracks.length>0)for(let index=0;index<candidates.length;index++){
+        const participant=candidates[index],track=tracks[index%tracks.length],age=Math.max(0,time-track.lastUpdate);
         const messageId=`${node.id}:${participant.id}:${track.observationId??track.targetId}:${++this.serial}`;
         const channel=node.mode==="link4a"?"vhf-uhf":"soviet-gci";
         const propagation=this.propagationSnapshot?evaluatePropagation(this.propagationSnapshot,{

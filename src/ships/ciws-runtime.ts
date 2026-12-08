@@ -121,6 +121,7 @@ export class ShipCiwsRuntime {
     const result = destroyed ? "kill" : "miss";
     this.events.push({ shipId: ship.id, targetId: candidate.track.targetId,
       mount: candidate.mount.label, rounds, pk, result });
+    if (this.events.length > 256) this.events.splice(0, this.events.length - 256);
     context.log?.(`${ship.id} CIWS ${result.toUpperCase()} / ${candidate.mount.label} / ${candidate.track.targetId} / PK ${Math.round(pk * 100)}% / ${ship.magazines.ciws} ROUNDS`);
   }
 

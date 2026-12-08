@@ -218,6 +218,7 @@ export function reservePlatformLaunches(
   firstLaunchAt: number,
   requestedInterval: number,
 ) {
+  if (platform.destroyed) return [];
   const weaponSlot = platform.definition.weaponSlots.find((slot) =>
     slot.compatibleThreats.includes(threat),
   );
@@ -442,7 +443,7 @@ export function updateEnemyPlatform(
           0,
         ) / Math.max(1, platform.definition.sensorSlots.length * 100);
   for (const sensor of platform.slots.rotatingSensors)
-    sensor.rotation.y += 0.007 * sensorHealth;
+    sensor.rotation.y += 0.42 * dt * sensorHealth;
   const propulsion = (platform.subsystemHealth.get("propulsion") ?? 100) / 100,
     mobility = platform.definition.mobility;
   if (elapsed >= platform.nextManeuverDecision) {
@@ -600,11 +601,14 @@ export function updateEnemyPlatform(
             1,
           )
         : 0;
-    const detectionProbability = THREE.MathUtils.clamp(
-      (0.94 - ratio * ratio * 0.64) * horizonFactor * health,
-      0.02,
-      0.95,
-    );
+    const detectionProbability =
+      health <= 0 || ratio > 1
+        ? 0
+        : THREE.MathUtils.clamp(
+            (0.94 - ratio * ratio * 0.64) * horizonFactor * health,
+            0.02,
+            0.95,
+          );
     const deterministicSample =
       Math.abs(
         Math.sin(
@@ -692,6 +696,8 @@ export function updateEnemyPlatform(
       track.source === "radar" &&
       elapsed - track.lastUpdate <= directTrackHoldover,
     esmTrack =
+      !passiveSuite &&
+      !platform.destroyed &&
       targetEmitting &&
       esmHealth > 0.04 &&
       !directTrackMemory &&
@@ -808,12 +814,19 @@ export function updateEnemyPlatform(
 
 export function disposeEnemyPlatform(platform: EnemyPlatformInstance) {
   platform.model.traverse((object) => {
-    if (!(object instanceof THREE.Mesh)) return;
-    object.geometry.dispose();
+    if (
+      !(
+        object instanceof THREE.Mesh ||
+        object instanceof THREE.Line ||
+        object instanceof THREE.Points
+      )
+    )
+      return;
+    object.geometry?.dispose();
     const materials = Array.isArray(object.material)
       ? object.material
       : [object.material];
-    materials.forEach((material) => material.dispose());
+    materials.forEach((material) => material?.dispose());
   });
   platform.hardpointState.clear();
   platform.sensorState.clear();
@@ -823,7 +836,18 @@ export function disposeEnemyPlatform(platform: EnemyPlatformInstance) {
   platform.weaponTrackReadyLogged.clear();
   platform.incomingTracks.clear();
   platform.defenseEngagements.clear();
+  platform.passiveTracks.clear();
+  platform.nextPassiveScan.clear();
   platform.casualties.length = 0;
   platform.pointDefenseChannelReady.length = 0;
   platform.subsystemHealth.clear();
+  const userData = platform.model.userData;
+  if (userData.pointDefenseMountReady instanceof Map) userData.pointDefenseMountReady.clear();
+  if (userData.pointDefenseMountAimUpdate instanceof Map) userData.pointDefenseMountAimUpdate.clear();
+  if (Array.isArray(userData.pointDefenseMountHistory)) userData.pointDefenseMountHistory.length = 0;
+  delete userData.platformSlots;
+  delete userData.detail;
+  delete userData.pointDefenseMountReady;
+  delete userData.pointDefenseMountAimUpdate;
+  delete userData.pointDefenseMountHistory;
 }

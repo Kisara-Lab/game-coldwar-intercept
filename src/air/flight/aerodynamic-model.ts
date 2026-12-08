@@ -106,7 +106,7 @@ export function evaluateLongitudinalForceBalance(input: {
     0.32,
     1.06,
   );
-  const grossMassRatio = Math.max(1, input.grossMassRatio ?? 1);
+  const grossMassRatio = Math.max(0.5, input.grossMassRatio ?? 1);
   const thrustAcceleration = input.baseAcceleration * input.thrustModeFactor *
     input.thrustFraction * thrustLapse / grossMassRatio;
   const parasiteDragAcceleration = input.baseDrag * input.speed * input.speed *

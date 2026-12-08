@@ -85,6 +85,8 @@ export class DatalinkAarRecorder {
         ...observation.activities.map((activity) => activity.id),
         ...(observation.decisions ?? []).map((decision) => decision.id),
       ]);
+    if (this.trackIds.size > 4096)
+      this.trackIds = new Set(observation.tracks.map((track) => track.id));
 
     return {
       events: events.sort((a, b) => a.time - b.time),

@@ -1456,6 +1456,29 @@ function createVlsLaunchEffect(
   scene.add(group);
   vlsLaunchEffects.push({ group, flame, smoke, light, age: 0 });
 }
+function disposeObject3D(root: THREE.Object3D | null | undefined) {
+  if (!root) return;
+  root.traverse((object) => {
+    const geometry = (object as { geometry?: THREE.BufferGeometry }).geometry;
+    if (geometry && typeof geometry.dispose === "function") geometry.dispose();
+    const material = (object as { material?: THREE.Material | THREE.Material[] }).material;
+    if (Array.isArray(material)) {
+      material.forEach((mat) => mat?.dispose?.());
+    } else if (material && typeof material.dispose === "function") {
+      material.dispose();
+    }
+  });
+}
+function retireInterceptor(interceptor: Interceptor) {
+  interceptor.mesh.visible = false;
+  interceptor.illuminationBeam.visible = false;
+  if (interceptor.mesh.userData.disposed) return;
+  interceptor.mesh.userData.disposed = true;
+  scene.remove(interceptor.mesh, interceptor.illuminationBeam, interceptor.guidancePath);
+  disposeObject3D(interceptor.mesh);
+  disposeObject3D(interceptor.illuminationBeam);
+  disposeObject3D(interceptor.guidancePath);
+}
 function updateVlsLaunchEffects(dt: number) {
   for (let index = vlsLaunchEffects.length - 1; index >= 0; index--) {
     const effect = vlsLaunchEffects[index];
@@ -1484,6 +1507,7 @@ function updateVlsLaunchEffects(dt: number) {
     });
     if (age > 5.5) {
       scene.remove(effect.group);
+      disposeObject3D(effect.group);
       vlsLaunchEffects.splice(index, 1);
     }
   }
@@ -1570,6 +1594,7 @@ function updateBoosterDebris(dt: number) {
     debris.light.intensity = Math.max(0, 5 - debris.age * 4);
     if (debris.age > 5 || debris.mesh.position.y < -0.5) {
       scene.remove(debris.mesh, debris.light);
+      disposeObject3D(debris.mesh);
       boosterDebris.splice(index, 1);
     }
   }
@@ -1832,6 +1857,8 @@ function updateCountermeasures(dt: number) {
     }
     if (t >= 1) {
       scene.remove(round.mesh, round.trail);
+      disposeObject3D(round.mesh);
+      disposeObject3D(round.trail);
       const group = createChaffVisual(0x9feaff);
       group.position.copy(round.burst);
       scene.add(group);
@@ -1867,6 +1894,7 @@ function updateCountermeasures(dt: number) {
     });
     if (cloud.age > 14) {
       scene.remove(cloud.mesh);
+      disposeObject3D(cloud.mesh);
       chaffClouds.splice(index, 1);
     }
   }
@@ -2069,6 +2097,7 @@ function configureShip(shipClass: ShipClass) {
   const position = defender.position.clone(),
     rotation = defender.rotation.clone();
   scene.remove(defender);
+  disposeObject3D(defender);
   activeShip = definition;
   initialLoadout = initialSurfaceLoadout(activeShip);
   defender = activeShip.build();
@@ -3952,32 +3981,20 @@ radarCanvas.addEventListener("pointerdown", (e) => {
   "pointerdown",
   (event) => {
     if (event.isTrusted) pureAirCombatStart = false;
-    missiles.forEach((m) => {
-      const line = m.mesh.userData.seekerLine as THREE.Line | undefined;
-      if (line) {
-        scene.remove(line);
-        line.geometry.dispose();
-      }
-    });
   },
   true,
 );
-(sandbox.querySelector("#sbStart") as HTMLButtonElement).addEventListener(
-  "pointerdown",
-  () => {
-    if (aarReplayTimer !== undefined) clearInterval(aarReplayTimer);
-    aarReplayTimer = undefined;
-    aarSnapshots = [];
-    aarEvents = [];
-    datalinkAarRecorder.reset();
-    sovietC2AarRecorder.reset();
-    fleetAarRecorder.reset();
-    nextAarSnapshot = 0;
-    resultPanel.style.display = "none";
-  },
-  true,
-);
-(sandbox.querySelector("#sbStart") as HTMLButtonElement).onclick = async () => {
+async function startExercise() {
+  running = false;
+  if (aarReplayTimer !== undefined) clearInterval(aarReplayTimer);
+  aarReplayTimer = undefined;
+  aarSnapshots = [];
+  aarEvents = [];
+  datalinkAarRecorder.reset();
+  sovietC2AarRecorder.reset();
+  fleetAarRecorder.reset();
+  nextAarSnapshot = 0;
+  resultPanel.style.display = "none";
   const validationTimeScale = Number(new URLSearchParams(location.search).get("validationTimeScale"));
   if (Number.isFinite(validationTimeScale) && validationTimeScale >= 1 && validationTimeScale <= 32)
     timeScale = validationTimeScale;
@@ -4018,15 +4035,22 @@ radarCanvas.addEventListener("pointerdown", (e) => {
   scene.background = highQualityEnvironmentEnabled ? null : new THREE.Color(activeLightingPreset.backgroundColor);
   auroraRuntime.activate(webGpuUltraStatus === "active");
   missiles.forEach((m) => {
+    const line = m.mesh.userData.seekerLine as THREE.Line | undefined;
+    if (line) {
+      scene.remove(line);
+      disposeObject3D(line);
+    }
     scene.remove(m.mesh, m.path);
-    m.path.geometry.dispose();
+    disposeObject3D(m.mesh);
+    disposeObject3D(m.path);
   });
   missiles.length = 0;
   airDefenseTargets.clear();
   airDefenseHardKills.clear();
   for (const missile of surfaceStrikeMissiles) {
     scene.remove(missile.mesh, missile.path);
-    missile.path.geometry.dispose();
+    disposeObject3D(missile.mesh);
+    disposeObject3D(missile.path);
   }
   surfaceStrikeMissiles.length = 0;
   surfaceLaunchQueue.length = 0;
@@ -4044,18 +4068,74 @@ radarCanvas.addEventListener("pointerdown", (e) => {
     enemyPlatform = null;
   }
   platformFirePlan = null;
-  interceptors.forEach((i) => scene.remove(i.mesh));
+  interceptors.forEach((i) => retireInterceptor(i));
   interceptors.length = 0;
+  illuminators.forEach((state, index) => {
+    state.target = null;
+    state.lastTargetId = 0;
+    state.azimuth = index < 2 ? 0 : Math.PI;
+  });
   combatPicture.reset();
   lastTrackClasses.clear();
   lastAltitudeState.clear();
   explodedTargets.clear();
-  explosions.forEach((e) => scene.remove(e.core, e.ring, e.light));
+  explosions.forEach((e) => {
+    scene.remove(e.core, e.ring, e.light);
+    disposeObject3D(e.core);
+    disposeObject3D(e.ring);
+  });
   explosions.length = 0;
-  shipDamageEffects.forEach((effect) => effect.group.removeFromParent());
+  shipDamageEffects.forEach((effect) => {
+    effect.group.removeFromParent();
+    disposeObject3D(effect.group);
+  });
   shipDamageEffects.length = 0;
-  boosterDebris.forEach((debris) => scene.remove(debris.mesh, debris.light));
+  boosterDebris.forEach((debris) => {
+    scene.remove(debris.mesh, debris.light);
+    disposeObject3D(debris.mesh);
+  });
   boosterDebris.length = 0;
+  chaffClouds.forEach((c) => {
+    scene.remove(c.mesh);
+    disposeObject3D(c.mesh);
+  });
+  chaffClouds.length = 0;
+  srbocRoundsInFlight.forEach((round) => {
+    scene.remove(round.mesh, round.trail);
+    disposeObject3D(round.mesh);
+    disposeObject3D(round.trail);
+  });
+  srbocRoundsInFlight.length = 0;
+  chaffSerial = 0;
+  srbocRounds = 12;
+  lastSrboc = -20;
+  vlsLaunchEffects.forEach((effect) => {
+    scene.remove(effect.group);
+    disposeObject3D(effect.group);
+  });
+  vlsLaunchEffects.length = 0;
+  engagements.clear();
+  simAccumulator = 0;
+  nextSamLaunch = 0;
+  leakers = 0;
+  launcherCycle = 0;
+  resetMk10Launchers();
+  resetVlsCells();
+  const shipX = numberInput("#sbShipX"),
+    shipZ = numberInput("#sbShipZ");
+  defender.position.set(shipX, 0, shipZ);
+  const scenarioFlagship = activeCompiledScenario?.navalForces
+    .find((force) => force.side === "blue")?.ships.find((ship) => ship.commandRoles.includes("otc"));
+  shipSpeedKnots = scenarioFlagship?.initialSpeedKnots ?? (oceanValidationMode === "stern" ? activeShip.platform.maxSpeedKnots * 0.82 : 0);
+  shipDesiredHeading = scenarioFlagship?.heading ?? 0;
+  shipCommandedSpeedKnots = oceanValidationMode === "stern" ? activeShip.platform.maxSpeedKnots : activeShip.platform.patrolSpeedKnots;
+  shipManeuverMode = "patrol";
+  nextShipDecision = 0;
+  shipManeuverThreatId = 0;
+  if (scenarioFlagship) shipCommandedSpeedKnots = scenarioFlagship.initialSpeedKnots ?? activeShip.platform.patrolSpeedKnots;
+  defender.rotation.y = scenarioFlagship?.heading ?? 0;
+  fleetIntegration?.reset();
+  ocean.setVesselWake(defender.position, defender.rotation.y, 0);
   (defender.userData.hullMat as THREE.MeshStandardMaterial).color.set(
     activeShip.hullColor,
   );
@@ -4064,16 +4144,54 @@ radarCanvas.addEventListener("pointerdown", (e) => {
   updateSubsystemPanel();
   elapsed = 0;
   last = performance.now();
-  ammo = activeShip.ammo.rim67;
-  sm2Ammo = activeShip.ammo.sm2mr;
-  sm2erAmmo = activeShip.ammo.sm2er;
   hullIntegrity = 100;
   airShipHits = 0;
   airShipDamage = 0;
-  ciwsRounds = activeShip.ammo.ciws;
   missionEnded = false;
   selectedWeapon = (sandbox.querySelector("#sbWeapon") as HTMLSelectElement)
     .value as WeaponType;
+  const requestedRim = Math.max(0, Math.min(48, numberInput("#sbRim"))),
+    requestedMr = Math.max(0, Math.min(96, numberInput("#sbSm2"))),
+    requestedEr = Math.max(0, Math.min(64, numberInput("#sbSm2er")));
+  if (activeShip.launcher.kind === "mk41") {
+    const loaded = configureVlsLoadout(requestedMr, requestedEr);
+    ammo = 0;
+    sm2Ammo = loaded.mr;
+    sm2erAmmo = loaded.er;
+    if (selectedWeapon === "RIM-67") {
+      selectedWeapon = sm2Ammo > 0 ? "SM-2MR" : "SM-2ER";
+    }
+    log(
+      `MK 41 LOAD PLAN / ${loaded.mr} SM-2MR / ${loaded.er} SM-2ER / ${loaded.other} OTHER CELLS`,
+    );
+  } else {
+    ammo = requestedRim;
+    sm2Ammo = requestedMr;
+    sm2erAmmo = requestedEr;
+  }
+  const forwardHealth = THREE.MathUtils.clamp(
+      numberInput("#sbLauncherFwdHealth"),
+      0,
+      100,
+    ),
+    aftHealth = THREE.MathUtils.clamp(
+      numberInput("#sbLauncherAftHealth"),
+      0,
+      100,
+    );
+  if (forwardHealth < 100)
+    damageSubsystem("forwardLauncher", 100 - forwardHealth);
+  if (aftHealth < 100) damageSubsystem("aftLauncher", 100 - aftHealth);
+  ciwsRounds = Math.max(0, Math.min(6000, numberInput("#sbCiws")));
+  surfaceStrikeAmmo = Math.max(
+    0,
+    Math.min(surfaceHardpointState.size, numberInput("#sbHarpoon")),
+  );
+  maxSamChannels = Math.max(1, Math.min(8, numberInput("#sbChannels")));
+  maxIlluminators = Math.max(
+    1,
+    Math.min(4, numberInput("#sbIlluminators")),
+  );
   const kind = (sandbox.querySelector("#sbType") as HTMLSelectElement)
       .value as EnemyType,
     requestedCount = Math.max(1, Math.min(24, numberInput("#sbCount"))),
@@ -4190,6 +4308,54 @@ radarCanvas.addEventListener("pointerdown", (e) => {
       new URLSearchParams(location.search).get("airCountermeasures") !== "off";
     log(`AIR OPERATIONS / ${(activeScenarioDocument?.metadata.title ?? AIR_SCENARIO_PRESETS[presetId].description).toUpperCase()}`);
   }
+  const kind2 = wave2Select.value as EnemyType | "NONE";
+  if (kind2 !== "NONE") {
+    const count2 = Math.max(0, Math.min(12, numberInput("#sbCount2"))),
+      delay2 = Math.max(0, numberInput("#sbDelay2"));
+    if (enemyPlatform) {
+      if (platformFirePlan && platformFirePlan.threat === kind2) {
+        platformFirePlan.reinforcements.push({ availableAt: delay2, count: count2 });
+        log(
+          `SECOND WAVE AUTHORIZATION / ${count2} x ${kind2} / ${enemyPlatform.definition.name} / T+${delay2}s`,
+        );
+      } else {
+        const reservations = reservePlatformLaunches(
+          enemyPlatform,
+          kind2,
+          count2,
+          delay2,
+          0.6,
+        );
+        for (const reservation of reservations)
+          addMissile(
+            reservationOrigin(reservation),
+            kind2,
+            reservation.launchAt,
+            reservation,
+          );
+        log(
+          `SECOND WAVE / ${reservations.length} x ${kind2} / ${enemyPlatform.definition.name} REMAINING SLOTS / T+${delay2}s`,
+        );
+      }
+    } else {
+      for (let i = 0; i < count2; i++) {
+        const offset =
+          count2 === 1 ? 0 : (i / (count2 - 1) - 0.5) * spread * 0.75;
+        addMissile(
+          new THREE.Vector3(
+            cx + offset,
+            incomingProfiles[kind2].trajectory === "high-altitude"
+              ? Math.max(45, altitude)
+              : altitude,
+            cz - 50,
+          ),
+          kind2,
+          delay2 + i * 0.6,
+        );
+      }
+      log(`SECOND WAVE / ${count2} x ${kind2} / T+${delay2}s`);
+    }
+  }
   updateMaterialDiagnostics();
   selectedTargetId = 1;
   searchWidth = 360;
@@ -4204,192 +4370,19 @@ radarCanvas.addEventListener("pointerdown", (e) => {
   weaponButton.textContent = `WEAPON: ${selectedWeapon}`;
   ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo}`;
   sandbox.style.display = "none";
-  running = true;
   initializeActiveScenarioSystems();
   const validationScenarioOffset = Number(new URLSearchParams(location.search).get("validationScenarioOffset"));
   if (activeScenarioDocument && Number.isFinite(validationScenarioOffset) && validationScenarioOffset >= 0
       && validationScenarioOffset < activeScenarioDocument.simulation.durationSeconds)
     elapsed = validationScenarioOffset;
+  last = performance.now();
+  running = true;
   log(
     `SANDBOX START / ${activeShip.hullNumber} / ${count} x ${kind} INITIAL${platformFirePlan ? ` / AUTH ${platformFirePlan.authorizedWeapons}` : ""} / ${interval}s INTERVAL / ${platformSelection}`,
   );
-};
-(sandbox.querySelector("#sbStart") as HTMLButtonElement).addEventListener(
-  "pointerdown",
-  () => {
-    interceptors.forEach((i) => {
-      i.illuminationBeam.visible = false;
-      scene.remove(i.illuminationBeam, i.guidancePath);
-      i.guidancePath.geometry.dispose();
-    });
-    illuminators.forEach((state, index) => {
-      state.target = null;
-      state.lastTargetId = 0;
-      state.azimuth = index < 2 ? 0 : Math.PI;
-    });
-    explosions.forEach((e) => scene.remove(e.core, e.ring, e.light));
-    engagements.clear();
-    simAccumulator = 0;
-    nextSamLaunch = 0;
-    leakers = 0;
-    launcherCycle = 0;
-    resetMk10Launchers();
-    resetVlsCells();
-    const x = numberInput("#sbShipX"),
-      z = numberInput("#sbShipZ");
-    defender.position.set(x, 0, z);
-    ocean.setVesselWake(defender.position, defender.rotation.y, 0);
-  },
-  true,
-);
-(sandbox.querySelector("#sbStart") as HTMLButtonElement).addEventListener(
-  "pointerdown",
-  () => {
-    const scenarioFlagship = activeCompiledScenario?.navalForces
-      .find((force) => force.side === "blue")?.ships.find((ship) => ship.commandRoles.includes("otc"));
-    shipSpeedKnots = scenarioFlagship?.initialSpeedKnots ?? (oceanValidationMode === "stern" ? activeShip.platform.maxSpeedKnots * 0.82 : 0);
-    shipDesiredHeading = scenarioFlagship?.heading ?? 0;
-    shipCommandedSpeedKnots = oceanValidationMode === "stern" ? activeShip.platform.maxSpeedKnots : activeShip.platform.patrolSpeedKnots;
-    shipManeuverMode = "patrol";
-    nextShipDecision = 0;
-    shipManeuverThreatId = 0;
-    if (scenarioFlagship) shipCommandedSpeedKnots = scenarioFlagship.initialSpeedKnots ?? activeShip.platform.patrolSpeedKnots;
-    defender.rotation.y = scenarioFlagship?.heading ?? 0;
-    fleetIntegration?.reset();
-    ocean.setVesselWake(defender.position, 0, 0);
-  },
-  true,
-);
-(sandbox.querySelector("#sbStart") as HTMLButtonElement).addEventListener(
-  "pointerdown",
-  () => {
-    chaffClouds.forEach((c) => scene.remove(c.mesh));
-    chaffClouds.length = 0;
-    srbocRoundsInFlight.forEach((round) =>
-      scene.remove(round.mesh, round.trail),
-    );
-    srbocRoundsInFlight.length = 0;
-    chaffSerial = 0;
-    srbocRounds = 12;
-    lastSrboc = -20;
-  },
-  true,
-);
-(sandbox.querySelector("#sbStart") as HTMLButtonElement).addEventListener(
-  "pointerdown",
-  () => {
-    vlsLaunchEffects.forEach((effect) => scene.remove(effect.group));
-    vlsLaunchEffects.length = 0;
-  },
-  true,
-);
-(sandbox.querySelector("#sbStart") as HTMLButtonElement).addEventListener(
-  "click",
-  () =>
-    setTimeout(() => {
-      const requestedRim = Math.max(0, Math.min(48, numberInput("#sbRim"))),
-        requestedMr = Math.max(0, Math.min(96, numberInput("#sbSm2"))),
-        requestedEr = Math.max(0, Math.min(64, numberInput("#sbSm2er")));
-      if (activeShip.launcher.kind === "mk41") {
-        const loaded = configureVlsLoadout(requestedMr, requestedEr);
-        ammo = 0;
-        sm2Ammo = loaded.mr;
-        sm2erAmmo = loaded.er;
-        if (selectedWeapon === "RIM-67") {
-          selectedWeapon = sm2Ammo > 0 ? "SM-2MR" : "SM-2ER";
-          weaponButton.textContent = `WEAPON: ${selectedWeapon}`;
-        }
-        log(
-          `MK 41 LOAD PLAN / ${loaded.mr} SM-2MR / ${loaded.er} SM-2ER / ${loaded.other} OTHER CELLS`,
-        );
-      } else {
-        ammo = requestedRim;
-        sm2Ammo = requestedMr;
-        sm2erAmmo = requestedEr;
-      }
-      const forwardHealth = THREE.MathUtils.clamp(
-          numberInput("#sbLauncherFwdHealth"),
-          0,
-          100,
-        ),
-        aftHealth = THREE.MathUtils.clamp(
-          numberInput("#sbLauncherAftHealth"),
-          0,
-          100,
-        );
-      if (forwardHealth < 100)
-        damageSubsystem("forwardLauncher", 100 - forwardHealth);
-      if (aftHealth < 100) damageSubsystem("aftLauncher", 100 - aftHealth);
-      ciwsRounds = Math.max(0, Math.min(6000, numberInput("#sbCiws")));
-      surfaceStrikeAmmo = Math.max(
-        0,
-        Math.min(surfaceHardpointState.size, numberInput("#sbHarpoon")),
-      );
-      maxSamChannels = Math.max(1, Math.min(8, numberInput("#sbChannels")));
-      maxIlluminators = Math.max(
-        1,
-        Math.min(4, numberInput("#sbIlluminators")),
-      );
-      ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo}`;
-    }, 0),
-);
-(sandbox.querySelector("#sbStart") as HTMLButtonElement).addEventListener(
-  "click",
-  () =>
-    setTimeout(() => {
-      const kind2 = wave2Select.value as EnemyType | "NONE";
-      if (kind2 === "NONE") return;
-      const count = Math.max(0, Math.min(12, numberInput("#sbCount2"))),
-        delay = Math.max(0, numberInput("#sbDelay2")),
-        cx = numberInput("#sbX"),
-        cz = numberInput("#sbZ"),
-        altitude = numberInput("#sbAltitude"),
-        spread = numberInput("#sbSpread");
-      if (enemyPlatform) {
-        if (platformFirePlan && platformFirePlan.threat === kind2) {
-          platformFirePlan.reinforcements.push({ availableAt: delay, count });
-          log(
-            `SECOND WAVE AUTHORIZATION / ${count} x ${kind2} / ${enemyPlatform.definition.name} / T+${delay}s`,
-          );
-          return;
-        }
-        const reservations = reservePlatformLaunches(
-          enemyPlatform,
-          kind2,
-          count,
-          delay,
-          0.6,
-        );
-        for (const reservation of reservations)
-          addMissile(
-            reservationOrigin(reservation),
-            kind2,
-            reservation.launchAt,
-            reservation,
-          );
-        log(
-          `SECOND WAVE / ${reservations.length} x ${kind2} / ${enemyPlatform.definition.name} REMAINING SLOTS / T+${delay}s`,
-        );
-        return;
-      }
-      for (let i = 0; i < count; i++) {
-        const offset =
-          count === 1 ? 0 : (i / (count - 1) - 0.5) * spread * 0.75;
-        addMissile(
-          new THREE.Vector3(
-            cx + offset,
-            incomingProfiles[kind2].trajectory === "high-altitude"
-              ? Math.max(45, altitude)
-              : altitude,
-            cz - 50,
-          ),
-          kind2,
-          delay + i * 0.6,
-        );
-      }
-      log(`SECOND WAVE / ${count} x ${kind2} / T+${delay}s`);
-    }, 0),
-);
+}
+(sandbox.querySelector("#sbStart") as HTMLButtonElement).onclick = () =>
+  void startExercise();
 function classifyAarEvent(text: string): AarCategory {
   if (/GCI COMMAND|AEW COMMAND|TARGET AREA RECEIVED|FLEET STRIKE ORDER|SALVO ASSIGNMENT|SOVIET C2|SPACE WEATHER|LOST COMMS|COMMS WINDOW|PROPAGATION ZONE/.test(text))
     return "network";
@@ -5858,7 +5851,15 @@ function scheduleIlluminators(candidates: Interceptor[], dt: number) {
   ));
   for (const shipId of companionIds) {
     const ship = fleetIntegration?.force.ships.get(shipId);
-    if (!ship?.alive) continue;
+    if (!ship?.alive) {
+      for (const interceptor of companionCandidates) {
+        if (interceptor.mesh.userData.launchShipId === shipId) {
+          interceptor.illuminated = false;
+          interceptor.illuminationBeam.visible = false;
+        }
+      }
+      continue;
+    }
     const fireControlHealth = (ship.subsystemHealth.get("fireControl") ?? 0) / 100;
     const directors = (ship.model.userData.directors ?? []) as THREE.Group[];
     const limit = effectiveIlluminatorCount(ship.illuminatorChannels, directors.length, fireControlHealth);
@@ -6042,21 +6043,17 @@ function updateCiws() {
       `CIWS MISS / ${target.mount.name} / PK ${Math.round(pk * 100)}% / ${ciwsRounds} ROUNDS`,
     );
 }
-setInterval(
-  () =>
-    interceptors.forEach((i) => {
-      if (i.mesh.userData.seeker)
-        i.mesh.userData.seeker.visible =
-          i.weapon === "RIM-67" &&
-          !!i.mesh.userData.seekerOn &&
-          i.mesh.visible &&
-          i.target.phase !== "destroyed" &&
-          i.mesh.position.distanceTo(i.target.mesh.position) <
-            weaponProfiles[i.weapon].terminalRange;
-    }),
-  50,
-);
-setInterval(() => {
+function updateHudStatusAndSelection() {
+  interceptors.forEach((i) => {
+    if (i.mesh.userData.seeker)
+      i.mesh.userData.seeker.visible =
+        i.weapon === "RIM-67" &&
+        !!i.mesh.userData.seekerOn &&
+        i.mesh.visible &&
+        i.target.phase !== "destroyed" &&
+        i.mesh.position.distanceTo(i.target.mesh.position) <
+          weaponProfiles[i.weapon].terminalRange;
+  });
   const liveMissiles = missiles.filter((m) => m.phase !== "destroyed"),
     live = liveMissiles.length,
     activeAir = liveMissiles.filter(
@@ -6087,8 +6084,6 @@ setInterval(() => {
       live > 0
         ? `${live} THREATS / ${tracks} TRACKS / ${engagedTargets} ENGAGED`
         : "AIRSPACE CLEAR";
-}, 120);
-setInterval(() => {
   if (missiles[selectedTargetId - 1]?.phase === "destroyed") {
     const next = missiles.findIndex((m) => m.phase !== "destroyed");
     if (next >= 0) {
@@ -6103,10 +6098,11 @@ setInterval(() => {
         m.phase !== "destroyed" &&
         !!combatPicture.trackForTarget(i + 1)),
   );
-}, 120);
-setInterval(() => {
-  explosions.forEach((e) => {
-    e.age += 0.05;
+}
+function updateExplosions(dt: number) {
+  for (let index = explosions.length - 1; index >= 0; index--) {
+    const e = explosions[index];
+    e.age += dt;
     e.core.scale.setScalar(1 + e.age * 3.4);
     e.ring.scale.setScalar(1 + e.age * 5.8);
     e.ring.quaternion.copy(camera.quaternion);
@@ -6120,13 +6116,14 @@ setInterval(() => {
     );
     e.light.intensity = Math.max(0, 18 - e.age * 14);
     if (e.age > 1.5) {
-      e.core.visible = false;
-      e.ring.visible = false;
-      e.light.visible = false;
+      scene.remove(e.core, e.ring, e.light);
+      disposeObject3D(e.core);
+      disposeObject3D(e.ring);
+      explosions.splice(index, 1);
     }
-  });
-}, 50);
-setInterval(() => {
+  }
+}
+function renderRadarDisplay() {
   if (!radarCtx) return;
   const w = radarCanvas.width,
     h = radarCanvas.height,
@@ -6281,14 +6278,7 @@ setInterval(() => {
     radarCtx.arc(x, y, 3, 0, Math.PI * 2);
     radarCtx.fill();
   });
-}, 100);
-setInterval(() => {
-  if (!radarCtx) return;
-  const radarOwnerId = fleetLaunchCameraShipId ?? fleetIntegration?.flagshipId;
-  if (radarOwnerId && fleetIntegration?.force.ships.has(radarOwnerId)) return;
-  const state = combatPicture.getSearchState(),
-    cx = radarCanvas.width / 2,
-    cy = radarCanvas.height / 2;
+  const state = combatPicture.getSearchState();
   if (state.focused) {
     const angle = Math.PI / 2 - state.bearing,
       half = THREE.MathUtils.degToRad(state.width / 2);
@@ -6325,7 +6315,8 @@ setInterval(() => {
     }
   }
   radarCtx.globalAlpha = 1;
-}, 100);
+}
+let uiRenderAccumulator = 0;
 function surfaceTargetingSolution(
   strike: NonNullable<ShipDefinition["surfaceStrike"]>,
 ) {
@@ -6698,7 +6689,7 @@ function updateSurfaceCombat(
       log(`HARPOON ${missile.id} DATALINK LOST / INERTIAL COAST`);
     }
     deployPlatformDecoy(missile);
-    const event = updateSurfaceStrikeMissile(
+    const primaryEvent = updateSurfaceStrikeMissile(
       missile,
       dt,
       elapsed,
@@ -6708,7 +6699,10 @@ function updateSurfaceCombat(
         ? chaffClouds.filter((cloud) => cloud.side === "platform")
         : [],
     );
-    if (!event) continue;
+    const tickEvents = [primaryEvent, ...missile.pendingEvents.splice(0)].filter(
+      (entry): entry is NonNullable<typeof entry> => entry !== null,
+    );
+    for (const event of tickEvents) {
     if (event.kind === "seeker-search")
       log(`RGM-84 HARPOON ${missile.id} ACTIVE SEEKER / SEARCH`);
     else if (event.kind === "seeker-acquired")
@@ -6811,6 +6805,7 @@ function updateSurfaceCombat(
       event.kind === "hit"
     )
       missile.target.incomingTracks.delete(missile.id);
+    }
   }
   canvas.dataset.surfaceTrackQuality = (track?.quality ?? 0).toFixed(3);
   canvas.dataset.surfaceTrackHorizonLimited = String(
@@ -7284,6 +7279,7 @@ function updateCombat(dt: number) {
   }
   if (activeShip.launcher.kind === "mk10") updateMk10Launchers(dt);
   else updateVlsCells(dt);
+  updateExplosions(dt);
   combatPicture.drainEvents().forEach((event) => log(event));
   const activeInterceptors = interceptors.filter((i) => i.mesh.visible),
     pending = pendingLauncherRequests(),
@@ -7406,8 +7402,7 @@ function updateCombat(dt: number) {
     if (!i.mesh.visible) return;
     if (i.target.phase === "destroyed") {
       settleEngagement(i, "cancel");
-      i.mesh.visible = false;
-      i.illuminationBeam.visible = false;
+      retireInterceptor(i);
       return;
     }
     const profile = weaponProfiles[i.weapon];
@@ -7799,8 +7794,7 @@ function updateCombat(dt: number) {
         elapsed - i.mesh.userData.illuminationLostAt > 2.5
       ) {
         settleEngagement(i, "miss");
-        i.mesh.visible = false;
-        i.illuminationBeam.visible = false;
+        retireInterceptor(i);
         log(
           `${i.weapon} MISS / ${activeShip.subsystemLabels.fireControl} ILLUMINATION LOST`,
         );
@@ -7835,8 +7829,7 @@ function updateCombat(dt: number) {
       elapsed - (i.mesh.userData.seekerOnAt ?? elapsed) > 3.2
     ) {
       settleEngagement(i, "miss");
-      i.mesh.visible = false;
-      i.illuminationBeam.visible = false;
+      retireInterceptor(i);
       log(`RIM-67 MISS / SEEKER NO CAPTURE / TRACK ${trackId}`);
       return;
     }
@@ -7887,8 +7880,7 @@ function updateCombat(dt: number) {
         i.age,
         i.weapon === "RIM-67" ? 67 : i.weapon === "SM-2MR" ? 2 : 3,
       );
-      i.mesh.visible = false;
-      i.illuminationBeam.visible = false;
+      retireInterceptor(i);
       if (roll < pk) {
         settleEngagement(i, "hit");
         const destroyed = resolveAirDefenseHit(
@@ -7927,8 +7919,7 @@ function updateCombat(dt: number) {
       i.mesh.userData.previousTargetRange = postRange;
       if (postRange > previousRange + 0.15 && closestEver < 8) {
         settleEngagement(i, "miss");
-        i.mesh.visible = false;
-        i.illuminationBeam.visible = false;
+        retireInterceptor(i);
         log(
           `${i.weapon} MISS / CPA ${(closestEver / worldUnitsPerKm).toFixed(2)} km`,
         );
@@ -7937,8 +7928,7 @@ function updateCombat(dt: number) {
     }
     if (i.distanceTraveled > profile.maxRange) {
       settleEngagement(i, "miss");
-      i.mesh.visible = false;
-      i.illuminationBeam.visible = false;
+      retireInterceptor(i);
       log(
         `${i.weapon} MISS / RANGE EXHAUSTED ${(i.distanceTraveled / worldUnitsPerKm).toFixed(1)} km`,
       );
@@ -7947,7 +7937,10 @@ function updateCombat(dt: number) {
   });
   const launchSystemIdle =
     activeShip.launcher.kind === "mk10"
-      ? mk10Launchers.every((launcher) => launcher.phase === "ready")
+      ? mk10Launchers.every(
+          (launcher) =>
+            launcher.phase === "ready" || launcherHealth(launcher) <= 0.05,
+        )
       : vlsCells.every(
           (cell) =>
             !cell.pending &&
@@ -7965,10 +7958,7 @@ function updateCombat(dt: number) {
     surfaceStrikeMissiles.every((m) => m.phase === "destroyed") &&
     (!airCombat.enabled || !airCombat.hasActiveCombat())
   ) {
-    interceptors.forEach((i) => {
-      i.mesh.visible = false;
-      i.illuminationBeam.visible = false;
-    });
+    interceptors.forEach((i) => retireInterceptor(i));
     updateShipStatus();
     if (!enemyPlatform) finishMission(true);
     else if (enemyPlatform.destroyed)
@@ -9825,6 +9815,12 @@ function tick(now: number) {
       (puff.material as THREE.MeshBasicMaterial).opacity = 0.32 * (1 - life);
     });
   });
+  uiRenderAccumulator += realDt;
+  if (uiRenderAccumulator >= 0.1) {
+    uiRenderAccumulator = 0;
+    updateHudStatusAndSelection();
+    renderRadarDisplay();
+  }
   updateTargetMarker();
   temporalReconstructionPass.beginFrame();
   hizScreenSpacePass.setCamera(camera);

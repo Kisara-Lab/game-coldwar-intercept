@@ -106,11 +106,18 @@ export class ScenarioGuidanceRuntime {
     this.mode = mode;
     this.audit.push({ time: this.time, action: "mode-changed", mode });
     if (mode === "off") {
+      for (const entry of this.queue) {
+        if (entry.cue.once) this.fired.delete(entry.cue.id);
+      }
       this.current = undefined;
       this.queue = [];
     } else {
       if (this.current && !this.visible(this.current.cue)) this.current = undefined;
-      this.queue = this.queue.filter((entry) => this.visible(entry.cue));
+      this.queue = this.queue.filter((entry) => {
+        if (this.visible(entry.cue)) return true;
+        if (entry.cue.once) this.fired.delete(entry.cue.id);
+        return false;
+      });
       if (!this.current) this.current = this.promoteNext();
     }
   }

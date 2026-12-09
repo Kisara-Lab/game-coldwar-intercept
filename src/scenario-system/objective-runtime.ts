@@ -56,7 +56,14 @@ export class ScenarioObjectiveRuntime {
       if ((objective.kind === "protect" || objective.kind === "survive") && !alive.some(Boolean)) {
         state="failed"; reason="all protected entities are no longer alive";
       } else if (objective.kind === "intercept" && !alive.some(Boolean)) {
-        state="complete"; reason="all designated raid formations neutralized before prohibited release";
+        const raidLaunches = forbiddenLaunches.length;
+        state = raidLaunches <= 4 ? "complete" : "failed";
+        reason =
+          raidLaunches === 0
+            ? "all designated raid formations neutralized before prohibited release"
+            : raidLaunches <= 4
+              ? `all designated raid formations neutralized after ${raidLaunches}-weapon salvo`
+              : `designated raid formations exceeded planned salvo control with ${raidLaunches} weapons before neutralization`;
       } else if (objective.kind === "strike" && relevantLaunches.length) {
         state="complete"; reason=`legal strike release recorded from ${relevantLaunches[0].formationId ?? relevantLaunches[0].platformId}`;
       } else if (objective.kind === "observe" && criteria?.requiredSpaceWeatherPhases?.every((phase) => this.observedPhases.has(phase))) {

@@ -11,6 +11,7 @@ import {
   SCENARIO_ENVIRONMENT_PRESET_IDS,
   SCENARIO_IN_FLIGHT_ONLY_THREAT_IDS,
   SCENARIO_SHIP_LOADOUT_IDS,
+  SCENARIO_SHIP_PLATFORM_IDS,
   SCENARIO_THREAT_IDS,
   SCENARIO_TIME_OF_DAY_IDS,
   SCENARIO_WEAPON_IDS,
@@ -59,7 +60,7 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
   const fail = (path: string, message: string) => issues.push({ path, message });
   if (!record(input)) return { valid: false, issues: [{ path: "$", message: "Scenario must be an object" }] };
   const document = input;
-  const knownShips = definitionIds(catalogs.shipDefinitions);
+  const knownShips = definitionIds(catalogs.shipDefinitions) ?? new Set(SCENARIO_SHIP_PLATFORM_IDS);
   const knownAir = definitionIds(catalogs.airDefinitions) ?? new Set(SCENARIO_AIR_PLATFORM_IDS);
   const knownEnvironments = definitionIds(catalogs.environmentPresets) ?? new Set(SCENARIO_ENVIRONMENT_PRESET_IDS);
   const knownTimesOfDay = definitionIds(catalogs.timeOfDayPresets) ?? new Set(SCENARIO_TIME_OF_DAY_IDS);
@@ -131,6 +132,7 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
   const referencedZoneIds = new Set(referencedZoneKinds.keys());
   if (!Array.isArray(document.forces) || forces.length === 0) fail("forces", "At least one force entity is required");
   const entityIds = new Set<string>();
+  const entitySides = new Map<string, string>();
   const shipEntityIds = new Set<string>();
   const forceIds = new Set<string>();
   const shipGroups = new Map<string, { side: string; forceId: string; roles: Set<string>; firstIndex: number }>();
@@ -142,6 +144,7 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     else if (entityIds.has(force.id)) fail(`${path}.id`, `Duplicate entity id ${force.id}`);
     else {
       entityIds.add(force.id);
+      entitySides.set(force.id, String(force.side));
       if (force.kind === "ship") shipEntityIds.add(force.id);
     }
     if (!text(force.platformId)) fail(`${path}.platformId`, "Platform catalog id is required");
@@ -334,7 +337,10 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (!text(objective.description)) fail(`${path}.description`, "Objective description is required");
     if (!OBJECTIVE_KINDS.has(String(objective.kind))) fail(`${path}.kind`, "Unknown objective kind");
     if (!Array.isArray(objective.targetIds) || objective.targetIds.length === 0) fail(`${path}.targetIds`, "Objective needs targets");
-    else objective.targetIds.forEach((target) => { if (!text(target) || !entityIds.has(target)) fail(`${path}.targetIds`, `Unknown target ${String(target)}`); });
+    else objective.targetIds.forEach((target) => {
+      if (!text(target) || !entityIds.has(target)) fail(`${path}.targetIds`, `Unknown target ${String(target)}`);
+      else if (entitySides.get(target) === "neutral") fail(`${path}.targetIds`, `Neutral target ${target} is not instantiated in combat objectives`);
+    });
     if (objective.criteria !== undefined) {
       if (!record(objective.criteria)) fail(`${path}.criteria`, "Objective criteria must be an object");
       else {

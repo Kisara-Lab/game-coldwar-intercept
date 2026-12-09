@@ -1,14 +1,21 @@
 import * as THREE from "three";
 import type { ArmSeekerState, ArmWeaponProfile, EmitterInstance } from "./types.js";
-export function updateArmSeeker(input:{state:ArmSeekerState; profile:ArmWeaponProfile; missilePosition:THREE.Vector3; emitters:readonly EmitterInstance[]; time:number; dt:number; sample?:number}):ArmSeekerState {
+export function updateArmSeeker(input:{state:ArmSeekerState; profile:ArmWeaponProfile; missilePosition:THREE.Vector3; missileForward?:THREE.Vector3; emitters:readonly EmitterInstance[]; time:number; dt:number; sample?:number}):ArmSeekerState {
   const s=input.state, target=s.targetEmitterId ? input.emitters.find(e=>e.id===s.targetEmitterId) : undefined;
   if (s.mode === "impact" || s.mode === "miss" || s.mode === "lost") return s;
-  const candidates=input.emitters.filter(e=>
-    e.active &&
-    e.health>.1 &&
-    input.profile.seekerBands.includes((e as EmitterInstance & {band?:string}).band ?? "") &&
-    (e.mode !== "jam" || input.profile.homeOnJam)
-  );
+  const maxHalfAngleRad = THREE.MathUtils.degToRad((input.profile.seekerFovDeg ?? 360) * 0.5);
+  const candidates=input.emitters.filter(e=>{
+    if (!e.active || e.health<=.1) return false;
+    if (!input.profile.seekerBands.includes((e as EmitterInstance & {band?:string}).band ?? "")) return false;
+    if (e.mode === "jam" && !input.profile.homeOnJam) return false;
+    const dist = e.position.distanceTo(input.missilePosition);
+    if (dist > input.profile.seekerRange) return false;
+    if (input.missileForward && dist > 1e-4) {
+      const dir = e.position.clone().sub(input.missilePosition).normalize();
+      if (input.missileForward.angleTo(dir) > maxHalfAngleRad) return false;
+    }
+    return true;
+  });
   const targetAllowed = target ? candidates.some(e=>e.id===target.id) : false;
   if (targetAllowed && target) { s.mode="terminal-home"; s.lastSignalAt=input.time; s.lastKnownPosition=target.position.clone(); return s; }
   if (target && !targetAllowed && s.mode !== "memory-track" && s.mode !== "reacquisition") {

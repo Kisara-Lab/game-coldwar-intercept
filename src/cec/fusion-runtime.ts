@@ -102,7 +102,7 @@ export class CecFusionRuntime {
       }
       if(rejected.length)this.pushConflict({targetId,accepted,rejected,residual:anchor.position.distanceTo(ms.find(m=>m.id===rejected[0])!.position),time:now});
       const contributorList = [...new Set(ms.filter(m=>accepted.includes(m.id)).map(m=>m.sourcePlatformId))];
-      const q=Math.min(1,total/Math.max(1,ms.length)); const age=Math.max(0,now-lastMeasurementAt); const trace=covarianceTrace(cov); const quality: CecEngagementQuality = trace <= (this.options.weaponTraceLimit??9000) && accepted.length>=1 ? "weapon" : accepted.length>1 ? "composite" : "cue";
+      const q=Math.min(1,total/Math.max(1,ms.length)); const age=Math.max(0,now-lastMeasurementAt); const trace=covarianceTrace(cov); const quality: CecEngagementQuality = trace <= (this.options.weaponTraceLimit??900) && accepted.length>=1 ? "weapon" : accepted.length>1 ? "composite" : "cue";
       this.tracks.set(targetId,{id:`CEC-${targetId}`,targetId,classification,contributors:contributorList,position:pos,velocity:vel,altitude:pos.y,covariance:cov,quality:q,lastMeasurementAt,fusionAge:age,engagementQuality:quality,weaponSupport:{allowed:quality==="weapon",supportingPlatforms:contributorList,requiredLocalChecks:["local-fire-control","weapon-channel","launcher-available"],rejectionReason:quality==="weapon"?undefined:"local confirmation or covariance required"}});
     }
     return [...this.tracks.values()];

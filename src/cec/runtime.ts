@@ -15,11 +15,17 @@ export class CecRuntime {
     const source = this.network.roster.find((p) => p.id === measurement.sourcePlatformId);
     if (!source || !source.transmitEnabled) return 0;
     this.measurements.push(measurement);
+    if (this.measurements.length > 512) {
+      this.measurements.splice(0, this.measurements.length - 512);
+    }
     // The source platform's measurement is fused locally exactly once. The
     // network queue represents delivery/observability to peers; CecRuntime
     // owns one shared composite picture, so delivered copies must not be
     // re-ingested as additional independent measurements.
     this.pending.push(measurement);
+    if (this.pending.length > 512) {
+      this.pending.splice(0, this.pending.length - 512);
+    }
     return this.network.enqueue(measurement.sourcePlatformId, measurement, now);
   }
   update(now: number): CecCompositeTrack[] {

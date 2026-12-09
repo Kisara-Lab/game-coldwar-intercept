@@ -117,9 +117,13 @@ export class FleetAirDefenseCoordinator {
     const plannedChannels = new Map<string, number>();
     for (const assignment of force.assignments.values()) {
       if (assignment.status !== "assigned" && assignment.status !== "accepted") continue;
+      const shooter = force.ships.get(assignment.shooterId);
+      const pendingForTrack = shooter?.engagements.get(assignment.localTrackId)?.pending ?? 0;
+      const unlaunched = Math.max(0, assignment.requestedShots - pendingForTrack);
+      if (unlaunched <= 0) continue;
       plannedChannels.set(
         assignment.shooterId,
-        (plannedChannels.get(assignment.shooterId) ?? 0) + assignment.requestedShots,
+        (plannedChannels.get(assignment.shooterId) ?? 0) + unlaunched,
       );
     }
     const centralized = [...force.picture.entries()].map(([trackId, track]) => ({ trackId, track, autonomousShooterId:undefined as string|undefined }));

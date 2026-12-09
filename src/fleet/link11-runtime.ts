@@ -35,8 +35,22 @@ export class FleetLink11Runtime {
   update(force: NavalForceRuntime, now: number, dataLinkEnabled: boolean) {
     const operational = shipLink11Eligible({ era: force.datalinkEra, enabled: dataLinkEnabled });
     if (!operational) {
-      if (this.enabled) this.reset(force);
+      if (this.enabled) {
+        this.network.reset();
+        this.published.clear();
+        this.deferred.clear();
+        for (const ship of force.ships.values()) {
+          for (const [id, track] of ship.networkTracks) {
+            if (track.source === "link11") ship.networkTracks.delete(id);
+          }
+        }
+      }
       this.enabled = false;
+      if (dataLinkEnabled) {
+        buildForcePicture(force, now, this.fusion);
+      } else {
+        force.picture.clear();
+      }
       return;
     }
     this.enabled = true;

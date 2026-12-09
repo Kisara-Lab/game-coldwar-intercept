@@ -72,8 +72,8 @@ export const SOVIET_COMMAND_ERAS: Readonly<Record<SovietCommandEra, SovietComman
 };
 
 export function sovietGciOperational(input: { era: SovietCommandEra; enabled: boolean }) {
-  return input.enabled && SOVIET_COMMAND_ERAS[input.era].gciAvailable;
+  return input.enabled && Boolean(SOVIET_COMMAND_ERAS[input.era]?.gciAvailable);
 }
-export function sovietSeadCapability(era: SovietCommandEra) { return SOVIET_COMMAND_ERAS[era].sead; }
-export function sovietPlatformAvailable(era: SovietCommandEra, platformId: AirPlatformId) { return SOVIET_COMMAND_ERAS[era].sead.platformIds.includes(platformId); }
-export function sovietWeaponAvailable(era: SovietCommandEra, weaponId: AirWeaponId) { return SOVIET_COMMAND_ERAS[era].sead.weaponIds.includes(weaponId); }
+export function sovietSeadCapability(era: SovietCommandEra) { return SOVIET_COMMAND_ERAS[era]?.sead; }
+export function sovietPlatformAvailable(era: SovietCommandEra, platformId: AirPlatformId) { return Boolean(SOVIET_COMMAND_ERAS[era]?.sead.platformIds.includes(platformId)); }
+export function sovietWeaponAvailable(era: SovietCommandEra, weaponId: AirWeaponId) { return Boolean(SOVIET_COMMAND_ERAS[era]?.sead.weaponIds.includes(weaponId)); }

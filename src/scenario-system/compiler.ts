@@ -188,11 +188,14 @@ function compileTimeline(document: ScenarioDocument): CompiledScenarioTimeline {
     at: event.at,
     phase: event.value as SpaceWeatherPhase,
   })), document.simulation.durationSeconds);
-  const communicationWindows = windowEvents.map((event) => ({
-    start: event.at,
-    end: event.at + (event.duration ?? 0),
-    strength: Number(event.value),
-  }));
+  const communicationWindows =
+    windowEvents.length > 0
+      ? windowEvents.map((event) => ({
+          start: event.at,
+          end: event.at + (event.duration ?? 0),
+          strength: Number(event.value),
+        }))
+      : (base.communicationWindows ?? []).map((window) => ({ ...window }));
   return {
     events: document.timeline,
     spaceWeather: {
@@ -292,9 +295,18 @@ function compileAirSpawns(document: ScenarioDocument): AirSpawn[] {
         initialEcmEnabled: force.ecmEnabled,
         // The hypothetical CEC-native Phoenix is only issued in the explicit
         // future CEC era; historical AIM-54A remains platform-guided.
-        initialLoadout: force.platformId === "F-14A" && document.simulation.datalinkEra === "cec-enabled"
-          ? { ...(force.loadout ?? {}), "AIM-54X-CEC": Math.ceil((force.loadout?.["AIM-54A"] ?? 0) / 2), "AIM-54A": Math.floor((force.loadout?.["AIM-54A"] ?? 0) / 2) }
-          : force.loadout,
+        initialLoadout:
+          force.platformId === "F-14A" &&
+          document.simulation.datalinkEra === "cec-enabled" &&
+          force.loadout &&
+          force.loadout["AIM-54X-CEC"] === undefined &&
+          (force.loadout["AIM-54A"] ?? 0) > 0
+            ? {
+                ...force.loadout,
+                "AIM-54X-CEC": Math.ceil((force.loadout["AIM-54A"] ?? 0) / 2),
+                "AIM-54A": Math.floor((force.loadout["AIM-54A"] ?? 0) / 2),
+              }
+            : force.loadout,
       };
     });
   });

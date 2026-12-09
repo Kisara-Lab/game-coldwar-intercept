@@ -12,6 +12,12 @@ export const SCENARIO_TIME_OF_DAY_IDS = ["afternoon", "polar-twilight"] as const
 
 export const SCENARIO_COAST_BACKDROP_IDS = ["norwegian-barents-distant-coast"] as const;
 
+export const SCENARIO_SHIP_PLATFORM_IDS = [
+  "long-beach",
+  "ticonderoga",
+  "slava-moskva",
+] as const;
+
 export const SCENARIO_AIR_PLATFORM_IDS = [
   "F-14A",
   "TU-16K",

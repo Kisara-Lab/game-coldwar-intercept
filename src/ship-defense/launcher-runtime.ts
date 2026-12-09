@@ -176,6 +176,7 @@ export function updateMk10LauncherRuntime(deps: Mk10RuntimeDependencies): void {
           continue;
         }
         launcher.phase = "loading";
+        (launcher as { reloadProgress?: number }).reloadProgress = 0;
         const round = launcher.rounds[launcher.reloadRail];
         const home = round.userData.homePosition as THREE.Vector3;
         round.position.copy(home).add(new THREE.Vector3(-5.2, -0.12, 0));
@@ -190,11 +191,14 @@ export function updateMk10LauncherRuntime(deps: Mk10RuntimeDependencies): void {
       }
       const round = launcher.rounds[launcher.reloadRail];
       const home = round.userData.homePosition as THREE.Vector3;
-      const reloadTime = deps.config.reloadSeconds / (0.3 + 0.7 * health);
-      const t = THREE.MathUtils.smoothstep((deps.elapsed - launcher.phaseSince) / reloadTime, 0, 1);
+      const reloadRate = (0.3 + 0.7 * health) / Math.max(0.05, deps.config.reloadSeconds);
+      const prevProgress = (launcher as { reloadProgress?: number }).reloadProgress ?? 0;
+      const progress = Math.min(1, prevProgress + deps.dt * reloadRate);
+      (launcher as { reloadProgress?: number }).reloadProgress = progress;
+      const t = THREE.MathUtils.smoothstep(progress, 0, 1);
       round.position.lerpVectors(home.clone().add(new THREE.Vector3(-5.2, -0.12, 0)), home, t);
       round.scale.copy(round.userData.homeScale as THREE.Vector3).multiplyScalar(THREE.MathUtils.lerp(0.72, 1, t));
-      if (t >= 1) {
+      if (progress >= 1) {
         round.position.copy(home);
         round.scale.copy(round.userData.homeScale as THREE.Vector3);
         launcher.railIndex = (launcher.reloadRail + 1) % launcher.rounds.length;
@@ -405,7 +409,7 @@ export function applyVlsDamageIsolation(deps: VlsDamageDependencies): number {
           cell.phase !== "disabled" &&
           cell.phase !== "spent" &&
           cell.phase !== "launching" &&
-          !(cell.phase === "closing" && cell.closeTo === "spent"),
+          !(cell.phase === "closing" && (cell.closeTo === "spent" || cell.closeTo === "disabled")),
       )
       .sort(
         (left, right) =>

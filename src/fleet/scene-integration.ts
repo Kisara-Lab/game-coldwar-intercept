@@ -21,7 +21,7 @@ import { ShipDamageControlRuntime } from "../ships/damage-control-runtime.js";
 import { FleetElectronicWarfareVisuals } from "./electronic-warfare-visuals.js";
 import { FleetDamageVisuals } from "./damage-visuals.js";
 import { FleetLaunchObservability } from "./launch-observability.js";
-import type { NavalForceRuntime, NavalForceScenario } from "./types.js";
+import type { NavalForceRuntime, NavalForceScenario, SurfaceStrikeAssignment } from "./types.js";
 import type { PropagationSpatialZone, SpaceWeatherSnapshot } from "../space-weather/types.js";
 import type { TrackFusionEvent } from "../tracks/conflict-fusion.js";
 import { CecRuntime } from "../cec/runtime.js";
@@ -55,6 +55,11 @@ export interface FleetSceneIntegrationOptions {
   ciwsTargetProfile?: (target: DefenseTarget) => ShipCiwsTargetProfile;
   createCiwsTracer?: (target: THREE.Vector3, origin: THREE.Vector3) => void;
   cecRuntime?: CecRuntime;
+  executeSurfaceStrike?: (event: {
+    ship: ShipCombatantInstance;
+    assignment: SurfaceStrikeAssignment;
+    rounds: number;
+  }) => void;
 }
 
 export class FleetSceneIntegration {
@@ -165,6 +170,16 @@ export class FleetSceneIntegration {
     this.syncFlagship();
     reassessFleetCommand(this.force, now);
     this.surfaceWarfare.update(this.force, now);
+    for (const assignment of this.force.surfaceAssignments.values()) {
+      if (assignment.status !== "assigned") continue;
+      const shooter = this.force.ships.get(assignment.shooterId);
+      if (!shooter?.alive || shooter.magazines.surfaceStrike <= 0 || assignment.requestedWeapons <= 0) continue;
+      const rounds = Math.min(assignment.requestedWeapons, shooter.magazines.surfaceStrike);
+      shooter.magazines.surfaceStrike -= rounds;
+      assignment.status = "accepted";
+      this.options.log?.(`${shooter.definition.name} ASUW STRIKE / ${rounds}x RGM-84 -> ${assignment.targetId}`);
+      this.options.executeSurfaceStrike?.({ ship: shooter, assignment, rounds });
+    }
     const independentlyRouted = new Set([...this.externalShips, ...this.scenarioRoutes.keys()]);
     updateFleetFormation({
       force: this.force,

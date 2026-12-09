@@ -254,8 +254,9 @@ export class Link16Network {
 
   participantStates(){return [...this.participants.values()].map(p=>({...p,position:p.position.clone()}));}
   recentActivities(time:number){return this.activities.filter(event=>time-event.time<=6).map(event=>({...event}));}
+  private activitySerial = 0;
   private record(event:Omit<TacticalNetworkActivity,"id"|"network">){
-    this.activities.push({...event,id:`L16-${this.serial}-${this.activities.length}`,network:"link16"});
+    this.activities.push({...event,id:`L16-${this.serial}-${++this.activitySerial}`,network:"link16"});
     if(this.activities.length>160)this.activities.splice(0,this.activities.length-160);
   }
 }

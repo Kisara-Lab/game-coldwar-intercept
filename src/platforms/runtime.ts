@@ -766,7 +766,7 @@ export function updateEnemyPlatform(
   } else {
     track.position.addScaledVector(track.velocity, dt);
     track.quality = Math.max(0, track.quality - dt * 0.012);
-    track.uncertainty = Math.min(80, track.uncertainty + dt * 0.7);
+    track.uncertainty = Math.max(track.uncertainty, Math.min(260, track.uncertainty + dt * 0.7));
     if (track.quality <= 0.04 || elapsed - track.lastUpdate > 4) {
       track.valid = false;
       track.source = "none";

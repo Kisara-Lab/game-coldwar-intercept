@@ -40,6 +40,13 @@ export class ConflictTrackFusionRuntime {
         .filter(({current,separation,gate})=>current.classification===candidate.classification&&separation<=gate*2.4)
         .sort((a,b)=>a.separation-b.separation)[0];
       if (!associated) {
+        const existing = fused.get(candidate.targetId);
+        if (existing) {
+          if (!existing.contributors?.includes(contributor)) {
+            existing.contributors = [...(existing.contributors ?? []), contributor];
+          }
+          continue;
+        }
         fused.set(candidate.targetId,{...candidate,position:candidate.position.clone(),velocity:candidate.velocity.clone(),weaponQuality:false,contributors:[contributor]});
         continue;
       }

@@ -61,9 +61,10 @@ export class SovietSalvoCoordinator {
     weaponSpeed: number;
   }) {
     for (const [participantId, plan] of this.plans) {
-      if (input.time > plan.expiresAt ||
-        !input.participants.some((participant) => participant.id === participantId && participant.alive && participant.weaponReady))
+      const participant = input.participants.find((p) => p.id === participantId);
+      if (input.time > plan.expiresAt || (participant && (!participant.alive || !participant.weaponReady))) {
         this.plans.delete(participantId);
+      }
     }
     const order = input.order;
     if (!order || !input.targetArea || this.plannedOrders.has(order.id)) return;

@@ -2536,16 +2536,21 @@ function rebuildFleetIntegration() {
       if (hullIntegrity <= 0) phaseEl.textContent = "SHIP DISABLED";
     },
     resolveDefenseTarget: (localTrackId) => defenseTargetForSource(localTrackId),
-    launchInterceptor: (event) => launchInterceptor(
-      event.target,
-      event.order.weapon,
-      `${event.ship.id} ${event.launcherLabel}`,
-      event.launchPoint,
-      event.origin,
-      event.direction,
-      event.ship,
-      event.order.track,
-    ),
+    launchInterceptor: (event) => {
+      if (event.ship.id === fleetIntegration?.flagshipId) {
+        changeAmmo(event.order.weapon, -1);
+      }
+      return launchInterceptor(
+        event.target,
+        event.order.weapon,
+        `${event.ship.id} ${event.launcherLabel}`,
+        event.launchPoint,
+        event.origin,
+        event.direction,
+        event.ship,
+        event.order.track,
+      );
+    },
     launchEffect: createVlsLaunchEffect,
     resolveCiwsHit: (target, damage) => {
       const destroyed = resolveAirDefenseHit(target, damage);
@@ -4685,12 +4690,13 @@ function captureAarSnapshot(force = false) {
       hull: hullIntegrity,
     },
     missiles: missiles
-      .filter((m) => elapsed >= m.launchAt)
-      .map((m, id) => ({
-        id: id + 1,
-        ...kinematics(m.mesh.position, m.velocity),
-        phase: m.phase,
-        threatType: m.threatType,
+      .map((m, id) => ({ m, id }))
+      .filter((x) => elapsed >= x.m.launchAt)
+      .map((x) => ({
+        id: x.id + 1,
+        ...kinematics(x.m.mesh.position, x.m.velocity),
+        phase: x.m.phase,
+        threatType: x.m.threatType,
       })),
     interceptors: interceptors
       .map((i, id) => ({ i, id }))

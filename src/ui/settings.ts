@@ -1,0 +1,71 @@
+export type GraphicsTier = "standard" | "high-quality" | "webgpu-ultra";
+export type UiLanguage = "en" | "zh-CN";
+
+export interface UserSettings {
+  graphicsTier: GraphicsTier;
+  auroraEnabled: boolean;
+  tacviewAutoExport: boolean;
+  masterVolume: number;
+  musicVolume: number;
+  sfxVolume: number;
+  muted: boolean;
+  language: UiLanguage;
+  ftueCompleted: boolean;
+}
+
+export const SETTINGS_STORAGE_KEY = "cwi.settings.v1";
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  graphicsTier: "standard",
+  auroraEnabled: true,
+  tacviewAutoExport: false,
+  masterVolume: 0.8,
+  musicVolume: 0.72,
+  sfxVolume: 0.75,
+  muted: false,
+  language: "en",
+  ftueCompleted: false,
+};
+
+function clamp01(value: unknown, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fallback;
+}
+
+export function loadUserSettings(): UserSettings {
+  try {
+    const raw = localStorage.getItem(SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_USER_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<UserSettings>;
+    const tier: GraphicsTier =
+      parsed.graphicsTier === "high-quality" ||
+      parsed.graphicsTier === "webgpu-ultra"
+        ? parsed.graphicsTier
+        : "standard";
+    const language: UiLanguage = parsed.language === "zh-CN" ? "zh-CN" : "en";
+    return {
+      graphicsTier: tier,
+      auroraEnabled:
+        typeof parsed.auroraEnabled === "boolean"
+          ? parsed.auroraEnabled
+          : DEFAULT_USER_SETTINGS.auroraEnabled,
+      tacviewAutoExport: Boolean(parsed.tacviewAutoExport),
+      masterVolume: clamp01(parsed.masterVolume, DEFAULT_USER_SETTINGS.masterVolume),
+      musicVolume: clamp01(parsed.musicVolume, DEFAULT_USER_SETTINGS.musicVolume),
+      sfxVolume: clamp01(parsed.sfxVolume, DEFAULT_USER_SETTINGS.sfxVolume),
+      muted: Boolean(parsed.muted),
+      language,
+      ftueCompleted: Boolean(parsed.ftueCompleted),
+    };
+  } catch {
+    return { ...DEFAULT_USER_SETTINGS };
+  }
+}
+
+export function saveUserSettings(settings: UserSettings): void {
+  try {
+    localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    /* ignore storage errors */
+  }
+}

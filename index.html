@@ -52,57 +52,143 @@
     <canvas id="scene" role="img" aria-label="3D Cold War naval and air combat simulation viewport"></canvas>
     <div class="cinema-bars" aria-hidden="true"></div>
     <div class="sensor-noise" aria-hidden="true"></div>
-    <section class="hud">
+    <section class="hud" id="hudRoot" data-left-collapsed="false" data-right-collapsed="false" data-mobile-drawer="none">
       <header class="masthead">
-        <div><div class="brand">FLEETEX 83-4 <span>//</span> NORTH ATLANTIC</div><div class="title">NTU INTERCEPT</div></div>
-        <div class="status"><span class="dot"></span><span id="phase">TRACKING</span><span class="sep">/</span><span id="clock">00:00</span><span class="sep">/</span><span class="version" id="appVersion">V__APP_VERSION__</span></div>
+        <div class="masthead-identity">
+          <div>
+            <div class="brand">FLEETEX 83-4 <span>//</span> NORTH ATLANTIC</div>
+            <div class="title">NTU INTERCEPT</div>
+          </div>
+          <div class="status">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="phase">TRACKING</span>
+            <span class="pause-badge" id="pauseBadge" hidden>PAUSED</span>
+            <span class="sep">/</span>
+            <span id="clock">00:00</span>
+            <span class="sep">/</span>
+            <span class="version" id="appVersion">V__APP_VERSION__</span>
+          </div>
+        </div>
+        <div class="masthead-flow" id="mastheadFlow" role="toolbar" aria-label="Simulation flow controls"></div>
+        <div class="masthead-utils">
+          <span class="cec-aew-pill" id="cecAewPill" data-active="false">CEC OFF / AEW 0</span>
+          <div class="mobile-drawer-triggers" aria-label="Mobile HUD drawers">
+            <button type="button" class="hud-btn" id="mobileLeftToggle">SYS</button>
+            <button type="button" class="hud-btn" id="mobileRadarToggle">RADAR</button>
+            <button type="button" class="hud-btn" id="mobileFeedToggle">LOG</button>
+            <button type="button" class="hud-btn" id="mobileHelpToggle">HELP</button>
+          </div>
+          <details class="project-info">
+            <summary>ABOUT / PROJECT INFO</summary>
+            <div lang="zh-CN">
+              <h1>NTU Intercept</h1>
+              <p>一款可在浏览器中运行的 3D 冷战海空联合交战模拟。它强调可观察、可复核的完整作战链：雷达测量与航迹误差、Link 11 数据链、电子战、舰载火控授权、实体发射器离架、分阶段导引，以及 AAR 与 Tacview 遥测。</p>
+              <p><strong>V1.21「全频带阻塞干扰：极夜断链」</strong>将极端空间天气、逐步失联、各平台不同态势和失联条令放进一个 15–18 分钟的挪威海联合想定。</p>
+              <ul>
+                <li>舰船、飞机和导弹均为独立可追踪实体</li>
+                <li>传感器概率探测、误差、地平线和航迹老化</li>
+                <li>Link 11、空中预警、ECM、箔条与热焰弹</li>
+                <li>合法舰载 SAM 交战队列、弹药与发射器闭环</li>
+                <li>数百项遥测字段、AAR 时间线与 Tacview ACMI 导出</li>
+              </ul>
+              <nav aria-label="Project resources">
+                <a href="https://github.com/Kisara-Lab/game-coldwar-intercept">SOURCE &amp; README</a>
+                <a href="https://github.com/Kisara-Lab/game-coldwar-intercept/wiki">WIKI</a>
+                <a href="https://github.com/Kisara-Lab/game-coldwar-intercept/releases/tag/v__APP_VERSION__">V__APP_VERSION__ RELEASE</a>
+                <a href="https://github.com/Kisara-Lab/game-coldwar-intercept/blob/main/LICENSE">LICENSE</a>
+              </nav>
+              <small>真实名称用于历史语境；性能参数经过游戏化处理，不代表现实装备能力，也不用于训练或工程用途。</small>
+            </div>
+          </details>
+        </div>
       </header>
-      <aside class="threat-panel">
-        <div class="panel-kicker">THREAT EVALUATION</div><div class="threat-name" id="threatName">TRACK 01 / PENDING ID</div>
-        <div class="threat-grid"><span>RANGE<b id="threatRange">--.- km</b></span><span>ALTITUDE<b id="threatAltitude">-- m</b></span><span>TRACK<b id="trackQuality">NO DATA</b></span><span>TTI<b id="threatTti">-- s</b></span><span>SEEKER<b id="seekerState">STANDBY</b></span><span>EW / DECOY<b id="ewState">CLEAR</b></span></div>
-        <div class="quality-bar"><i id="qualityFill"></i></div>
+
+      <aside class="hud-rail-left" id="hudRailLeft" aria-label="Mission, damage control, and C2 network panels">
+        <div class="rail-header">
+          <span>SYSTEMS &amp; C2</span>
+          <button type="button" class="hud-btn" id="leftRailCollapseBtn" aria-label="Collapse left panel">HIDE</button>
+        </div>
       </aside>
-      <div class="cards">
-        <article class="card"><div class="card-index" id="shipBadge">CGN-9</div><b id="shipName">USS LONG BEACH</b><small id="shipRole">NTU COMBAT DIRECTION</small><strong id="shipState">RADAR ONLINE</strong></article>
-        <article class="card"><div class="card-index danger" id="raidIndex">AIR</div><b id="raidTitle">RAID STATUS</b><small id="targetCount">3 TRACKS / 0.0 km</small><strong id="targetState">INBOUND</strong></article>
-        <article class="card"><div class="card-index weapon">SAM</div><b>GUIDED WEAPONS</b><small>RIM-67 / SM-2MR / SM-2ER</small><strong id="ammo">RIM 6 / MR 12 / ER 8</strong><em id="weaponEnvelope">NO FIRE CONTROL SOLUTION</em></article>
-      </div>
-      <div class="help">LMB ORBIT&nbsp;&nbsp; WHEEL RANGE&nbsp;&nbsp; 1-9 VIEW&nbsp;&nbsp; 4 MISSILE&nbsp;&nbsp; 5 ENEMY PLATFORM&nbsp;&nbsp; 6 ALL AIRCRAFT&nbsp;&nbsp; 7 BLUE AIRCRAFT&nbsp;&nbsp; 8 RED AIRCRAFT&nbsp;&nbsp; 9 AIR OVERVIEW&nbsp;&nbsp; N NETWORK&nbsp;&nbsp; SHIFT+N FILTER&nbsp;&nbsp; C CINEMATIC&nbsp;&nbsp; SPACE PAUSE</div>
+
+      <main class="hud-center" id="hudCenter">
+        <button type="button" class="rail-edge-toggle left" id="leftRailExpandBtn" aria-label="Toggle left panel" aria-expanded="true">SYS</button>
+        <div class="reticle" id="reticle" aria-hidden="true"><i></i></div>
+        <button type="button" class="rail-edge-toggle right" id="rightRailExpandBtn" aria-label="Toggle right panel" aria-expanded="true">TAC</button>
+      </main>
+
+      <aside class="hud-rail-right" id="hudRailRight" aria-label="Threat evaluation, air picture, combat log, and radar">
+        <div class="rail-header">
+          <span>TACTICAL &amp; RADAR</span>
+          <button type="button" class="hud-btn" id="rightRailCollapseBtn" aria-label="Collapse right panel">HIDE</button>
+        </div>
+        <section class="threat-panel">
+          <div class="panel-kicker">THREAT EVALUATION</div>
+          <div class="threat-name" id="threatName">TRACK 01 / PENDING ID</div>
+          <div class="threat-grid">
+            <span>RANGE<b id="threatRange">--.- km</b></span>
+            <span>ALTITUDE<b id="threatAltitude">-- m</b></span>
+            <span>TRACK<b id="trackQuality">NO DATA</b></span>
+            <span>TTI<b id="threatTti">-- s</b></span>
+            <span>SEEKER<b id="seekerState">STANDBY</b></span>
+            <span>EW / DECOY<b id="ewState">CLEAR</b></span>
+          </div>
+          <div class="quality-bar"><i id="qualityFill"></i></div>
+          <div class="fc-inspector" id="fcInspector">
+            <div class="fc-row">
+              <span class="fc-shot-badge" id="fcShotBadge" data-ready="false">WAIT: NO TARGET</span>
+              <span class="fc-illum-pips" id="fcIllumPips" aria-label="Illuminator channels"></span>
+            </div>
+            <div class="fc-launcher-status" id="fcLauncherStatus">VLS / LAUNCHER STANDBY</div>
+          </div>
+        </section>
+        <div class="feed" id="feed" role="log" aria-live="polite" aria-label="Combat event log"></div>
+        <section class="radar-shell">
+          <div class="radar-heading"><span id="radarName">AN/SPS-48E</span><b>TACTICAL PICTURE</b></div>
+          <div class="radar-toolbar">
+            <button id="radarRange" type="button">RNG 100 KM</button>
+            <button id="radarOrientation" type="button">NORTH UP</button>
+          </div>
+          <canvas id="radar" width="360" height="360" role="img" aria-label="Tactical radar PPI display"></canvas>
+          <div class="radar-legend">
+            <span class="organic">○ ORGANIC</span>
+            <span class="network">◇ DATALINK</span>
+            <span class="weapon">◆ FIRE CONTROL</span>
+          </div>
+          <div class="radar-status" id="radarStatus">LOCAL PICTURE / ORG 0 / NET 0</div>
+        </section>
+      </aside>
+
+      <footer class="hud-dock" id="hudDock">
+        <div class="hud-dock-main">
+          <div class="cards">
+            <article class="card">
+              <div class="card-index" id="shipBadge">CGN-9</div>
+              <b id="shipName">USS LONG BEACH</b>
+              <small id="shipRole">NTU COMBAT DIRECTION</small>
+              <strong id="shipState">RADAR ONLINE</strong>
+            </article>
+            <article class="card">
+              <div class="card-index danger" id="raidIndex">AIR</div>
+              <b id="raidTitle">RAID STATUS</b>
+              <small id="targetCount">3 TRACKS / 0.0 km</small>
+              <strong id="targetState">INBOUND</strong>
+            </article>
+            <article class="card">
+              <div class="card-index weapon">SAM</div>
+              <b>GUIDED WEAPONS</b>
+              <small>RIM-67 / SM-2MR / SM-2ER</small>
+              <strong id="ammo">RIM 6 / MR 12 / ER 8</strong>
+              <em id="weaponEnvelope">NO FIRE CONTROL SOLUTION</em>
+            </article>
+          </div>
+          <div class="action-dock" id="actionDock" role="toolbar" aria-label="Tactical combat actions"></div>
+        </div>
+        <div class="help">LMB ORBIT · WHEEL RANGE · 1-9 VIEW · 4 MISSILE · 5 ENEMY PLATFORM · 6 ALL AIRCRAFT · 7 BLUE AIRCRAFT · 8 RED AIRCRAFT · 9 AIR OVERVIEW · N NETWORK · SHIFT+N FILTER · C CINEMATIC · SPACE PAUSE</div>
+      </footer>
     </section>
-    <div class="reticle" id="reticle" aria-hidden="true"><i></i></div>
     <div class="target-marker" id="targetMarker" aria-hidden="true"><i></i><span id="targetMarkerLabel"></span></div>
     <div class="combat-flash" id="combatFlash" aria-hidden="true"></div>
-    <div class="feed" id="feed"></div>
-    <div class="radar-shell">
-      <div class="radar-heading"><span id="radarName">AN/SPS-48E</span><b>TACTICAL PICTURE</b></div>
-      <div class="radar-toolbar"><button id="radarRange" type="button">RNG 100 KM</button><button id="radarOrientation" type="button">NORTH UP</button></div>
-      <canvas id="radar" width="360" height="360" role="img" aria-label="Tactical radar PPI display"></canvas>
-      <div class="radar-legend"><span class="organic">● ORGANIC</span><span class="network">◇ DATALINK</span><span class="weapon">● FIRE CONTROL</span></div>
-      <div class="radar-status" id="radarStatus">LOCAL PICTURE / ORG 0 / NET 0</div>
-    </div>
   </div>
-  <details class="project-info">
-    <summary>ABOUT / PROJECT INFO</summary>
-    <div lang="zh-CN">
-      <h1>NTU Intercept</h1>
-      <p>一款可在浏览器中运行的 3D 冷战海空联合交战模拟。它强调可观察、可复核的完整作战链：雷达测量与航迹误差、Link 11 数据链、电子战、舰载火控授权、实体发射器离架、分阶段导引，以及 AAR 与 Tacview 遥测。</p>
-      <p><strong>V1.21「全频带阻塞干扰：极夜断链」</strong>将极端空间天气、逐步失联、各平台不同态势和失联条令放进一个 15–18 分钟的挪威海联合想定。</p>
-      <ul>
-        <li>舰船、飞机和导弹均为独立可追踪实体</li>
-        <li>传感器概率探测、误差、地平线和航迹老化</li>
-        <li>Link 11、空中预警、ECM、箔条与热焰弹</li>
-        <li>合法舰载 SAM 交战队列、弹药与发射器闭环</li>
-        <li>数百项遥测字段、AAR 时间线与 Tacview ACMI 导出</li>
-      </ul>
-      <nav aria-label="Project resources">
-        <a href="https://github.com/Kisara-Lab/game-coldwar-intercept">SOURCE &amp; README</a>
-        <a href="https://github.com/Kisara-Lab/game-coldwar-intercept/wiki">WIKI</a>
-        <a href="https://github.com/Kisara-Lab/game-coldwar-intercept/releases/tag/v__APP_VERSION__">V__APP_VERSION__ RELEASE</a>
-        <a href="https://github.com/Kisara-Lab/game-coldwar-intercept/blob/main/LICENSE">LICENSE</a>
-      </nav>
-      <small>真实名称用于历史语境；性能参数经过游戏化处理，不代表现实装备能力，也不用于训练或工程用途。</small>
-    </div>
-  </details>
   <script type="module" src="/src/main.ts"></script>
 </body>
 </html>

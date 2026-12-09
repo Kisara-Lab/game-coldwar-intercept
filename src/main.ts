@@ -1,6 +1,8 @@
 import { uncertaintyMetersToWorld, SENSOR_ALTITUDE_METERS_PER_UNIT } from "./radar/model.js";
 import * as THREE from "three";
-import { isTypingTarget } from "./input";
+import { createActionMap } from "./input/action-map";
+import { ViewportPicker, type PickCandidate, type PickEntity } from "./input/picking";
+import { CameraController, type CameraMode } from "./camera/camera-controller";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
@@ -61,8 +63,31 @@ import { createCinematicAtmospherePass, setCinematicClusteredLighting, setCinema
 import { createAuroraRuntime } from "./visual/aurora-runtime";
 import { createArcticCoastBackdrop } from "./visual/arctic-coast-backdrop";
 import { ScenarioGuidanceUi } from "./visual/scenario-guidance-ui";
-import { TacticalRadarDisplay } from "./visual/tactical-radar";
-import { tacticalRadarFrameForShip } from "./visual/tactical-radar-ship-adapter";
+import { TelemetryBridge } from "./ui/telemetry-bridge";
+import { CommandBus } from "./ui/command-bus";
+import { HudStore, type HudSnapshot, type HudTargetMarkerSnapshot } from "./ui/store";
+import { UiScheduler, applyTargetMarkerTransform } from "./ui/scheduler";
+import { ModalManager } from "./ui/modal-manager";
+import type {
+  EmconMode,
+  HudPopoverKind,
+  LeftRailTab,
+  MobileDrawerKind,
+  SubsystemStatusBadge,
+} from "./ui/contracts";
+import {
+  TacticalRadarDisplay,
+  type TacticalRadarAewCoverage,
+  type TacticalRadarInterceptor,
+  type TacticalRadarWeaponRing,
+} from "./visual/tactical-radar";
+import {
+  tacticalRadarFrameForShip,
+  tacticalRadarFrameForSingleShip,
+  type TacticalRadarFrameExtras,
+} from "./visual/tactical-radar-ship-adapter";
+import { registerForceAssignment } from "./fleet/engagement-runtime";
+import type { ForceEngagementAssignment } from "./fleet/types";
 import { createTacticalNetworkRuntime } from "./visual/tactical-network-runtime";
 import { registerAssetDetailLod, updateRegisteredAssetDetailLods } from "./visual/asset-detail-lod";
 import { AFTERNOON_SUN_DIRECTION } from "./visual/sunlight";
@@ -72,6 +97,24 @@ import { TemporalReconstructionPass } from "./visual/temporal-reconstruction-pas
 import { collectVolumetricLightSamples } from "./visual/volumetric-light-samples";
 import { createNightSubjectFill } from "./visual/night-subject-fill";
 import { DynamicScoreRuntime } from "./audio/dynamic-score-runtime";
+import { TacticalAudioBus } from "./audio/tactical-audio-bus";
+import {
+  DEFAULT_USER_SETTINGS,
+  loadUserSettings,
+  saveUserSettings,
+  type GraphicsTier,
+  type UserSettings,
+} from "./ui/settings";
+import { AlertManager } from "./ui/alerts";
+import {
+  exportAarAsCsv,
+  exportAarAsJson,
+  exportAarAsMarkdown,
+  extractAarBdaEntries,
+  precomputeAarReplayData,
+  type PrecomputedAarData,
+} from "./ui/aar-ui";
+import { setLanguage, t } from "./i18n";
 import { ThemeTrackRuntime } from "./audio/theme-track-runtime";
 import { HiZScreenSpacePass } from "./visual/hiz-screen-space-pass";
 import {
@@ -214,6 +257,8 @@ type SubsystemState = {
   position: THREE.Vector3;
 };
 const canvas = document.querySelector("#scene") as HTMLCanvasElement;
+const telemetryBridge = new TelemetryBridge(canvas);
+const telemetryCanvasProxy = { dataset: telemetryBridge.datasetSink } as HTMLCanvasElement;
 const scene = new THREE.Scene();
 scene.fog = new THREE.Fog(0x06111b, 180, 900);
 scene.background = new THREE.Color(0x06111b);
@@ -291,8 +336,8 @@ hizScreenSpacePass.setConsumerMix(hizConsumerMode !== "contact", hizConsumerMode
 hizScreenSpacePass.setSsrEnabled(hizConsumerMode === "ssr");
 const ultraInternalScale = innerWidth * Math.min(devicePixelRatio, 2) >= 1920 ? 1 : 0.85;
 temporalReconstructionPass.setOutputSize(Math.round(innerWidth * displayPixelRatio), Math.round(innerHeight * displayPixelRatio));
-canvas.dataset.renderPipeline = "webgl2-pbr-ssao-bloom-aces";
-canvas.dataset.ssaoEnabled = String(ssaoPass.enabled);
+telemetryBridge.set("renderPipeline", "webgl2-pbr-ssao-bloom-aces");
+telemetryBridge.set("ssaoEnabled", String(ssaoPass.enabled));
 const pmremGenerator = new THREE.PMREMGenerator(renderer);
 const indirectEnvironmentScene = new THREE.Scene();
 indirectEnvironmentScene.background = new THREE.Color(0x6e9fbd);
@@ -359,12 +404,52 @@ let fleetIntegration: FleetSceneIntegration | null = null;
 const datalinkAarRecorder = new DatalinkAarRecorder();
 const sovietC2AarRecorder = new SovietC2AarRecorder();
 const fleetAarRecorder = new FleetAarRecorder();
+const commandBus = new CommandBus();
+const hudRoot = document.querySelector("#hudRoot") as HTMLElement;
+const mastheadFlow = document.querySelector("#mastheadFlow") as HTMLElement;
+const hudRailLeft = document.querySelector("#hudRailLeft") as HTMLElement;
+const hudRailRight = document.querySelector("#hudRailRight") as HTMLElement;
+const actionDock = document.querySelector("#actionDock") as HTMLElement;
+const pauseBadge = document.querySelector("#pauseBadge") as HTMLElement;
+const cecAewPill = document.querySelector("#cecAewPill") as HTMLElement;
+const leftRailExpandBtn = document.querySelector("#leftRailExpandBtn") as HTMLButtonElement;
+const rightRailExpandBtn = document.querySelector("#rightRailExpandBtn") as HTMLButtonElement;
+const leftRailCollapseBtn = document.querySelector("#leftRailCollapseBtn") as HTMLButtonElement;
+const rightRailCollapseBtn = document.querySelector("#rightRailCollapseBtn") as HTMLButtonElement;
+const mobileLeftToggle = document.querySelector("#mobileLeftToggle") as HTMLButtonElement;
+const mobileRadarToggle = document.querySelector("#mobileRadarToggle") as HTMLButtonElement;
+const mobileFeedToggle = document.querySelector("#mobileFeedToggle") as HTMLButtonElement;
+const mobileHelpToggle = document.querySelector("#mobileHelpToggle") as HTMLButtonElement;
+
+let leftRailCollapsed = window.innerWidth < 1200;
+let rightRailCollapsed = window.innerWidth < 1200;
+let activeLeftTab: LeftRailTab = "emcon";
+let activePopover: HudPopoverKind = "none";
+let activeMobileDrawer: MobileDrawerKind = "none";
+
+const leftDrawer = document.createElement("section");
+leftDrawer.className = "left-drawer";
+leftDrawer.innerHTML =
+  '<div class="left-drawer-tabs" role="tablist" aria-label="C2 and emission control"><button type="button" role="tab" id="tabBtnEmcon" aria-selected="true" data-left-tab="emcon">EMCON</button><button type="button" role="tab" id="tabBtnNetwork" aria-selected="false" data-left-tab="network">NETWORK</button></div><div class="left-drawer-pane" id="paneEmcon" role="tabpanel" aria-labelledby="tabBtnEmcon"></div><div class="left-drawer-pane" id="paneNetwork" role="tabpanel" aria-labelledby="tabBtnNetwork" hidden></div>';
+const emconPane = leftDrawer.querySelector("#paneEmcon") as HTMLElement;
+const networkPane = leftDrawer.querySelector("#paneNetwork") as HTMLElement;
+hudRailLeft.appendChild(leftDrawer);
+
 const tacticalNetworkRuntime = createTacticalNetworkRuntime({
   scene,
-  parent: document.querySelector("#app") as HTMLElement,
+  parent: networkPane,
   observation: () => airCombat.tacticalNetworkObservation(),
   sovietObservation: () => airCombat.sovietC2Observation(),
   fleetObservation: () => fleetIntegration?.observation(elapsed),
+  onVisibilityChange: (visible) => {
+    if (!visible) return;
+    commandBus.dispatch({ type: "hud/set-left-tab", tab: "network" });
+    if (window.innerWidth <= 850) {
+      commandBus.dispatch({ type: "hud/set-mobile-drawer", drawer: "left" });
+    } else {
+      commandBus.dispatch({ type: "hud/toggle-left-rail", collapsed: false });
+    }
+  },
 });
 function addOceanSplash(position: THREE.Vector3, energy: number) {
   ocean.addSplash(position, energy);
@@ -388,7 +473,7 @@ airCombat.onCountermeasureVisual = (type, position, velocity) => {
 };
 let airShipHits = 0,
   airShipDamage = 0;
-canvas.dataset.oceanBackend = ocean.backend;
+telemetryBridge.set("oceanBackend", ocean.backend);
 function updateMaterialDiagnostics() {
   let mappedMaterials = 0;
   scene.traverse((object) => {
@@ -403,18 +488,18 @@ function updateMaterialDiagnostics() {
         material.normalMap,
     ).length;
   });
-  canvas.dataset.pbrMappedMaterials = String(mappedMaterials);
-  canvas.dataset.hullStations = String(defender.userData.hullStations ?? 0);
-  canvas.dataset.hullSectionPoints = String(
+  telemetryBridge.set("pbrMappedMaterials", String(mappedMaterials));
+  telemetryBridge.set("hullStations", String(defender.userData.hullStations ?? 0));
+  telemetryBridge.set("hullSectionPoints", String(
     defender.userData.hullSectionPoints ?? 0,
-  );
-  canvas.dataset.hullLength = Number(defender.userData.hullLength ?? 0).toFixed(
+  ));
+  telemetryBridge.set("hullLength", Number(defender.userData.hullLength ?? 0).toFixed(
     2,
-  );
-  canvas.dataset.hullBeam = Number(defender.userData.hullBeam ?? 0).toFixed(2);
-  canvas.dataset.hullLengthBeamRatio = Number(
+  ));
+  telemetryBridge.set("hullBeam", Number(defender.userData.hullBeam ?? 0).toFixed(2));
+  telemetryBridge.set("hullLengthBeamRatio", Number(
     defender.userData.hullLengthBeamRatio ?? 0,
-  ).toFixed(2);
+  ).toFixed(2));
 }
 const grid = new THREE.GridHelper(1200, 48, 0x1d6570, 0x123f4b);
 grid.position.y = 0.15;
@@ -785,7 +870,6 @@ function resetSurfaceStrikeLoadout() {
 }
 resetSurfaceStrikeLoadout();
 const radarCanvas = document.querySelector("#radar") as HTMLCanvasElement;
-const radarCtx = radarCanvas?.getContext("2d");
 const radarName = document.querySelector("#radarName") as HTMLElement;
 const tacticalRadar = new TacticalRadarDisplay({
   canvas: radarCanvas,
@@ -793,6 +877,7 @@ const tacticalRadar = new TacticalRadarDisplay({
   status: document.querySelector<HTMLElement>("#radarStatus"),
   rangeButton: document.querySelector<HTMLButtonElement>("#radarRange"),
   orientationButton: document.querySelector<HTMLButtonElement>("#radarOrientation"),
+  onTrackSelected: (trackId) => selectRadarTrackById(trackId),
 });
 let launcherCycle = 0;
 const lastTrackClasses = new Map<number, string>(),
@@ -806,7 +891,6 @@ const srbocRoundsInFlight: SrbocRound[] = [];
 const vlsLaunchEffects: VlsLaunchEffect[] = [];
 let chaffSerial = 0;
 let worldUnitsPerKm = DEFAULT_WORLD_UNITS_PER_KM;
-const RADAR_PIXELS_PER_WORLD_UNIT = 0.14;
 function defensiveShotRequirement(missile: DefenseTarget, _quality: number) {
   const targetId = defenseSourceForTarget(missile);
   if (missile.entity?.kind === "aircraft") {
@@ -1529,35 +1613,35 @@ function updateVlsCells(dt: number) {
     launchEffect: createVlsLaunchEffect,
     log,
     report: ({ readyMr, readyEr, pendingMr, pendingEr, spent, disabledFwd, disabledAft, returning }) => {
-  canvas.dataset.vlsFwdMinLaunchGap = Number.isFinite(
+  telemetryBridge.set("vlsFwdMinLaunchGap", Number.isFinite(
     vlsBanks.FWD.minimumObservedGap,
   )
     ? vlsBanks.FWD.minimumObservedGap.toFixed(2)
-    : "";
-  canvas.dataset.vlsAftMinLaunchGap = Number.isFinite(
+    : "");
+  telemetryBridge.set("vlsAftMinLaunchGap", Number.isFinite(
     vlsBanks.AFT.minimumObservedGap,
   )
     ? vlsBanks.AFT.minimumObservedGap.toFixed(2)
-    : "";
-  canvas.dataset.vlsFwdLastCell = String(vlsBanks.FWD.lastCellIndex + 1 || "");
-  canvas.dataset.vlsAftLastCell = String(vlsBanks.AFT.lastCellIndex + 1 || "");
-  canvas.dataset.vlsFwdLaunchHistory = vlsBanks.FWD.launchHistory.join(",");
-  canvas.dataset.vlsAftLaunchHistory = vlsBanks.AFT.launchHistory.join(",");
-  canvas.dataset.vlsMrReady = String(readyMr);
-  canvas.dataset.vlsErReady = String(readyEr);
-  canvas.dataset.vlsMrPending = String(pendingMr);
-  canvas.dataset.vlsErPending = String(pendingEr);
-  canvas.dataset.vlsMrAvailable = String(sm2Ammo);
-  canvas.dataset.vlsErAvailable = String(sm2erAmmo);
-  canvas.dataset.vlsOtherLoaded = String(
+    : "");
+  telemetryBridge.set("vlsFwdLastCell", String(vlsBanks.FWD.lastCellIndex + 1 || ""));
+  telemetryBridge.set("vlsAftLastCell", String(vlsBanks.AFT.lastCellIndex + 1 || ""));
+  telemetryBridge.set("vlsFwdLaunchHistory", vlsBanks.FWD.launchHistory.join(","));
+  telemetryBridge.set("vlsAftLaunchHistory", vlsBanks.AFT.launchHistory.join(","));
+  telemetryBridge.set("vlsMrReady", String(readyMr));
+  telemetryBridge.set("vlsErReady", String(readyEr));
+  telemetryBridge.set("vlsMrPending", String(pendingMr));
+  telemetryBridge.set("vlsErPending", String(pendingEr));
+  telemetryBridge.set("vlsMrAvailable", String(sm2Ammo));
+  telemetryBridge.set("vlsErAvailable", String(sm2erAmmo));
+  telemetryBridge.set("vlsOtherLoaded", String(
     vlsCells.filter((cell) => cell.loadout === "OTHER").length,
-  );
-  canvas.dataset.vlsSpent = String(spent);
-  canvas.dataset.vlsDisabledFwd = String(disabledFwd);
-  canvas.dataset.vlsDisabledAft = String(disabledAft);
-  canvas.dataset.vlsTrappedFwd = String(vlsBanks.FWD.trappedRounds);
-  canvas.dataset.vlsTrappedAft = String(vlsBanks.AFT.trappedRounds);
-  canvas.dataset.vlsReturning = String(returning);
+  ));
+  telemetryBridge.set("vlsSpent", String(spent));
+  telemetryBridge.set("vlsDisabledFwd", String(disabledFwd));
+  telemetryBridge.set("vlsDisabledAft", String(disabledAft));
+  telemetryBridge.set("vlsTrappedFwd", String(vlsBanks.FWD.trappedRounds));
+  telemetryBridge.set("vlsTrappedAft", String(vlsBanks.AFT.trappedRounds));
+  telemetryBridge.set("vlsReturning", String(returning));
     },
   });
 }
@@ -2064,15 +2148,25 @@ function updateSubsystemPanel() {
       `[data-system="${system.id}"]`,
     );
     if (!row) continue;
-    row.classList.toggle(
-      "damaged",
-      system.health < 99.5 && system.health >= 65,
-    );
-    row.classList.toggle("degraded", system.health < 65 && system.health > 5);
-    row.classList.toggle("failed", system.health <= 5);
+    const isDamaged = system.health < 99.5 && system.health >= 65;
+    const isDegraded = system.health < 65 && system.health > 5;
+    const isFailed = system.health <= 5;
+    row.classList.toggle("damaged", isDamaged);
+    row.classList.toggle("degraded", isDegraded);
+    row.classList.toggle("failed", isFailed);
     (row.querySelector("i") as HTMLElement).style.width = `${system.health}%`;
-    (row.querySelector("b") as HTMLElement).textContent =
-      system.health <= 5 ? "FAIL" : String(Math.round(system.health));
+    const statusBadge: SubsystemStatusBadge = isFailed
+      ? "FAIL"
+      : isDegraded
+        ? "DEG"
+        : isDamaged
+          ? "DMG"
+          : "NOM";
+    const badgeEl = row.querySelector(".subsystem-badge");
+    if (badgeEl) badgeEl.textContent = statusBadge;
+    (row.querySelector("b") as HTMLElement).textContent = isFailed
+      ? "0"
+      : String(Math.round(system.health));
   }
   const summary = subsystemPanel.querySelector("#damageSummary")!;
   summary.textContent = failed
@@ -2086,7 +2180,7 @@ function subsystemRows() {
   return subsystemList
     .map(
       (system) =>
-        `<div class="subsystem-row" data-system="${system.id}"><span>${system.label}</span><div><i></i></div><b>100</b></div>`,
+        `<div class="subsystem-row" data-system="${system.id}"><span>${system.label}</span><div><i></i></div><span class="subsystem-status"><em class="subsystem-badge">NOM</em><b>100</b></span></div>`,
     )
     .join("");
 }
@@ -2320,17 +2414,10 @@ let running = true,
   srbocEnabled = DEFAULT_SURFACE_CONFIG.srbocEnabled,
   srbocRounds = DEFAULT_SURFACE_CONFIG.srbocRounds,
   lastSrboc = -20;
-let dragging = false,
-  px = 0,
-  py = 0,
-  az = 0.65,
-  el = 0.48,
-  dist = 210,
-  cinematic = false,
-  viewMode: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 = 2,
-  selectedAircraftId: string | null = null;
-let fleetOverviewCamera = false;
-let fleetLaunchCameraShipId: string | null = null;
+const cameraController = new CameraController(camera, { kind: "tactical-standoff" });
+const viewportPicker = new ViewportPicker();
+let selectedAircraftId: string | null = null;
+let selectedFleetTrackId: string | null = null;
 let shipSpeedKnots = DEFAULT_SURFACE_CONFIG.initialSpeedKnots,
   shipDesiredHeading = 0,
   shipCommandedSpeedKnots = activeShip.platform.patrolSpeedKnots,
@@ -2349,6 +2436,17 @@ let scenarioBriefingLocked = false;
 let activeGuidanceUi: ScenarioGuidanceUi | null = null;
 const dynamicScore = new DynamicScoreRuntime();
 const themeTrack = new ThemeTrackRuntime();
+const userSettings: UserSettings = loadUserSettings();
+setLanguage(userSettings.language);
+const tacticalAudioBus = new TacticalAudioBus(dynamicScore);
+tacticalAudioBus.setMasterVolume(userSettings.masterVolume);
+tacticalAudioBus.setMusicVolume(userSettings.musicVolume);
+tacticalAudioBus.setSfxVolume(userSettings.sfxVolume);
+void tacticalAudioBus.setMuted(userSettings.muted);
+tacticalAudioBus.attachGestureUnlock(window);
+const hudCenterEl = document.querySelector("#hudCenter") as HTMLElement;
+const alertManager = new AlertManager(hudCenterEl);
+let activeAarPrecomputed: PrecomputedAarData | null = null;
 const lostCommsRuntime = new LostCommsRuntime();
 let lastGuidanceWeatherPhase = "";
 let lastGuidanceNetworkState = "";
@@ -2392,16 +2490,19 @@ function rebuildFleetIntegration() {
   fleetIntegration?.dispose();
   fleetIntegration = null;
   if (!fleetModeEnabled) {
-    fleetOverviewCamera = false;
-    canvas.dataset.fleetId = "";
-    canvas.dataset.fleetFormation = "";
-    canvas.dataset.fleetShips = "";
-    canvas.dataset.fleetShipCount = "0";
-    canvas.dataset.fleetCompanionTargets = "";
-    canvas.dataset.fleetElectronicWarfare = "";
-    canvas.dataset.fleetCiws = "";
-    canvas.dataset.fleetDamage = "";
-    canvas.dataset.fleetSurfaceAssignments = "";
+    if (cameraController.mode.kind === "fleet-overview" || cameraController.activeFleetShipId()) {
+      cameraController.setMode({ kind: "tactical-standoff" });
+    }
+    telemetryBridge.set("fleetId", "");
+    telemetryBridge.set("fleetFormation", "");
+    telemetryBridge.set("fleetShips", "");
+    telemetryBridge.set("fleetShipCount", "0");
+    telemetryBridge.set("fleetCompanionTargets", "");
+    telemetryBridge.set("fleetElectronicWarfare", "");
+    telemetryBridge.set("fleetCiws", "");
+    telemetryBridge.set("fleetDamage", "");
+    telemetryBridge.set("fleetSurfaceAssignments", "");
+    telemetryBridge.flush(performance.now(), true);
     return;
   }
   const scenario = activeCompiledScenario?.navalForces.find((force) => force.side === "blue")
@@ -2463,10 +2564,10 @@ function rebuildFleetIntegration() {
     log,
   });
   fleetIntegration.setPropagationZones(scenarioPropagationZones());
-  canvas.dataset.fleetId = fleetIntegration.force.id;
-  canvas.dataset.fleetFormation = fleetFormation;
-  canvas.dataset.fleetShips = [...fleetIntegration.force.ships.keys()].join("|");
-  canvas.dataset.fleetShipCount = String(fleetIntegration.force.ships.size);
+  telemetryBridge.set("fleetId", fleetIntegration.force.id);
+  telemetryBridge.set("fleetFormation", fleetFormation);
+  telemetryBridge.set("fleetShips", [...fleetIntegration.force.ships.keys()].join("|"));
+  telemetryBridge.set("fleetShipCount", String(fleetIntegration.force.ships.size));
   if (datalinkEraInput.value === "cec-enabled") {
     cecRuntime.reset();
     cecRuntime.network.config.enabled = true;
@@ -2475,11 +2576,12 @@ function rebuildFleetIntegration() {
       alive: ship.alive, receiveEnabled: ship.alive, transmitEnabled: ship.alive, timeSyncQuality: 1,
     });
   }
-  canvas.dataset.cecState = cecRuntime.network.roster.length ? "ACTIVE" : "OFF";
-  canvas.dataset.cecParticipants = cecRuntime.network.roster.map((participant) => participant.id).join("|");
+  telemetryBridge.set("cecState", cecRuntime.network.roster.length ? "ACTIVE" : "OFF");
+  telemetryBridge.set("cecParticipants", cecRuntime.network.roster.map((participant) => participant.id).join("|"));
   fleetIntegration.setElectronicWarfareEnabled(shipEcmEnabled);
   fleetIntegration.setCountermeasuresEnabled(srbocEnabled);
   fleetIntegration.setCiwsEnabled(ciwsEnabled);
+  telemetryBridge.flush(performance.now(), true);
 }
 let aarSnapshots: AarSnapshot[] = [],
   aarEvents: AarEvent[] = [],
@@ -2582,55 +2684,127 @@ const targetMarker = document.querySelector("#targetMarker") as HTMLElement,
     "#targetMarkerLabel",
   ) as HTMLElement,
   combatFlash = document.querySelector("#combatFlash") as HTMLElement;
-const controls = document.createElement("div");
-controls.className = "combat-controls";
-controls.style.cssText =
-  "position:fixed;left:34px;bottom:150px;display:flex;gap:8px;z-index:8";
-document.body.appendChild(controls);
 const subsystemPanel = document.createElement("section");
 subsystemPanel.className = "subsystem-panel";
 subsystemPanel.innerHTML = `<header><b>DAMAGE CONTROL</b><span id="damageSummary">ALL SYSTEMS NOMINAL</span></header><div class="subsystem-grid">${subsystemRows()}</div>`;
-document.body.appendChild(subsystemPanel);
+hudRailLeft.insertBefore(subsystemPanel, leftDrawer);
 const airStatusPanel = document.createElement("section");
 airStatusPanel.className = "air-status";
 airStatusPanel.innerHTML =
   "<b>JOINT AIR PICTURE</b><span>AIR OPERATIONS STANDBY</span>";
-document.body.appendChild(airStatusPanel);
+hudRailRight.insertBefore(airStatusPanel, feed);
 // Platform-level emission control panel. Changes flow through AirCombatSystem so
 // radar, passive sensors and AAR retain one authoritative state transition.
 const emconPanel = document.createElement("section");
 emconPanel.className = "emcon-panel";
-emconPanel.style.cssText = "position:fixed;right:24px;top:92px;z-index:12;background:#071923e8;border:1px solid #38666b;color:#d5edf0;padding:10px 12px;font:11px Arial;letter-spacing:1px;min-width:220px";
-emconPanel.innerHTML = '<header style="display:flex;justify-content:space-between;gap:12px"><b>EMISSION CONTROL</b><span data-emcon-state>--</span></header><select data-emcon-platform style="width:100%;margin-top:7px;background:#0a252d;color:#d5edf0;border:1px solid #315f63;padding:5px"></select><div data-emcon-modes style="display:flex;gap:4px;margin-top:7px"><button data-mode="active">ACTIVE</button><button data-mode="emcon">EMCON</button><button data-mode="passive-only">PASSIVE ONLY</button></div><small data-emcon-detail style="display:block;margin-top:6px;color:#8fb8bb">Radar and passive suite status</small>';
-document.body.appendChild(emconPanel);
+emconPanel.innerHTML = '<header><b>EMISSION CONTROL</b><span data-emcon-state>--</span></header><select data-emcon-platform aria-label="EMCON platform"></select><div class="emcon-modes" data-emcon-modes><button type="button" data-mode="active">ACTIVE</button><button type="button" data-mode="emcon">EMCON</button><button type="button" data-mode="passive-only">PASSIVE ONLY</button></div><small data-emcon-detail>Radar and passive suite status</small>';
+emconPane.appendChild(emconPanel);
 const emconPlatform = emconPanel.querySelector("[data-emcon-platform]") as HTMLSelectElement;
 const emconState = emconPanel.querySelector("[data-emcon-state]") as HTMLElement;
 const emconDetail = emconPanel.querySelector("[data-emcon-detail]") as HTMLElement;
+let lastAirStatusDisplay = "";
+let lastAirStatusHtml = "";
+function updateAirStatusPanel() {
+  const nextDisplay = airCombat.enabled ? "block" : "none";
+  if (nextDisplay !== lastAirStatusDisplay) {
+    airStatusPanel.style.display = nextDisplay;
+    lastAirStatusDisplay = nextDisplay;
+  }
+  if (!airCombat.enabled) return;
+  const air = airCombat.diagnostics();
+  const airVisuals = airCombat.visualDiagnostics();
+  const airRows = airCombat.aircraft
+    .map((aircraft) => {
+      const bestTrack = Math.max(
+        0,
+        ...[...aircraft.tracks.values()].map((track) => track.quality),
+      );
+      const fuel = Math.round(
+        (aircraft.fuel / aircraft.definition.flight.fuelSeconds) * 100,
+      );
+      const ammo = [...aircraft.ammo.values()].reduce(
+        (sum, count) => sum + count,
+        0,
+      );
+      const structure = Math.round(
+        aircraft.subsystemHealth.get("structure") ?? 0,
+      );
+      const damage =
+        aircraft.side === "blue"
+          ? `STR ${structure}%`
+          : aircraft.state === "disabled" || aircraft.state === "crashed"
+            ? "KILL CONFIRMED"
+            : "BDA UNKNOWN";
+      const afterburner = aircraft.definition.flight.thrust.afterburnerAvailable
+        ? ` / AB ${aircraft.afterburnerRemaining.toFixed(0)}s`
+        : "";
+      return `<small>${aircraft.definition.id} ${aircraft.formationIndex + 1} / ${aircraft.mission.toUpperCase()} / ${aircraft.thrustMode.toUpperCase()}${afterburner} / ${aircraft.formationStatus.toUpperCase()} ${Number.isFinite(aircraft.formationError) ? aircraft.formationError.toFixed(0) : "LOST"} / TQ ${Math.round(bestTrack * 100)}% / L16 ${aircraft.networkTracks.size} / FUEL ${fuel}% / WPN ${ammo} / ${damage}</small>`;
+    })
+    .join("<br>");
+  const nextHtml = `<b>JOINT AIR PICTURE</b><span>BLUE <strong>${air.blueLive}</strong> / RED <strong>${air.redLive}</strong> / WEAPONS ${air.activeMissiles}</span><br><span>CHAFF ${air.chaff} / FLARES ${air.flares} / SMOKE ${airVisuals.smoking} / FIRE ${airVisuals.burning}</span><br>${airRows}`;
+  if (nextHtml !== lastAirStatusHtml) {
+    airStatusPanel.innerHTML = nextHtml;
+    lastAirStatusHtml = nextHtml;
+  }
+}
+let lastEmconRosterKey = "";
+let lastEmconStateText = "";
+let lastEmconDetailText = "";
+let lastClockText = "";
 function refreshEmconPanel() {
   const alive = airCombat.aircraft.filter((a) => a.alive && a.state !== "departed-safe");
-  const selected = emconPlatform.value;
   const ships = fleetIntegration ? [...fleetIntegration.force.ships.values()].filter((s) => s.alive) : [];
-  const options = [...alive.map((a) => Object.assign(document.createElement("option"), { value: `air:${a.id}`, textContent: `AIR / ${a.id} / ${a.definition.name}` })), ...ships.map((s) => Object.assign(document.createElement("option"), { value: `ship:${s.id}`, textContent: `SHIP / ${s.id} / ${s.definition.name}` }))];
-  emconPlatform.replaceChildren(...options);
-  if (options.some((o) => o.value === selected)) emconPlatform.value = selected;
+  const rosterKey = [
+    ...alive.map((a) => `air:${a.id}:${a.definition.name}`),
+    ...ships.map((s) => `ship:${s.id}:${s.definition.name}`),
+  ].join("|");
+  if (rosterKey !== lastEmconRosterKey) {
+    const selected = emconPlatform.value;
+    const options = [...alive.map((a) => Object.assign(document.createElement("option"), { value: `air:${a.id}`, textContent: `AIR / ${a.id} / ${a.definition.name}` })), ...ships.map((s) => Object.assign(document.createElement("option"), { value: `ship:${s.id}`, textContent: `SHIP / ${s.id} / ${s.definition.name}` }))];
+    emconPlatform.replaceChildren(...options);
+    if (options.some((o) => o.value === selected)) emconPlatform.value = selected;
+    lastEmconRosterKey = rosterKey;
+  }
   const [kind, id] = emconPlatform.value.split(":");
   const current = alive.find((a) => kind === "air" && a.id === id);
   const ship = ships.find((s) => kind === "ship" && s.id === id);
-  if (!current && !ship) { emconState.textContent = "NO PLATFORM"; return; }
-  emconState.textContent = (current?.emconMode ?? ship?.emconMode ?? "active").toUpperCase();
-  emconDetail.textContent = current
+  if (!current && !ship) {
+    if (lastEmconStateText !== "NO PLATFORM") {
+      emconState.textContent = "NO PLATFORM";
+      lastEmconStateText = "NO PLATFORM";
+    }
+    return;
+  }
+  const nextStateText = (current?.emconMode ?? ship?.emconMode ?? "active").toUpperCase();
+  if (nextStateText !== lastEmconStateText) {
+    emconState.textContent = nextStateText;
+    lastEmconStateText = nextStateText;
+  }
+  const nextDetailText = current
     ? `RADAR ${current.radarActive ? "EMITTING" : "SILENT"} · IRST ${current.definition.passiveSensors?.irst ? "READY" : "N/A"} · ESM ${current.definition.passiveSensors?.esm ? "READY" : "N/A"} · CUES ${current.passiveTracks.size}`
     : `RADAR ${(ship?.emconMode === "active") ? "EMITTING" : "SILENT"} · ESM ${ship?.definition.passiveSensors?.esm ? "READY" : "N/A"} · CUES ${ship?.passiveTracks.size ?? 0}`;
+  if (nextDetailText !== lastEmconDetailText) {
+    emconDetail.textContent = nextDetailText;
+    lastEmconDetailText = nextDetailText;
+  }
 }
-emconPlatform.addEventListener("change", refreshEmconPanel);
+emconPlatform.addEventListener("change", () =>
+  commandBus.dispatch({ type: "emcon/select-platform", platformKey: emconPlatform.value }),
+);
 emconPanel.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((button) => button.addEventListener("click", () => {
-  const [kind, id] = emconPlatform.value.split(":");
-  if (kind === "air" && id) airCombat.setEmconMode(id, button.dataset.mode as any);
-  if (kind === "ship" && id) fleetIntegration?.setShipEmconMode(id, button.dataset.mode as any, elapsed);
-  refreshEmconPanel();
+  const mode = button.dataset.mode as EmconMode | undefined;
+  if (!mode) return;
+  commandBus.dispatch({
+    type: "emcon/set-mode",
+    platformKey: emconPlatform.value,
+    mode,
+  });
 }));
 refreshEmconPanel();
 updateSubsystemPanel();
+const modalManager = new ModalManager({
+  isExternalLockActive: () => scenarioBriefingLocked,
+});
 const resultPanel = document.createElement("div");
 resultPanel.className = "result-panel aar-panel";
 resultPanel.style.display = "none";
@@ -2638,12 +2812,11 @@ document.body.appendChild(resultPanel);
 
 let placementMode: false | "enemy" | "ship" = false;
 const sandbox = document.createElement("div");
-sandbox.style.cssText =
-  "position:fixed;inset:0;margin:auto;width:470px;height:430px;background:#071923f5;border:1px solid #4ac0b8;color:#d5edf0;z-index:30;padding:28px;font:12px Arial;letter-spacing:1px";
+sandbox.className = "sandbox-panel";
 const threatOptions = THREAT_DEFINITIONS.map(
   (definition) => `<option>${definition.id}</option>`,
 ).join("");
-sandbox.innerHTML = `<div style="font-size:20px;letter-spacing:3px;margin-bottom:22px">SANDBOX SCENARIO</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:14px"><label>MISSILE TYPE<select id="sbType">${threatOptions}</select></label><label>MISSILE COUNT<input id="sbCount" type="number" min="1" max="24" value="6"></label><label>LAUNCH INTERVAL (s)<input id="sbInterval" type="number" min="0" max="20" step="0.5" value="1"></label><label>ALTITUDE (50 m/unit)<input id="sbAltitude" type="number" min="0.12" max="500" step="0.1" value="1.2"></label><label>CENTER X (10 = 1 KM)<input id="sbX" type="number" min="-800" max="800" value="0"></label><label>CENTER Z (10 = 1 KM)<input id="sbZ" type="number" min="-1200" max="-80" value="-600"></label><label>FORMATION SPREAD<input id="sbSpread" type="number" min="0" max="500" value="150"></label><label>START WEAPON<select id="sbWeapon"><option>RIM-67</option><option>SM-2MR</option><option>SM-2ER</option></select></label></div><button id="sbStart" style="margin-top:28px;width:100%;border:1px solid #4ac0b8;background:#0b2830;color:#bce7e5;padding:11px;cursor:pointer">START EXERCISE</button>`;
+sandbox.innerHTML = `<div class="sandbox-header"><span class="sandbox-kicker">MISSION LOBBY // FLEETEX 83-4</span><h2>SCENARIO &amp; SANDBOX SETUP</h2></div><div class="sandbox-grid"><label>MISSILE TYPE<select id="sbType">${threatOptions}</select></label><label>MISSILE COUNT<input id="sbCount" type="number" min="1" max="24" value="6"></label><label>LAUNCH INTERVAL (s)<input id="sbInterval" type="number" min="0" max="20" step="0.5" value="1"></label><label>ALTITUDE (1 unit = 50 m)<input id="sbAltitude" type="number" min="0.12" max="500" step="0.1" value="1.2"></label><label>CENTER X (10 units = 1 km)<input id="sbX" type="number" min="-800" max="800" value="0"></label><label>CENTER Z (10 units = 1 km)<input id="sbZ" type="number" min="-1200" max="-80" value="-600"></label><label>FORMATION SPREAD (10 = 1 km)<input id="sbSpread" type="number" min="0" max="500" value="150"></label><label>START WEAPON<select id="sbWeapon"><option>RIM-67</option><option>SM-2MR</option><option>SM-2ER</option></select></label></div><button id="sbStart" type="button" class="sandbox-start-btn">START EXERCISE</button>`;
 (sandbox.querySelector("#sbType") as HTMLSelectElement).value =
   DEFAULT_THREAT_ID;
 const defaultThreatPreset = getThreatDefinition(DEFAULT_THREAT_ID).preset;
@@ -2662,13 +2835,6 @@ const defaultThreatPreset = getThreatDefinition(DEFAULT_THREAT_ID).preset;
 (sandbox.querySelector("#sbZ") as HTMLInputElement).value = String(
   -defaultThreatPreset.range,
 );
-sandbox
-  .querySelectorAll("input,select")
-  .forEach(
-    (e: any) =>
-      (e.style.cssText =
-        "display:block;width:100%;margin-top:6px;background:#0a252d;border:1px solid #315f63;color:#d5edf0;padding:7px"),
-  );
 document.body.appendChild(sandbox);
 running = false;
 missiles.forEach((m) => {
@@ -2676,6 +2842,18 @@ missiles.forEach((m) => {
   m.path.visible = false;
 });
 sandbox.className = "sandbox-panel";
+modalManager.open({
+  id: "sandbox",
+  element: sandbox,
+  ariaLabel: "Sandbox Scenario Setup",
+  initialFocus: () => null,
+  restoreFocus: false,
+  onClose: () => {
+    modalManager.close("sandbox");
+    sandbox.style.display = "none";
+  },
+  closeOnEscape: () => elapsed > 0,
+});
 function numberInput(id: string) {
   return Number((sandbox.querySelector(id) as HTMLInputElement).value);
 }
@@ -2801,27 +2979,28 @@ function updateWebGpuUltraStatus() {
   webGpuUltraStatusElement.textContent = webGpuUltraStatus === "failed" ? "FAILED / CLICK TO RETRY" : webGpuUltraStatus.toUpperCase();
   webGpuUltraStatusElement.dataset.status = webGpuUltraStatus;
   ultraQualityField.title = webGpuUltraResult?.error || webGpuUltraResult?.adapterName || "WebGPU compute is initialized only when Ultra is selected";
-  canvas.dataset.webGpuUltraRequested = String(webGpuUltraInput.checked);
-  canvas.dataset.webGpuUltraStatus = webGpuUltraStatus;
-  canvas.dataset.webGpuUltraBackend = webGpuUltraResult?.backend ?? "WEBGL2";
-  canvas.dataset.webGpuUltraAdapter = webGpuUltraResult?.adapterName ?? "";
-  canvas.dataset.webGpuUltraError = webGpuUltraResult?.error ?? "";
-  canvas.dataset.webGpuUltraCloudDetail = webGpuUltraStatus === "active" ? "COMPUTE_FBM_128" : "OFF";
-  canvas.dataset.webGpuUltraScatter = webGpuUltraStatus === "active" ? "COMPUTE_SCATTER_ATLAS_128" : "OFF";
-  canvas.dataset.webGpuUltraDepth = webGpuUltraStatus === "active" ? "GTAO_DEPTH_RECONSTRUCTED" : "OFF";
-  canvas.dataset.webGpuUltraCloudVolume = webGpuUltraStatus === "active" ? "COMPUTE_VOLUME_64X32X64" : "OFF";
-  canvas.dataset.webGpuUltraTemporal = webGpuUltraStatus === "active"
+  telemetryBridge.set("webGpuUltraRequested", String(webGpuUltraInput.checked));
+  telemetryBridge.set("webGpuUltraStatus", webGpuUltraStatus);
+  telemetryBridge.set("webGpuUltraBackend", webGpuUltraResult?.backend ?? "WEBGL2");
+  telemetryBridge.set("webGpuUltraAdapter", webGpuUltraResult?.adapterName ?? "");
+  telemetryBridge.set("webGpuUltraError", webGpuUltraResult?.error ?? "");
+  telemetryBridge.set("webGpuUltraCloudDetail", webGpuUltraStatus === "active" ? "COMPUTE_FBM_128" : "OFF");
+  telemetryBridge.set("webGpuUltraScatter", webGpuUltraStatus === "active" ? "COMPUTE_SCATTER_ATLAS_128" : "OFF");
+  telemetryBridge.set("webGpuUltraDepth", webGpuUltraStatus === "active" ? "GTAO_DEPTH_RECONSTRUCTED" : "OFF");
+  telemetryBridge.set("webGpuUltraCloudVolume", webGpuUltraStatus === "active" ? "COMPUTE_VOLUME_64X32X64" : "OFF");
+  telemetryBridge.set("webGpuUltraTemporal", webGpuUltraStatus === "active"
     ? ultraInternalScale < 1 ? `TAAU_FULL_SCENE_${ultraInternalScale.toFixed(2)}X` : "NATIVE_NO_TAA"
-    : "OFF";
-  canvas.dataset.webGpuUltraInternalScale = webGpuUltraStatus === "active" ? ultraInternalScale.toFixed(2) : "1.00";
-  canvas.dataset.webGpuUltraVelocity = webGpuUltraStatus === "active" ? "OBJECT_PREVIOUS_MVP_RG16F" : "OFF";
-  canvas.dataset.webGpuUltraCloudShadows = webGpuUltraStatus === "active" ? "VOLUME_PROJECTED_3_LAYER" : "OFF";
-  canvas.dataset.webGpuUltraFroxel = webGpuUltraStatus === "active" ? "FROXEL_80X45X32_DYNAMIC_8" : "OFF";
-  canvas.dataset.webGpuUltraFroxelSpace = webGpuUltraStatus === "active" ? "WORLD_INVERSE_VP_POINT_LIGHTS" : "OFF";
-  canvas.dataset.webGpuUltraClustered = webGpuUltraStatus === "active" && clusteredLightingEnabled && webGpuUltraResult?.clusteredLighting ? "FORWARD_PLUS_32X18X24_64" : "OFF";
-  canvas.dataset.webGpuUltraClusteredError = webGpuUltraResult?.clusteredLightingError ?? "";
-  canvas.dataset.webGpuUltraAtmosphere = webGpuUltraStatus === "active" && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphereBackend ?? "OFF" : "OFF";
-  canvas.dataset.webGpuUltraAtmosphereRanges = webGpuUltraResult?.atmosphereRanges ?? "";
+    : "OFF");
+  telemetryBridge.set("webGpuUltraInternalScale", webGpuUltraStatus === "active" ? ultraInternalScale.toFixed(2) : "1.00");
+  telemetryBridge.set("webGpuUltraVelocity", webGpuUltraStatus === "active" ? "OBJECT_PREVIOUS_MVP_RG16F" : "OFF");
+  telemetryBridge.set("webGpuUltraCloudShadows", webGpuUltraStatus === "active" ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
+  telemetryBridge.set("webGpuUltraFroxel", webGpuUltraStatus === "active" ? "FROXEL_80X45X32_DYNAMIC_8" : "OFF");
+  telemetryBridge.set("webGpuUltraFroxelSpace", webGpuUltraStatus === "active" ? "WORLD_INVERSE_VP_POINT_LIGHTS" : "OFF");
+  telemetryBridge.set("webGpuUltraClustered", webGpuUltraStatus === "active" && clusteredLightingEnabled && webGpuUltraResult?.clusteredLighting ? "FORWARD_PLUS_32X18X24_64" : "OFF");
+  telemetryBridge.set("webGpuUltraClusteredError", webGpuUltraResult?.clusteredLightingError ?? "");
+  telemetryBridge.set("webGpuUltraAtmosphere", webGpuUltraStatus === "active" && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphereBackend ?? "OFF" : "OFF");
+  telemetryBridge.set("webGpuUltraAtmosphereRanges", webGpuUltraResult?.atmosphereRanges ?? "");
+  telemetryBridge.flush(performance.now(), true);
 }
 
 async function configureWebGpuUltra(requested: boolean) {
@@ -2884,10 +3063,10 @@ async function configureWebGpuUltra(requested: boolean) {
     ocean.setUltraCloudVolume(webGpuUltraResult.volumeTexture, webGpuUltraResult.detailTexture);
     ocean.setUltraSpectrum(ultraOceanFftEnabled ? webGpuUltraResult.oceanSpectrumTexture : null, webGpuUltraResult.oceanSpectrumFrames);
     if (gpuParticlesEnabled && webGpuUltraResult.particles) scene.add(webGpuUltraResult.particles.object);
-    canvas.dataset.webGpuUltraOcean = ultraOceanFftEnabled && webGpuUltraResult.oceanSpectrumTexture ? `FFT_${webGpuUltraResult.oceanSpectrumFrames}X64` : "GERSTNER";
-    canvas.dataset.webGpuUltraOceanCompute = webGpuUltraResult.oceanSpectrumBackend;
-    canvas.dataset.webGpuUltraOceanError = webGpuUltraResult.oceanSpectrumError;
-    canvas.dataset.webGpuUltraOceanRanges = String(webGpuUltraResult.oceanSpectrumTexture?.userData.channelRanges ?? "unknown");
+    telemetryBridge.set("webGpuUltraOcean", ultraOceanFftEnabled && webGpuUltraResult.oceanSpectrumTexture ? `FFT_${webGpuUltraResult.oceanSpectrumFrames}X64` : "GERSTNER");
+    telemetryBridge.set("webGpuUltraOceanCompute", webGpuUltraResult.oceanSpectrumBackend);
+    telemetryBridge.set("webGpuUltraOceanError", webGpuUltraResult.oceanSpectrumError);
+    telemetryBridge.set("webGpuUltraOceanRanges", String(webGpuUltraResult.oceanSpectrumTexture?.userData.channelRanges ?? "unknown"));
     temporalReconstructionPass.setRequested(webGpuUltraResult.status === "active" && ultraInternalScale < 1);
     hizScreenSpacePass.setRequested(webGpuUltraResult.status === "active");
     outputPass.enabled = webGpuUltraResult.status !== "active" || ultraInternalScale >= 1;
@@ -3137,8 +3316,7 @@ patternSelect.onchange = () => {
   if (patternSelect.value === "SALVO")
     (sandbox.querySelector("#sbInterval") as HTMLInputElement).value = "0";
 };
-sandbox.style.height = "570px";
-const sandboxGrid = sandbox.querySelector('div[style*="grid"]')!;
+const sandboxGrid = sandbox.querySelector(".sandbox-grid")!;
 for (const [label, id, value] of [
   ["SHIP X", "sbShipX", "0"],
   ["SHIP Z", "sbShipZ", "40"],
@@ -3485,11 +3663,23 @@ function previewImportedScenario(scenario: ScenarioDocument): Promise<boolean> {
   overlay.innerHTML = `<section role="dialog" aria-modal="true" aria-label="Scenario import preview"><small>LOCAL SCENARIO IMPORT / READ-ONLY PREVIEW</small><h2>${escape(scenario.metadata.title)}</h2><p>${escape(scenario.metadata.description)}</p><div class="summary"><span>SCHEMA<b>v${scenario.schemaVersion}</b></span><span>FORCES<b>${scenario.forces.length}</b></span><span>SHIPS / AIRCRAFT<b>${ships} / ${aircraft}</b></span><span>DURATION<b>${minutes} MIN</b></span></div><div class="validation">VALIDATION PASSED — IDs, references, routes, catalogs and schema are internally consistent.</div><p><small>${escape(scenario.metadata.region)} · ${scenario.metadata.year} · SEED ${scenario.simulation.seed}<br>Imported files are data only. They cannot execute code or load external resources.</small></p><footer><button type="button" data-cancel>CANCEL</button><button type="button" data-confirm>LOAD SCENARIO</button></footer></section>`;
   document.body.append(overlay);
   return new Promise((resolve) => {
-    const finish = (accepted: boolean) => { overlay.remove(); resolve(accepted); };
+    const section = overlay.querySelector("section") as HTMLElement;
+    const confirmBtn = overlay.querySelector<HTMLButtonElement>("[data-confirm]")!;
+    const finish = (accepted: boolean) => {
+      modalManager.close("import-preview");
+      overlay.remove();
+      resolve(accepted);
+    };
     overlay.querySelector<HTMLElement>("[data-cancel]")!.onclick = () => finish(false);
-    overlay.querySelector<HTMLElement>("[data-confirm]")!.onclick = () => finish(true);
-    overlay.addEventListener("keydown", (event) => { if (event.key === "Escape") finish(false); });
-    (overlay.querySelector("[data-confirm]") as HTMLButtonElement).focus();
+    confirmBtn.onclick = () => finish(true);
+    modalManager.open({
+      id: "import-preview",
+      element: section,
+      ariaLabel: "Scenario import preview",
+      initialFocus: confirmBtn,
+      onClose: () => finish(false),
+      closeOnEscape: true,
+    });
   });
 }
 
@@ -3646,16 +3836,14 @@ function handleScenarioGuidanceFocus(focus: GuidanceFocus) {
   }
   if (focus.kind === "overview" || focus.kind === "zone") {
     selectedAircraftId = null;
-    fleetOverviewCamera = true;
-    viewMode = 9;
+    cameraController.setMode({ kind: "fleet-overview" });
     return;
   }
   if (focus.kind === "formation" && focus.targetId) {
     const aircraft = airCombat.aircraft.find((candidate) => candidate.formationId === focus.targetId && candidate.alive);
     if (aircraft) {
       selectedAircraftId = aircraft.id;
-      fleetOverviewCamera = false;
-      viewMode = aircraft.side === "blue" ? 7 : 8;
+      cameraController.setMode({ kind: "aircraft-chase", aircraftId: aircraft.id, side: aircraft.side });
       return;
     }
   }
@@ -3663,15 +3851,12 @@ function handleScenarioGuidanceFocus(focus: GuidanceFocus) {
     const aircraft = airCombat.aircraft.find((candidate) => candidate.id === focus.targetId || candidate.formationId === focus.targetId);
     if (aircraft) {
       selectedAircraftId = aircraft.id;
-      fleetOverviewCamera = false;
-      viewMode = aircraft.side === "blue" ? 7 : 8;
+      cameraController.setMode({ kind: "aircraft-chase", aircraftId: aircraft.id, side: aircraft.side });
       return;
     }
     const fleetShip = fleetIntegration?.force.ships.get(focus.targetId);
     if (fleetShip?.alive) {
-      fleetLaunchCameraShipId = focus.targetId;
-      fleetOverviewCamera = false;
-      viewMode = 2;
+      cameraController.setMode({ kind: "ship-orbit", shipId: focus.targetId });
     }
   }
 }
@@ -3744,6 +3929,7 @@ function initializeActiveScenarioSystems() {
     return;
   }
   activeGuidanceUi = new ScenarioGuidanceUi(activeScenarioDocument, {
+    hudParent: hudRailLeft,
     scoreEnabled: dynamicScore.isEnabled(),
     themePlaying: themeTrack.isPlaying(),
     onThemeToggle: async () => {
@@ -3924,9 +4110,9 @@ function updateActiveScenarioSystems() {
       lastScenarioCommsWindowOpen = weather.communicationWindowOpen;
       log(`COMMS WINDOW / ${weather.communicationWindowOpen ? "OPEN" : "CLOSED"} / STRENGTH ${weather.communicationWindowStrength.toFixed(2)} / LOCAL PARTICIPANTS ${windowParticipants.join(",") || "NONE"}`);
     }
-    canvas.dataset.spaceWeatherSpatialStates = spatialStates.join("|");
-    canvas.dataset.localWeatherStates = localWeatherStates.join("|");
-    canvas.dataset.weatherFronts = weatherFrontSnapshots.map((front) => `${front.id}:${front.center.x.toFixed(1)},${front.center.z.toFixed(1)}:${front.intensity.toFixed(2)}`).join("|");
+    telemetryBridge.set("spaceWeatherSpatialStates", spatialStates.join("|"));
+    telemetryBridge.set("localWeatherStates", localWeatherStates.join("|"));
+    telemetryBridge.set("weatherFronts", weatherFrontSnapshots.map((front) => `${front.id}:${front.center.x.toFixed(1)},${front.center.z.toFixed(1)}:${front.intensity.toFixed(2)}`).join("|"));
   }
   activeGuidanceRuntime.setPaused(!running || scenarioBriefingLocked);
   const guidance = activeGuidanceRuntime.update(elapsed);
@@ -3934,18 +4120,18 @@ function updateActiveScenarioSystems() {
     log(`SCENARIO GUIDANCE / ${event.action.toUpperCase()}${event.cueId ? ` / ${event.cueId}` : ""}${event.mode ? ` / ${event.mode.toUpperCase()}` : ""}`);
   const activeTaskLabel = activeScenarioTaskLabel();
   activeGuidanceUi?.update(guidance, activeScenarioRuntime.snapshot().phase.toUpperCase(), activeTaskLabel);
-  canvas.dataset.scenarioId = activeScenarioDocument.id;
-  canvas.dataset.scenarioSchemaVersion = String(activeScenarioDocument.schemaVersion);
-  canvas.dataset.scenarioPhase = activeScenarioRuntime.snapshot().phase;
-  canvas.dataset.scenarioObjectives = activeScenarioRuntime.snapshot().objectives
-    .map((objective) => `${objective.definition.id}:${objective.state}`).join("|");
-  canvas.dataset.scenarioGuidanceTask = activeTaskLabel;
-  canvas.dataset.scenarioEnded = String(activeScenarioRuntime.snapshot().ended);
-  canvas.dataset.scenarioCommandMessages = scenarioCommandAudit.join("|");
-  canvas.dataset.spaceWeatherPhase = weather?.phase ?? "none";
-  canvas.dataset.spaceWeatherIntensity = (weather?.intensity ?? 0).toFixed(3);
-  canvas.dataset.spaceWeatherCommsWindow = String(weather?.communicationWindowOpen ?? false);
-  canvas.dataset.lostCommsStates = lostCommsRuntime.all().map((state) => `${state.platformId}:${state.connected ? "connected" : "lost"}:${state.doctrineId}`).join("|");
+  telemetryBridge.set("scenarioId", activeScenarioDocument.id);
+  telemetryBridge.set("scenarioSchemaVersion", String(activeScenarioDocument.schemaVersion));
+  telemetryBridge.set("scenarioPhase", activeScenarioRuntime.snapshot().phase);
+  telemetryBridge.set("scenarioObjectives", activeScenarioRuntime.snapshot().objectives
+    .map((objective) => `${objective.definition.id}:${objective.state}`).join("|"));
+  telemetryBridge.set("scenarioGuidanceTask", activeTaskLabel);
+  telemetryBridge.set("scenarioEnded", String(activeScenarioRuntime.snapshot().ended));
+  telemetryBridge.set("scenarioCommandMessages", scenarioCommandAudit.join("|"));
+  telemetryBridge.set("spaceWeatherPhase", weather?.phase ?? "none");
+  telemetryBridge.set("spaceWeatherIntensity", (weather?.intensity ?? 0).toFixed(3));
+  telemetryBridge.set("spaceWeatherCommsWindow", String(weather?.communicationWindowOpen ?? false));
+  telemetryBridge.set("lostCommsStates", lostCommsRuntime.all().map((state) => `${state.platformId}:${state.connected ? "connected" : "lost"}:${state.doctrineId}`).join("|"));
   const activeAirWeapons = airCombat.missiles.filter((missile) => missile.phase !== "destroyed").length;
   const activeSurfaceWeapons = missiles.filter((missile) => missile.phase !== "destroyed" && elapsed >= missile.launchAt).length;
   dynamicScore.update({
@@ -3955,17 +4141,17 @@ function updateActiveScenarioSystems() {
     communicationWindowOpen: weather?.communicationWindowOpen ?? false,
     paused: !running || scenarioBriefingLocked,
   });
-  canvas.dataset.dynamicScore = dynamicScore.isEnabled() ? "enabled" : dynamicScore.isAvailable() ? "available" : "none";
+  telemetryBridge.set("dynamicScore", dynamicScore.isEnabled() ? "enabled" : dynamicScore.isAvailable() ? "available" : "none");
   finalizeScenarioObjectives();
 }
 radarCanvas.addEventListener("pointerdown", (e) => {
   if (!placementMode) return;
   e.stopPropagation();
-  const rect = radarCanvas.getBoundingClientRect(),
-    px = ((e.clientX - rect.left) / rect.width) * radarCanvas.width,
-    py = ((e.clientY - rect.top) / rect.height) * radarCanvas.height,
-    x = Math.round((px - radarCanvas.width / 2) / RADAR_PIXELS_PER_WORLD_UNIT),
-    z = Math.round((py - radarCanvas.height / 2) / RADAR_PIXELS_PER_WORLD_UNIT);
+  const pt = tacticalRadar.canvasPointFromEvent(e);
+  const world = pt ? tacticalRadar.unproject(pt.x, pt.y) : null;
+  if (!world) return;
+  const x = Math.round(world.x),
+    z = Math.round(world.z);
   if (placementMode === "ship") {
     (sandbox.querySelector("#sbShipX") as HTMLInputElement).value = String(x);
     (sandbox.querySelector("#sbShipZ") as HTMLInputElement).value = String(z);
@@ -3994,6 +4180,7 @@ async function startExercise() {
   sovietC2AarRecorder.reset();
   fleetAarRecorder.reset();
   nextAarSnapshot = 0;
+  modalManager.close("aar");
   resultPanel.style.display = "none";
   const validationTimeScale = Number(new URLSearchParams(location.search).get("validationTimeScale"));
   if (Number.isFinite(validationTimeScale) && validationTimeScale >= 1 && validationTimeScale <= 32)
@@ -4369,6 +4556,7 @@ async function startExercise() {
   if (initialMissile) initialMissile.mesh.userData.selection.visible = true;
   weaponButton.textContent = `WEAPON: ${selectedWeapon}`;
   ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo}`;
+  modalManager.close("sandbox");
   sandbox.style.display = "none";
   initializeActiveScenarioSystems();
   const validationScenarioOffset = Number(new URLSearchParams(location.search).get("validationScenarioOffset"));
@@ -4627,28 +4815,15 @@ function renderAarFrame(index: number) {
   if (!canvas || !slider || !label || !aarSnapshots.length) return;
   index = THREE.MathUtils.clamp(Math.round(index), 0, aarSnapshots.length - 1);
   slider.value = String(index);
+  if (!activeAarPrecomputed) {
+    activeAarPrecomputed = precomputeAarReplayData(aarSnapshots as never);
+  }
   const snapshot = aarSnapshots[index],
     ctx = canvas.getContext("2d")!,
     w = canvas.width,
     h = canvas.height,
-    points = aarSnapshots.flatMap((s) => [
-      { x: s.ship.x, z: s.ship.z },
-      ...s.missiles,
-      ...s.interceptors,
-      ...s.surfaceStrikes,
-      ...(s.enemyPlatform ? [s.enemyPlatform] : []),
-      ...(s.datalink?.nodes ?? []),
-      ...(s.datalink?.tracks ?? []),
-    ]),
-    minX = Math.min(...points.map((p) => p.x)),
-    maxX = Math.max(...points.map((p) => p.x)),
-    minZ = Math.min(...points.map((p) => p.z)),
-    maxZ = Math.max(...points.map((p) => p.z)),
-    spanX = Math.max(80, maxX - minX),
-    spanZ = Math.max(80, maxZ - minZ),
+    { spanX, spanZ, centerX, centerZ } = activeAarPrecomputed.bounds,
     scale = Math.min((w - 80) / spanX, (h - 70) / spanZ),
-    centerX = (minX + maxX) / 2,
-    centerZ = (minZ + maxZ) / 2,
     map = (p: { x: number; z: number }) => ({
       x: w / 2 + (p.x - centerX) * scale,
       y: h / 2 + (p.z - centerZ) * scale,
@@ -4669,51 +4844,75 @@ function renderAarFrame(index: number) {
     ctx.lineTo(w, y);
     ctx.stroke();
   }
-  const missileIds = [...new Set(snapshot.missiles.map((m) => m.id))];
-  for (const id of missileIds) {
-    ctx.strokeStyle = "rgba(239,100,84,.42)";
+  const drawPolyline = (
+    pts: ReadonlyArray<{ snapIdx: number; x: number; z: number }>,
+    strokeStyle: string,
+  ) => {
+    ctx.strokeStyle = strokeStyle;
     ctx.beginPath();
     let started = false;
-    for (let s = 0; s <= index; s += 2) {
-      const state = aarSnapshots[s].missiles.find((m) => m.id === id);
-      if (!state) continue;
-      const p = map(state);
+    for (let i = 0; i < pts.length; i += 2) {
+      const pt = pts[i];
+      if (pt.snapIdx > index) break;
+      const p = map(pt);
       if (!started) {
         ctx.moveTo(p.x, p.y);
         started = true;
-      } else ctx.lineTo(p.x, p.y);
+      } else {
+        ctx.lineTo(p.x, p.y);
+      }
     }
-    ctx.stroke();
+    if (started) ctx.stroke();
+  };
+  for (const m of snapshot.missiles) {
+    const pts = activeAarPrecomputed.missileTracks.get(m.id);
+    if (pts) drawPolyline(pts, "rgba(239,100,84,.42)");
   }
-  for (let id = 1; id <= interceptors.length; id++) {
-    ctx.strokeStyle = "rgba(112,220,239,.32)";
-    ctx.beginPath();
-    let started = false;
-    for (let s = 0; s <= index; s += 2) {
-      const state = aarSnapshots[s].interceptors.find((i) => i.id === id);
-      if (!state) continue;
-      const p = map(state);
-      if (!started) {
-        ctx.moveTo(p.x, p.y);
-        started = true;
-      } else ctx.lineTo(p.x, p.y);
-    }
-    ctx.stroke();
+  for (const pts of activeAarPrecomputed.interceptorTracks.values()) {
+    drawPolyline(pts, "rgba(112,220,239,.32)");
   }
-  const surfaceIds = [...new Set(snapshot.surfaceStrikes.map((m) => m.id))];
-  for (const id of surfaceIds) {
-    ctx.strokeStyle = "rgba(103,200,255,.42)";
+  for (const st of snapshot.surfaceStrikes) {
+    const pts = activeAarPrecomputed.surfaceTracks.get(st.id);
+    if (pts) drawPolyline(pts, "rgba(103,200,255,.42)");
+  }
+  for (const pts of activeAarPrecomputed.aircraftTracks.values()) {
+    const side = pts[0]?.side ?? "blue";
+    drawPolyline(
+      pts,
+      side === "blue" ? "rgba(79,224,209,.28)" : "rgba(255,120,104,.28)",
+    );
+  }
+  for (const fm of snapshot.fleet?.members ?? []) {
+    if (!fm.alive && fm.hull <= 0) continue;
+    const p = map(fm);
+    ctx.strokeStyle = "#5dd7cf";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(p.x - 5, p.y - 5, 10, 10);
+    ctx.fillStyle = "#9ae7e1";
+    ctx.font = "10px Consolas";
+    ctx.fillText(fm.name, p.x + 8, p.y - 5);
+  }
+  for (const ac of snapshot.aircraft ?? []) {
+    if (!ac.alive) continue;
+    const p = map(ac);
+    ctx.fillStyle = ac.side === "blue" ? "#67e8f9" : "#ff8b7a";
     ctx.beginPath();
-    let started = false;
-    for (let s = 0; s <= index; s += 2) {
-      const state = aarSnapshots[s].surfaceStrikes.find((m) => m.id === id);
-      if (!state) continue;
-      const p = map(state);
-      if (!started) {
-        ctx.moveTo(p.x, p.y);
-        started = true;
-      } else ctx.lineTo(p.x, p.y);
-    }
+    ctx.moveTo(p.x, p.y - 5);
+    ctx.lineTo(p.x + 4, p.y + 4);
+    ctx.lineTo(p.x - 4, p.y + 4);
+    ctx.closePath();
+    ctx.fill();
+  }
+  for (const aw of snapshot.airWeapons ?? []) {
+    const p = map(aw);
+    ctx.fillStyle = aw.side === "blue" ? "#bae6fd" : "#fca5a5";
+    ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+  }
+  for (const decoy of snapshot.airDecoys ?? []) {
+    const p = map(decoy);
+    ctx.strokeStyle = "#fcd34d";
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
     ctx.stroke();
   }
   for (const cloud of snapshot.chaff) {
@@ -4841,6 +5040,8 @@ function renderAarFrame(index: number) {
   if (active >= 0) eventButtons[active]?.scrollIntoView({ block: "nearest" });
 }
 function showAar(outcome: string, score: number) {
+  activeAarPrecomputed = precomputeAarReplayData(aarSnapshots as never);
+  const bdaEntries = extractAarBdaEntries(aarEvents);
   const samShots = aarEvents.filter((e) =>
       /^(RIM-67|SM-2MR|SM-2ER) .* LAUNCH/.test(e.text),
     ).length,
@@ -4853,26 +5054,29 @@ function showAar(outcome: string, score: number) {
       /RGM-84 HARPOON SURFACE LAUNCH/i.test(e.text),
     ).length,
     networkEvents = aarEvents.filter((event) => event.category === "network").length;
-  resultPanel.innerHTML = `<header class="aar-top"><div><small>AFTER ACTION REVIEW / ${activeShip.name}</small><h2>${outcome}</h2></div><div class="aar-score">SCORE <b>${score}</b></div></header><div class="aar-metrics"><span>THREATS<b>${missiles.length}</b></span><span>SAM SHOTS<b>${samShots}</b></span><span>HARD KILLS<b>${hardKills}</b></span><span>SOFT KILLS<b>${softKills}</b></span><span>LEAKERS<b>${impacts}</b></span><span>HARPOONS<b>${harpoons}</b></span><span>NETWORK<b>${networkEvents}</b></span><span>SURFACE HITS<b>${surfaceHits}</b></span><span>PROG DAMAGE<b>${surfaceProgressiveDamage.toFixed(1)}</b></span><span>SFC MISSES<b>${surfaceMisses}</b></span><span>SFC SOFT KILLS<b>${surfaceSoftKills}</b></span><span>SFC PD KILLS<b>${surfacePointDefenseKills}</b></span><span>TARGET HULL<b>${Math.round(enemyPlatform?.hullIntegrity ?? 0)}%</b></span><span>HULL<b>${hullIntegrity}%</b></span></div><div class="aar-body"><section class="aar-replay"><div class="aar-section-head"><b>TACTICAL REPLAY</b><span id="aarTime"></span></div><canvas id="aarCanvas" width="900" height="440"></canvas><div class="aar-controls"><button id="aarStart" title="Jump to start">|&lt;</button><button id="aarPlay">PLAY</button><input id="aarSlider" type="range" min="0" max="${Math.max(0, aarSnapshots.length - 1)}" value="${Math.max(0, aarSnapshots.length - 1)}"><button id="aarEnd" title="Jump to end">&gt;|</button></div></section><aside class="aar-timeline"><div class="aar-section-head"><b>EVENT TIMELINE</b><span>${aarEvents.length} EVENTS</span></div><nav class="aar-event-filters"><button class="active" data-filter="all">ALL</button><button data-filter="combat">COMBAT</button><button data-filter="network">NETWORK</button><button data-filter="soviet-c2">SOVIET C2</button></nav><div id="aarEvents"></div></aside></div><footer class="aar-footer"><button id="aarExportTacview">EXPORT TACVIEW</button><button id="aarClose">CLOSE AAR</button><button id="restartMission">RESTART EXERCISE</button></footer>`;
+  resultPanel.innerHTML = `<header class="aar-top"><div><small>AFTER ACTION REVIEW / ${activeShip.name}</small><h2>${outcome}</h2></div><div class="aar-score">SCORE <b>${score}</b></div></header><div class="aar-metrics"><span>THREATS<b>${missiles.length}</b></span><span>SAM SHOTS<b>${samShots}</b></span><span>HARD KILLS<b>${hardKills}</b></span><span>SOFT KILLS<b>${softKills}</b></span><span>LEAKERS<b>${impacts}</b></span><span>HARPOONS<b>${harpoons}</b></span><span>NETWORK<b>${networkEvents}</b></span><span>SURFACE HITS<b>${surfaceHits}</b></span><span>PROG DAMAGE<b>${surfaceProgressiveDamage.toFixed(1)}</b></span><span>SFC MISSES<b>${surfaceMisses}</b></span><span>SFC SOFT KILLS<b>${surfaceSoftKills}</b></span><span>SFC PD KILLS<b>${surfacePointDefenseKills}</b></span><span>TARGET HULL<b>${Math.round(enemyPlatform?.hullIntegrity ?? 0)}%</b></span><span>HULL<b>${hullIntegrity}%</b></span></div><nav class="aar-tabs" role="tablist"><button type="button" role="tab" class="active" data-aar-tab="replay" aria-selected="true">${t("aar.tabReplay")}</button><button type="button" role="tab" data-aar-tab="bda" aria-selected="false">${t("aar.tabBda")} (${bdaEntries.length})</button></nav><div class="aar-body" data-aar-pane="replay"><section class="aar-replay"><div class="aar-section-head"><b>TACTICAL REPLAY</b><span id="aarTime"></span></div><canvas id="aarCanvas" width="900" height="440"></canvas><div class="aar-controls"><button id="aarStart" title="Jump to start">|&lt;</button><button id="aarPlay">PLAY</button><input id="aarSlider" type="range" min="0" max="${Math.max(0, aarSnapshots.length - 1)}" value="${Math.max(0, aarSnapshots.length - 1)}"><button id="aarEnd" title="Jump to end">&gt;|</button></div></section><aside class="aar-timeline"><div class="aar-section-head"><b>EVENT TIMELINE</b><span>${aarEvents.length} EVENTS</span></div><input id="aarEventSearch" class="aar-event-search" type="search" placeholder="${t("aar.searchPlaceholder")}" aria-label="Search AAR events"><nav class="aar-event-filters"><button class="active" data-filter="all">ALL</button><button data-filter="combat">COMBAT</button><button data-filter="network">NETWORK</button><button data-filter="soviet-c2">SOVIET C2</button></nav><div id="aarEvents"></div></aside></div><section class="aar-bda-pane" data-aar-pane="bda" hidden><div class="aar-section-head"><b>ENGAGEMENTS &amp; BATTLE DAMAGE ASSESSMENT (WHY HIT / WHY MISS)</b><span>${bdaEntries.length} RESOLUTIONS</span></div><div id="aarBdaList" class="aar-bda-list"></div></section><footer class="aar-footer"><button id="aarExportTacview">${t("aar.exportTacview")}</button><button id="aarExportJson">${t("aar.exportJson")}</button><button id="aarExportCsv">${t("aar.exportCsv")}</button><button id="aarExportMd">${t("aar.exportMd")}</button><button id="aarClose">${t("aar.close")}</button><button id="restartMission">${t("aar.restart")}</button></footer>`;
+  const jumpToTime = (targetTime: number) => {
+    if (!aarSnapshots.length) return;
+    const snapshotIndex = aarSnapshots.reduce(
+      (best, s, index) =>
+        Math.abs(s.time - targetTime) <
+        Math.abs(aarSnapshots[best].time - targetTime)
+          ? index
+          : best,
+      0,
+    );
+    renderAarFrame(snapshotIndex);
+  };
   const eventList = resultPanel.querySelector("#aarEvents")!;
   aarEvents.forEach((event, eventIndex) => {
     const button = document.createElement("button");
     button.className = `aar-event ${event.category}`;
     button.innerHTML = `<time>${aarTime(event.time)}</time><span></span>`;
     (button.querySelector("span") as HTMLElement).textContent = event.text;
-    button.onclick = () => {
-      const snapshotIndex = aarSnapshots.reduce(
-        (best, s, index) =>
-          Math.abs(s.time - event.time) <
-          Math.abs(aarSnapshots[best].time - event.time)
-            ? index
-            : best,
-        0,
-      );
-      renderAarFrame(snapshotIndex);
-    };
+    button.onclick = () => jumpToTime(event.time);
     button.dataset.index = String(eventIndex);
     button.dataset.category = event.category;
+    button.dataset.text = event.text.toLowerCase();
     button.dataset.sovietC2 = String(
       /SOVIET C2|SOVIET GCI|SOVIET STRATEGIC|SOVIET FLEET|SOVIET SALVO|GCI COMMAND|TARGET AREA RECEIVED|FLEET STRIKE ORDER|SALVO ASSIGNMENT/.test(
         event.text,
@@ -4880,24 +5084,68 @@ function showAar(outcome: string, score: number) {
     );
     eventList.appendChild(button);
   });
+  const bdaList = resultPanel.querySelector("#aarBdaList")!;
+  if (bdaEntries.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "aar-bda-empty";
+    empty.textContent = "No terminal engagement resolutions recorded yet.";
+    bdaList.appendChild(empty);
+  } else {
+    for (const entry of bdaEntries) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = `aar-bda-row outcome-${entry.outcome.toLowerCase().replace(/\s+/g, "-")}`;
+      row.innerHTML = `<time>${aarTime(entry.time)}</time><b>${entry.weapon}</b><span class="bda-outcome">${entry.outcome}</span><span class="bda-reason"></span>`;
+      (row.querySelector(".bda-reason") as HTMLElement).textContent =
+        `${entry.reason} — ${entry.raw}`;
+      row.onclick = () => {
+        resultPanel.querySelector<HTMLButtonElement>('[data-aar-tab="replay"]')?.click();
+        jumpToTime(entry.time);
+      };
+      bdaList.appendChild(row);
+    }
+  }
+  const searchInput = resultPanel.querySelector("#aarEventSearch") as HTMLInputElement;
+  let activeCategoryFilter = "all";
+  const applyEventFilters = () => {
+    const q = searchInput.value.trim().toLowerCase();
+    resultPanel.querySelectorAll<HTMLElement>(".aar-event").forEach((event) => {
+      const network = event.dataset.category === "network";
+      const sovietC2 = event.dataset.sovietC2 === "true";
+      const catHidden =
+        activeCategoryFilter === "network"
+          ? !network
+          : activeCategoryFilter === "combat"
+            ? network
+            : activeCategoryFilter === "soviet-c2"
+              ? !sovietC2
+              : false;
+      const searchHidden = q.length > 0 && !(event.dataset.text ?? "").includes(q);
+      event.hidden = catHidden || searchHidden;
+    });
+  };
+  searchInput.addEventListener("input", applyEventFilters);
   for (const filter of resultPanel.querySelectorAll<HTMLButtonElement>(".aar-event-filters button"))
     filter.onclick = () => {
-      const mode = filter.dataset.filter ?? "all";
+      activeCategoryFilter = filter.dataset.filter ?? "all";
       resultPanel.querySelectorAll(".aar-event-filters button").forEach((button) =>
         button.classList.toggle("active", button === filter));
-      resultPanel.querySelectorAll<HTMLElement>(".aar-event").forEach((event) => {
-        const network = event.dataset.category === "network";
-        const sovietC2 = event.dataset.sovietC2 === "true";
-        event.hidden =
-          mode === "network"
-            ? !network
-            : mode === "combat"
-              ? network
-              : mode === "soviet-c2"
-                ? !sovietC2
-                : false;
-      });
+      applyEventFilters();
     };
+  for (const tabBtn of resultPanel.querySelectorAll<HTMLButtonElement>(".aar-tabs button")) {
+    tabBtn.onclick = () => {
+      const tab = tabBtn.dataset.aarTab ?? "replay";
+      resultPanel.querySelectorAll<HTMLButtonElement>(".aar-tabs button").forEach((b) => {
+        const selected = b === tabBtn;
+        b.classList.toggle("active", selected);
+        b.setAttribute("aria-selected", String(selected));
+      });
+      const replayPane = resultPanel.querySelector<HTMLElement>('[data-aar-pane="replay"]')!;
+      const bdaPane = resultPanel.querySelector<HTMLElement>('[data-aar-pane="bda"]')!;
+      replayPane.style.display = tab === "replay" ? "grid" : "none";
+      bdaPane.hidden = tab !== "bda";
+    };
+  }
   const slider = resultPanel.querySelector("#aarSlider") as HTMLInputElement,
     play = resultPanel.querySelector("#aarPlay") as HTMLButtonElement;
   slider.oninput = () => renderAarFrame(Number(slider.value));
@@ -4925,17 +5173,41 @@ function showAar(outcome: string, score: number) {
       renderAarFrame(next);
     }, 90);
   };
-  (resultPanel.querySelector("#aarClose") as HTMLButtonElement).onclick =
-    () => {
-      if (aarReplayTimer !== undefined) clearInterval(aarReplayTimer);
-      aarReplayTimer = undefined;
-      resultPanel.style.display = "none";
-    };
+  const closeAarModal = () => {
+    if (aarReplayTimer !== undefined) clearInterval(aarReplayTimer);
+    aarReplayTimer = undefined;
+    modalManager.close("aar");
+    resultPanel.style.display = "none";
+  };
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  (resultPanel.querySelector("#aarClose") as HTMLButtonElement).onclick = closeAarModal;
   (resultPanel.querySelector("#aarExportTacview") as HTMLButtonElement).onclick =
     exportCurrentTacview;
+  (resultPanel.querySelector("#aarExportJson") as HTMLButtonElement).onclick = () =>
+    downloadTextFile(
+      exportAarAsJson(activeShip.name, outcome, score, aarEvents, bdaEntries),
+      `coldwar-intercept-aar-${stamp}.json`,
+    );
+  (resultPanel.querySelector("#aarExportCsv") as HTMLButtonElement).onclick = () =>
+    downloadTextFile(
+      exportAarAsCsv(aarEvents),
+      `coldwar-intercept-aar-${stamp}.csv`,
+    );
+  (resultPanel.querySelector("#aarExportMd") as HTMLButtonElement).onclick = () =>
+    downloadTextFile(
+      exportAarAsMarkdown(activeShip.name, outcome, score, bdaEntries, aarEvents),
+      `coldwar-intercept-aar-${stamp}.md`,
+    );
   (resultPanel.querySelector("#restartMission") as HTMLButtonElement).onclick =
     () => location.reload();
   resultPanel.style.display = "flex";
+  modalManager.open({
+    id: "aar",
+    element: resultPanel,
+    ariaLabel: "After Action Review",
+    initialFocus: () => resultPanel.querySelector<HTMLElement>("#aarClose"),
+    onClose: closeAarModal,
+  });
   renderAarFrame(aarSnapshots.length - 1);
 }
 function tacviewFilename() {
@@ -4996,38 +5268,455 @@ function finishMission(victory: boolean, outcomeOverride?: string) {
   showAar(outcome, score);
   augmentAarSubsystemSummary();
   if (tacviewAutoExportInput.checked) exportCurrentTacview();
+  telemetryBridge.flush(performance.now(), true);
 }
-function controlButton(label: string, action: () => void) {
+function controlButton(
+  label: string,
+  action: () => void,
+  parent: HTMLElement = actionDock,
+  extraClass = "",
+) {
   const b = document.createElement("button");
+  b.type = "button";
+  b.className = extraClass ? `hud-btn ${extraClass}` : "hud-btn";
   b.textContent = label;
-  b.style.cssText =
-    "border:1px solid #438e91;background:#071923dd;color:#a8dddd;padding:8px 11px;font:10px Arial;letter-spacing:1px;cursor:pointer";
   b.onclick = action;
-  controls.appendChild(b);
+  parent.appendChild(b);
   return b;
 }
-const autoButton = controlButton("AUTO FIRE: ON", () => {
-  autoFire = !autoFire;
-  autoButton.textContent = `AUTO FIRE: ${autoFire ? "ON" : "OFF"}`;
+
+const primaryCombatGroup = document.createElement("div");
+primaryCombatGroup.className = "action-group";
+actionDock.appendChild(primaryCombatGroup);
+
+const sensorsPopoverWrap = document.createElement("div");
+sensorsPopoverWrap.className = "action-popover-wrap";
+const sensorsToggleBtn = controlButton(
+  "SENSORS & DEFENSE",
+  () => commandBus.dispatch({ type: "hud/toggle-popover", popover: "sensors" }),
+  sensorsPopoverWrap,
+);
+sensorsToggleBtn.setAttribute("aria-expanded", "false");
+const sensorsPopover = document.createElement("div");
+sensorsPopover.className = "action-popover";
+sensorsPopover.hidden = true;
+sensorsPopover.innerHTML = '<div class="action-popover-title">SENSORS &amp; SHIP DEFENSE</div>';
+sensorsPopoverWrap.appendChild(sensorsPopover);
+actionDock.appendChild(sensorsPopoverWrap);
+
+const opforPopoverWrap = document.createElement("div");
+opforPopoverWrap.className = "action-popover-wrap";
+const opforToggleBtn = controlButton(
+  "OPFOR OVERRIDES",
+  () => commandBus.dispatch({ type: "hud/toggle-popover", popover: "opfor" }),
+  opforPopoverWrap,
+);
+opforToggleBtn.setAttribute("aria-expanded", "false");
+const opforPopover = document.createElement("div");
+opforPopover.className = "action-popover";
+opforPopover.hidden = true;
+opforPopover.innerHTML = '<div class="action-popover-title">OPFOR / SANDBOX OVERRIDES</div>';
+opforPopoverWrap.appendChild(opforPopover);
+actionDock.appendChild(opforPopoverWrap);
+
+const restartConfirmModal = document.createElement("div");
+restartConfirmModal.className = "restart-confirm-modal";
+restartConfirmModal.setAttribute("role", "dialog");
+restartConfirmModal.setAttribute("aria-modal", "true");
+restartConfirmModal.setAttribute("aria-labelledby", "restartConfirmTitle");
+restartConfirmModal.hidden = true;
+restartConfirmModal.innerHTML =
+  '<div class="restart-confirm-card"><h2 id="restartConfirmTitle">RESTART SIMULATION?</h2><p>Unsaved mission progress and active engagement telemetry will be lost.</p><div class="restart-confirm-actions"><button type="button" class="hud-btn" id="restartCancelBtn">CANCEL</button><button type="button" class="hud-btn danger" id="restartConfirmBtn">CONFIRM RESTART</button></div></div>';
+document.body.appendChild(restartConfirmModal);
+const restartCancelBtn = restartConfirmModal.querySelector("#restartCancelBtn") as HTMLButtonElement;
+const restartConfirmBtn = restartConfirmModal.querySelector("#restartConfirmBtn") as HTMLButtonElement;
+const closeRestartConfirmModal = () => {
+  modalManager.close("restart-confirm");
+  restartConfirmModal.hidden = true;
+};
+restartCancelBtn.addEventListener("click", closeRestartConfirmModal);
+restartConfirmBtn.addEventListener("click", () => {
+  commandBus.dispatch({ type: "sim/confirm-restart" });
 });
-const doctrineButton = controlButton("DOCTRINE: SS-L-S", () => {
-  doctrine =
-    doctrine === "SSLS" ? "SINGLE" : doctrine === "SINGLE" ? "DOUBLE" : "SSLS";
-  doctrineButton.textContent = `DOCTRINE: ${doctrine === "SSLS" ? "SS-L-S" : doctrine}`;
-  log(
-    `ENGAGEMENT DOCTRINE / ${doctrine === "SSLS" ? "SHOOT-SHOOT-LOOK-SHOOT" : doctrine}`,
-  );
+
+function syncPauseBadge() {
+  const paused = !running || scenarioBriefingLocked;
+  hudRoot.classList.toggle("is-paused", paused);
+  pauseBadge.hidden = !paused;
+  flowPauseButton.textContent = running ? "PAUSE" : "RESUME";
+  flowPauseButton.setAttribute("aria-pressed", String(!running));
+}
+
+function syncHudLayoutState() {
+  hudRoot.dataset.leftCollapsed = String(leftRailCollapsed);
+  hudRoot.dataset.rightCollapsed = String(rightRailCollapsed);
+  hudRoot.dataset.mobileDrawer = activeMobileDrawer;
+  leftRailExpandBtn.setAttribute("aria-expanded", String(!leftRailCollapsed));
+  rightRailExpandBtn.setAttribute("aria-expanded", String(!rightRailCollapsed));
+
+  const tabEmconBtn = leftDrawer.querySelector("#tabBtnEmcon") as HTMLButtonElement;
+  const tabNetworkBtn = leftDrawer.querySelector("#tabBtnNetwork") as HTMLButtonElement;
+  tabEmconBtn.setAttribute("aria-selected", String(activeLeftTab === "emcon"));
+  tabNetworkBtn.setAttribute("aria-selected", String(activeLeftTab === "network"));
+  emconPane.hidden = activeLeftTab !== "emcon";
+  networkPane.hidden = activeLeftTab !== "network";
+
+  sensorsPopover.hidden = activePopover !== "sensors";
+  sensorsToggleBtn.setAttribute("aria-expanded", String(activePopover === "sensors"));
+  opforPopover.hidden = activePopover !== "opfor";
+  opforToggleBtn.setAttribute("aria-expanded", String(activePopover === "opfor"));
+}
+
+// Masthead Flow Bar
+const flowPauseButton = controlButton(
+  "PAUSE",
+  () => commandBus.dispatch({ type: "sim/toggle-pause" }),
+  mastheadFlow,
+);
+flowPauseButton.id = "flowPause";
+const speedButton = controlButton(
+  "TIME: 1X",
+  () => commandBus.dispatch({ type: "sim/cycle-speed" }),
+  mastheadFlow,
+);
+const flowRestartButton = controlButton(
+  "RESTART",
+  () => commandBus.dispatch({ type: "sim/request-restart" }),
+  mastheadFlow,
+  "danger",
+);
+flowRestartButton.id = "flowRestart";
+controlButton(
+  "SCENARIO SETUP",
+  () => commandBus.dispatch({ type: "sim/open-setup" }),
+  mastheadFlow,
+);
+controlButton(
+  "END EXERCISE / AAR",
+  () => commandBus.dispatch({ type: "sim/end-exercise" }),
+  mastheadFlow,
+);
+
+const settingsModal = document.createElement("div");
+settingsModal.className = "restart-confirm-modal";
+settingsModal.id = "settingsModal";
+settingsModal.setAttribute("role", "dialog");
+settingsModal.setAttribute("aria-modal", "true");
+settingsModal.setAttribute("aria-labelledby", "settingsModalTitle");
+settingsModal.hidden = true;
+settingsModal.innerHTML = `<div class="restart-confirm-card settings-card">
+  <h2 id="settingsModalTitle">${t("settings.title")}</h2>
+  <div class="settings-grid">
+    <label>${t("settings.graphicsTier")}
+      <select id="cfgGraphicsTier">
+        <option value="standard">STANDARD (WEBGL2)</option>
+        <option value="high-quality">HIGH QUALITY (SKY + CLOUDS)</option>
+        <option value="webgpu-ultra">WEBGPU ULTRA (COMPUTE)</option>
+      </select>
+    </label>
+    <label class="sandbox-toggle"><input id="cfgAurora" type="checkbox"> ${t("settings.aurora")}</label>
+    <label class="sandbox-toggle"><input id="cfgTacview" type="checkbox"> ${t("settings.tacview")}</label>
+    <label>${t("settings.masterVol")} <span id="cfgMasterVal">80%</span><input id="cfgMasterVol" type="range" min="0" max="100" value="80"></label>
+    <label>${t("settings.musicVol")} <span id="cfgMusicVal">72%</span><input id="cfgMusicVol" type="range" min="0" max="100" value="72"></label>
+    <label>${t("settings.sfxVol")} <span id="cfgSfxVal">75%</span><input id="cfgSfxVol" type="range" min="0" max="100" value="75"></label>
+    <label class="sandbox-toggle"><input id="cfgMute" type="checkbox"> ${t("settings.mute")}</label>
+    <label>${t("settings.language")}
+      <select id="cfgLanguage">
+        <option value="en">English (EN)</option>
+        <option value="zh-CN">简体中文 (zh-CN)</option>
+      </select>
+    </label>
+  </div>
+  <div class="restart-confirm-actions">
+    <button type="button" class="hud-btn" id="cfgResetBtn">${t("settings.reset")}</button>
+    <button type="button" class="hud-btn primary" id="cfgCloseBtn">${t("settings.close")}</button>
+  </div>
+</div>`;
+document.body.appendChild(settingsModal);
+
+const helpModal = document.createElement("div");
+helpModal.className = "restart-confirm-modal";
+helpModal.id = "helpModal";
+helpModal.setAttribute("role", "dialog");
+helpModal.setAttribute("aria-modal", "true");
+helpModal.setAttribute("aria-labelledby", "helpModalTitle");
+helpModal.hidden = true;
+helpModal.innerHTML = `<div class="restart-confirm-card help-card">
+  <h2 id="helpModalTitle">${t("help.title")}</h2>
+  <div class="help-columns">
+    <div>
+      <h3>CONTROLS</h3>
+      <ul class="help-list">
+        <li><b>LMB Drag / Wheel</b> — Orbit &amp; zoom camera</li>
+        <li><b>1–3</b> — Ship, Tracking, Missile-Follow views</li>
+        <li><b>4–9</b> — Threat, OPFOR, All/Blue/Red Air, Air Overview</li>
+        <li><b>F / 0</b> — Focus selected target / Reset overview</li>
+        <li><b>Space</b> — Pause / Resume simulation</li>
+        <li><b>N / Shift+N</b> — Toggle Tactical Network &amp; cycle filter</li>
+        <li><b>C</b> — Toggle Cinematic camera</li>
+        <li><b>Shift+R</b> — Restart simulation (with confirmation)</li>
+      </ul>
+    </div>
+    <div>
+      <h3>TACTICAL GLOSSARY</h3>
+      <ul class="help-list">
+        <li><b>○ ORGANIC</b> — Own-ship radar track</li>
+        <li><b>◇ DATALINK</b> — Link 11 / Link 16 cue (no weapon authority)</li>
+        <li><b>◆ FIRE CONTROL</b> — Illumination-grade track ready for SAM</li>
+        <li><b>EMCON</b> — Emission Control (Active / EMCON / Passive)</li>
+        <li><b>CEC</b> — Cooperative Engagement Capability</li>
+        <li><b>AEW</b> — Airborne Early Warning (E-2C Hawkeye)</li>
+        <li><b>CIWS / SRBOC</b> — Close-In Weapon System / Chaff Decoy</li>
+      </ul>
+    </div>
+  </div>
+  <div class="help-gallery-links">
+    <a class="hud-btn" href="/aircraft-gallery.html">AIRCRAFT GALLERY</a>
+    <a class="hud-btn" href="/surface-gallery.html">SURFACE FLEET GALLERY</a>
+    <a class="hud-btn" href="/webgpu-lab.html">WEBGPU LAB</a>
+  </div>
+  <div class="restart-confirm-actions">
+    <button type="button" class="hud-btn primary" id="helpCloseBtn">${t("help.close")}</button>
+  </div>
+</div>`;
+document.body.appendChild(helpModal);
+
+const closeSettingsModal = () => {
+  modalManager.close("settings");
+  settingsModal.hidden = true;
+};
+const closeHelpModal = () => {
+  modalManager.close("help");
+  helpModal.hidden = true;
+};
+(settingsModal.querySelector("#cfgCloseBtn") as HTMLButtonElement).addEventListener("click", closeSettingsModal);
+(helpModal.querySelector("#helpCloseBtn") as HTMLButtonElement).addEventListener("click", closeHelpModal);
+
+const cfgGraphicsTier = settingsModal.querySelector("#cfgGraphicsTier") as HTMLSelectElement;
+const cfgAurora = settingsModal.querySelector("#cfgAurora") as HTMLInputElement;
+const cfgTacview = settingsModal.querySelector("#cfgTacview") as HTMLInputElement;
+const cfgMasterVol = settingsModal.querySelector("#cfgMasterVol") as HTMLInputElement;
+const cfgMusicVol = settingsModal.querySelector("#cfgMusicVol") as HTMLInputElement;
+const cfgSfxVol = settingsModal.querySelector("#cfgSfxVol") as HTMLInputElement;
+const cfgMute = settingsModal.querySelector("#cfgMute") as HTMLInputElement;
+const cfgLanguage = settingsModal.querySelector("#cfgLanguage") as HTMLSelectElement;
+
+function syncSettingsUiFromState() {
+  cfgGraphicsTier.value = userSettings.graphicsTier;
+  cfgAurora.checked = userSettings.auroraEnabled;
+  cfgTacview.checked = userSettings.tacviewAutoExport;
+  cfgMasterVol.value = String(Math.round(userSettings.masterVolume * 100));
+  cfgMusicVol.value = String(Math.round(userSettings.musicVolume * 100));
+  cfgSfxVol.value = String(Math.round(userSettings.sfxVolume * 100));
+  (settingsModal.querySelector("#cfgMasterVal") as HTMLElement).textContent = `${cfgMasterVol.value}%`;
+  (settingsModal.querySelector("#cfgMusicVal") as HTMLElement).textContent = `${cfgMusicVol.value}%`;
+  (settingsModal.querySelector("#cfgSfxVal") as HTMLElement).textContent = `${cfgSfxVol.value}%`;
+  cfgMute.checked = userSettings.muted;
+  cfgLanguage.value = userSettings.language;
+  tacviewAutoExportInput.checked = userSettings.tacviewAutoExport;
+}
+syncSettingsUiFromState();
+
+cfgGraphicsTier.addEventListener("change", () => {
+  userSettings.graphicsTier = cfgGraphicsTier.value as GraphicsTier;
+  saveUserSettings(userSettings);
+  highQualityEnvironmentInput.checked = userSettings.graphicsTier !== "standard";
+  webGpuUltraInput.checked = userSettings.graphicsTier === "webgpu-ultra";
+  if (userSettings.graphicsTier === "webgpu-ultra") {
+    void configureWebGpuUltra(true);
+  }
 });
-const radarButton = controlButton("RADAR: ACTIVE", () => {
-  radarEnabled = !radarEnabled;
-  radarButton.textContent = `RADAR: ${radarEnabled ? "ACTIVE" : "SILENT"}`;
-  log(radarEnabled ? "RADAR EMISSION RESTORED" : "EMCON / RADAR SILENT");
+cfgAurora.addEventListener("change", () => {
+  userSettings.auroraEnabled = cfgAurora.checked;
+  saveUserSettings(userSettings);
 });
-const opforRadarButton = controlButton("OPFOR RADAR: ACTIVE", () => {
-  opforRadarEnabled = !opforRadarEnabled;
-  opforRadarButton.textContent = `OPFOR RADAR: ${opforRadarEnabled ? "ACTIVE" : "SILENT"}`;
-  log(`OPFOR EMCON / RADAR ${opforRadarEnabled ? "EMITTING" : "SILENT"}`);
+cfgTacview.addEventListener("change", () => {
+  userSettings.tacviewAutoExport = cfgTacview.checked;
+  tacviewAutoExportInput.checked = cfgTacview.checked;
+  saveUserSettings(userSettings);
 });
+cfgMasterVol.addEventListener("input", () => {
+  userSettings.masterVolume = Number(cfgMasterVol.value) / 100;
+  (settingsModal.querySelector("#cfgMasterVal") as HTMLElement).textContent = `${cfgMasterVol.value}%`;
+  tacticalAudioBus.setMasterVolume(userSettings.masterVolume);
+  saveUserSettings(userSettings);
+});
+cfgMusicVol.addEventListener("input", () => {
+  userSettings.musicVolume = Number(cfgMusicVol.value) / 100;
+  (settingsModal.querySelector("#cfgMusicVal") as HTMLElement).textContent = `${cfgMusicVol.value}%`;
+  tacticalAudioBus.setMusicVolume(userSettings.musicVolume);
+  saveUserSettings(userSettings);
+});
+cfgSfxVol.addEventListener("input", () => {
+  userSettings.sfxVolume = Number(cfgSfxVol.value) / 100;
+  (settingsModal.querySelector("#cfgSfxVal") as HTMLElement).textContent = `${cfgSfxVol.value}%`;
+  tacticalAudioBus.setSfxVolume(userSettings.sfxVolume);
+  saveUserSettings(userSettings);
+});
+cfgMute.addEventListener("change", () => {
+  userSettings.muted = cfgMute.checked;
+  void tacticalAudioBus.setMuted(userSettings.muted);
+  saveUserSettings(userSettings);
+});
+cfgLanguage.addEventListener("change", () => {
+  userSettings.language = cfgLanguage.value === "zh-CN" ? "zh-CN" : "en";
+  setLanguage(userSettings.language);
+  saveUserSettings(userSettings);
+  langToggleBtn.textContent = userSettings.language === "zh-CN" ? "中文" : "EN";
+});
+(settingsModal.querySelector("#cfgResetBtn") as HTMLButtonElement).addEventListener("click", () => {
+  Object.assign(userSettings, DEFAULT_USER_SETTINGS);
+  saveUserSettings(userSettings);
+  setLanguage(userSettings.language);
+  tacticalAudioBus.setMasterVolume(userSettings.masterVolume);
+  tacticalAudioBus.setMusicVolume(userSettings.musicVolume);
+  tacticalAudioBus.setSfxVolume(userSettings.sfxVolume);
+  void tacticalAudioBus.setMuted(userSettings.muted);
+  syncSettingsUiFromState();
+  langToggleBtn.textContent = "EN";
+});
+
+const openSettingsBtn = controlButton(
+  "⚙",
+  () => {
+    syncSettingsUiFromState();
+    settingsModal.hidden = false;
+    modalManager.open({
+      id: "settings",
+      element: settingsModal,
+      ariaLabel: "Simulation and Audio Settings",
+      initialFocus: () => settingsModal.querySelector<HTMLElement>("#cfgGraphicsTier"),
+      onClose: closeSettingsModal,
+    });
+  },
+  mastheadFlow,
+);
+openSettingsBtn.id = "openSettingsBtn";
+openSettingsBtn.setAttribute("aria-label", "Settings");
+
+const openHelpBtn = controlButton(
+  "?",
+  () => {
+    helpModal.hidden = false;
+    modalManager.open({
+      id: "help",
+      element: helpModal,
+      ariaLabel: "Controls and Tactical Glossary",
+      initialFocus: () => helpModal.querySelector<HTMLElement>("#helpCloseBtn"),
+      onClose: closeHelpModal,
+    });
+  },
+  mastheadFlow,
+);
+openHelpBtn.id = "openHelpBtn";
+openHelpBtn.setAttribute("aria-label", "Controls and tactical glossary");
+
+const langToggleBtn = controlButton(
+  userSettings.language === "zh-CN" ? "中文" : "EN",
+  () => {
+    userSettings.language = userSettings.language === "en" ? "zh-CN" : "en";
+    setLanguage(userSettings.language);
+    saveUserSettings(userSettings);
+    langToggleBtn.textContent = userSettings.language === "zh-CN" ? "中文" : "EN";
+    cfgLanguage.value = userSettings.language;
+  },
+  mastheadFlow,
+);
+langToggleBtn.id = "langToggleBtn";
+langToggleBtn.setAttribute("aria-label", "Toggle interface language");
+
+// Primary Combat Group
+const targetButton = controlButton(
+  "TARGET: 1",
+  () => commandBus.dispatch({ type: "combat/cycle-target" }),
+  primaryCombatGroup,
+);
+const weaponButton = controlButton(
+  `WEAPON: ${selectedWeapon}`,
+  () => commandBus.dispatch({ type: "combat/cycle-weapon" }),
+  primaryCombatGroup,
+);
+const fireButton = controlButton(
+  "LAUNCH SAM",
+  () => commandBus.dispatch({ type: "combat/launch-sam" }),
+  primaryCombatGroup,
+  "primary",
+);
+const doctrineButton = controlButton(
+  "DOCTRINE: SS-L-S",
+  () => commandBus.dispatch({ type: "combat/cycle-doctrine" }),
+  primaryCombatGroup,
+);
+const autoButton = controlButton(
+  "AUTO FIRE: ON",
+  () => commandBus.dispatch({ type: "combat/toggle-auto-fire" }),
+  primaryCombatGroup,
+);
+controlButton(
+  "LAUNCH HARPOON",
+  () => commandBus.dispatch({ type: "combat/launch-harpoon" }),
+  primaryCombatGroup,
+);
+const surfaceAutoButton = controlButton(
+  "SURFACE STRIKE: AUTO",
+  () => commandBus.dispatch({ type: "combat/toggle-surface-auto" }),
+  primaryCombatGroup,
+);
+
+// Sensors & Defense Popover
+const radarButton = controlButton(
+  "RADAR: ACTIVE",
+  () => commandBus.dispatch({ type: "defense/toggle-radar" }),
+  sensorsPopover,
+);
+const searchButton = controlButton(
+  "SEARCH: 360 DEG",
+  () => commandBus.dispatch({ type: "defense/cycle-search" }),
+  sensorsPopover,
+);
+const slewButton = controlButton(
+  "SLEW: SELECTED",
+  () => commandBus.dispatch({ type: "defense/slew-selected" }),
+  sensorsPopover,
+);
+const ciwsButton = controlButton(
+  "CIWS: AUTO",
+  () => commandBus.dispatch({ type: "defense/toggle-ciws" }),
+  sensorsPopover,
+);
+const shipEcmButton = controlButton(
+  "SHIP ECM: AUTO",
+  () => commandBus.dispatch({ type: "defense/toggle-ship-ecm" }),
+  sensorsPopover,
+);
+const srbocButton = controlButton(
+  "SRBOC: AUTO",
+  () => commandBus.dispatch({ type: "defense/toggle-srboc" }),
+  sensorsPopover,
+);
+
+// OPFOR / Sandbox Overrides Popover
+const opforRadarButton = controlButton(
+  "OPFOR RADAR: ACTIVE",
+  () => commandBus.dispatch({ type: "opfor/toggle-radar" }),
+  opforPopover,
+);
+const chaffButton = controlButton(
+  "THREAT CHAFF: ON",
+  () => commandBus.dispatch({ type: "opfor/toggle-chaff" }),
+  opforPopover,
+);
+const ecmButton = controlButton(
+  "OPFOR ECM: ON",
+  () => commandBus.dispatch({ type: "opfor/toggle-ecm" }),
+  opforPopover,
+);
+const platformDecoyButton = controlButton(
+  "OPFOR DECOYS: AUTO",
+  () => commandBus.dispatch({ type: "opfor/toggle-decoys" }),
+  opforPopover,
+);
+
 function slewSearchToSelected() {
   const track = combatPicture.trackForTarget(selectedTargetId);
   if (!track) {
@@ -5044,7 +5733,522 @@ function slewSearchToSelected() {
   );
   return true;
 }
-const searchButton = controlButton("SEARCH: 360 DEG", () => {
+
+commandBus.on("sim/toggle-pause", () => {
+  if (scenarioBriefingLocked) return;
+  running = !running;
+  activeGuidanceRuntime?.setPaused(!running);
+  refreshScenarioGuidanceUi();
+  syncPauseBadge();
+});
+commandBus.on("sim/set-paused", ({ paused }) => {
+  if (scenarioBriefingLocked) return;
+  running = !paused;
+  activeGuidanceRuntime?.setPaused(!running);
+  refreshScenarioGuidanceUi();
+  syncPauseBadge();
+});
+commandBus.on("sim/cycle-speed", () => {
+  timeScale = timeScale === 1 ? 2 : timeScale === 2 ? 4 : 1;
+  speedButton.textContent = `TIME: ${timeScale}X`;
+});
+commandBus.on("sim/set-speed", ({ speed }) => {
+  timeScale = speed;
+  speedButton.textContent = `TIME: ${timeScale}X`;
+});
+commandBus.on("sim/request-restart", () => {
+  restartConfirmModal.hidden = false;
+  modalManager.open({
+    id: "restart-confirm",
+    element: restartConfirmModal,
+    ariaLabelledBy: "restartConfirmTitle",
+    initialFocus: restartCancelBtn,
+    onClose: closeRestartConfirmModal,
+  });
+});
+commandBus.on("sim/confirm-restart", () => {
+  location.reload();
+});
+commandBus.on("sim/open-setup", () => {
+  running = false;
+  sandbox.style.display = "block";
+  modalManager.open({
+    id: "sandbox",
+    element: sandbox,
+    ariaLabel: "Sandbox Scenario Setup",
+    initialFocus: () => sandbox.querySelector<HTMLElement>("#sbScenario") ?? sandbox.querySelector<HTMLElement>("#sbStart"),
+    onClose: () => {
+      modalManager.close("sandbox");
+      sandbox.style.display = "none";
+    },
+    closeOnEscape: () => elapsed > 0,
+  });
+  syncPauseBadge();
+});
+commandBus.on("sim/end-exercise", () => {
+  if (!running || missionEnded) return;
+  log("EXERCISE TERMINATED / AAR REQUESTED");
+  finishMission(hullIntegrity > 0, "EXERCISE TERMINATED / PARTIAL AAR");
+});
+
+commandBus.on("combat/toggle-auto-fire", () => {
+  autoFire = !autoFire;
+  autoButton.textContent = `AUTO FIRE: ${autoFire ? "ON" : "OFF"}`;
+});
+commandBus.on("combat/cycle-doctrine", () => {
+  doctrine =
+    doctrine === "SSLS" ? "SINGLE" : doctrine === "SINGLE" ? "DOUBLE" : "SSLS";
+  doctrineButton.textContent = `DOCTRINE: ${doctrine === "SSLS" ? "SS-L-S" : doctrine}`;
+  log(
+    `ENGAGEMENT DOCTRINE / ${doctrine === "SSLS" ? "SHOOT-SHOOT-LOOK-SHOOT" : doctrine}`,
+  );
+});
+commandBus.on("combat/launch-harpoon", () => planSurfaceStrike(true));
+commandBus.on("combat/toggle-surface-auto", () => {
+  autoSurfaceStrike = !autoSurfaceStrike;
+  surfaceAutoButton.textContent = `SURFACE STRIKE: ${autoSurfaceStrike ? "AUTO" : "HOLD"}`;
+  log(
+    `SURFACE STRIKE DOCTRINE / ${autoSurfaceStrike ? "AUTO" : "WEAPONS HOLD"}`,
+  );
+});
+commandBus.on("combat/cycle-weapon", () => {
+  const weapons = activeShip.launcher.compatibleWeapons;
+  selectedWeapon =
+    weapons[(weapons.indexOf(selectedWeapon) + 1) % weapons.length];
+  weaponButton.textContent = `WEAPON: ${selectedWeapon}`;
+  ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo}`;
+});
+function getActiveFleetRadarOwner() {
+  if (!fleetModeEnabled || !fleetIntegration) return undefined;
+  const ownerId = cameraController.activeFleetShipId() ?? fleetIntegration.flagshipId;
+  return fleetIntegration.force.ships.get(ownerId);
+}
+
+function selectRadarTrackById(trackId: string) {
+  if (placementMode) return;
+  const fleetOwner = getActiveFleetRadarOwner();
+  if (fleetOwner) {
+    selectedFleetTrackId = trackId;
+    targetButton.textContent = `TARGET: ${trackId.slice(-6).toUpperCase()}`;
+    const airMatch = airCombat.aircraft.find((a) => a.id === trackId && a.alive);
+    if (airMatch) {
+      selectedAircraftId = airMatch.id;
+    }
+    const target = defenseTargetForSource(trackId);
+    if (target) {
+      const idx = missiles.findIndex((m) => m === target);
+      if (idx >= 0) {
+        selectedTargetId = idx + 1;
+        slewButton.textContent = `SLEW: TRACK ${selectedTargetId}`;
+        missiles.forEach(
+          (m, i) =>
+            (m.mesh.userData.selection.visible =
+              i + 1 === selectedTargetId && m.phase !== "destroyed"),
+        );
+      }
+    }
+    return;
+  }
+
+  if (trackId === "surface-1" || trackId.startsWith("esm-")) {
+    log("SURFACE CONTACT SELECTED");
+    return;
+  }
+  const numericId = Number(trackId);
+  if (!Number.isFinite(numericId) || numericId <= 0) return;
+  const target = missiles[numericId - 1];
+  if (!target || target.phase === "destroyed") return;
+  selectedTargetId = numericId;
+  targetButton.textContent = `TARGET: ${selectedTargetId}`;
+  slewButton.textContent = `SLEW: TRACK ${selectedTargetId}`;
+  if (target.entity?.kind === "aircraft") {
+    selectedAircraftId = target.entity.id;
+  }
+  missiles.forEach(
+    (m, i) =>
+      (m.mesh.userData.selection.visible =
+        i + 1 === selectedTargetId && m.phase !== "destroyed"),
+  );
+}
+
+function weaponBasePk(weapon: WeaponType): number {
+  return weapon === "SM-2ER" ? 0.86 : weapon === "SM-2MR" ? 0.82 : 0.76;
+}
+
+function estimateSingleShipSamPk(
+  weapon: WeaponType,
+  range: number,
+  target: DefenseTarget,
+  track: Track,
+): number {
+  const profile = weaponProfiles[weapon];
+  const center = (profile.minRange + profile.maxRange) * 0.5;
+  const halfSpan = Math.max(1, (profile.maxRange - profile.minRange) * 0.5);
+  const rangeFactor = 1 - Math.min(0.45, (Math.abs(range - center) / halfSpan) * 0.35);
+  const fcFactor = 0.68 + track.solutionQuality * 0.32;
+  const speedPenalty = target.velocity.length() > 80 ? 0.88 : 1;
+  const raw = weaponBasePk(weapon) * rangeFactor * fcFactor * speedPenalty;
+  return Math.round(THREE.MathUtils.clamp(raw, 0.08, 0.96) * 100);
+}
+
+interface SamFireControlEvaluation {
+  ready: boolean;
+  inhibitReason: string | null;
+  logMessage: string | null;
+  pkPercent: number | null;
+  ttiSeconds: number | null;
+  inEnvelope: boolean;
+  envelopeText: string;
+  illuminatorPips: { active: number; effective: number; total: number };
+  launcherKind: "mk10" | "vls";
+  launcherStatusText: string;
+  fleetTrackId?: string;
+}
+
+function evaluateSamFireControlReadiness(): SamFireControlEvaluation {
+  const directorCount = (defender.userData.directors as THREE.Group[]).length;
+  const effectiveIlluminators = effectiveIlluminatorCount(
+    maxIlluminators,
+    directorCount,
+    subsystemHealth("fireControl"),
+  );
+  const activeIlluminators = illuminators
+    .slice(0, effectiveIlluminators)
+    .filter((state) => state.target?.illuminated).length;
+  const illuminatorPips = {
+    active: activeIlluminators,
+    effective: effectiveIlluminators,
+    total: maxIlluminators,
+  };
+
+  let launcherKind: "mk10" | "vls" = "vls";
+  let launcherStatusText = "VLS STANDBY";
+  const launcherConfig = activeShip.launcher;
+  if (launcherConfig.kind === "mk10") {
+    launcherKind = "mk10";
+    const reloadSec = Math.max(0.1, launcherConfig.reloadSeconds);
+    const railParts = mk10Launchers.map((rail) => {
+      const label = rail.name === "FORWARD" ? "FWD" : "AFT";
+      if (rail.phase === "ready") return `${label}: READY`;
+      const phaseElapsed = Math.max(0, elapsed - rail.phaseSince);
+      const remaining = Math.max(0, reloadSec - phaseElapsed);
+      const pct = Math.round(THREE.MathUtils.clamp(phaseElapsed / reloadSec, 0, 1) * 100);
+      return `${label}: ${rail.phase.toUpperCase()} ${pct}% (${remaining.toFixed(1)}s)`;
+    });
+    launcherStatusText = `MK10 ${railParts.join(" · ")}`;
+  } else {
+    launcherKind = "vls";
+    const fwdCells = vlsCells.filter((c) => c.bank === "FWD");
+    const aftCells = vlsCells.filter((c) => c.bank === "AFT");
+    const fwdReady = fwdCells.filter((c) => c.phase === "ready").length;
+    const aftReady = aftCells.filter((c) => c.phase === "ready").length;
+    const fwdDisabled = fwdCells.filter((c) => c.phase === "disabled").length;
+    const aftDisabled = aftCells.filter((c) => c.phase === "disabled").length;
+    const dmgSuffix = fwdDisabled + aftDisabled > 0 ? ` · ${fwdDisabled + aftDisabled} DMG` : "";
+    launcherStatusText = `VLS FWD ${fwdReady}/${fwdCells.length} · AFT ${aftReady}/${aftCells.length}${dmgSuffix}`;
+  }
+
+  const profile = weaponProfiles[selectedWeapon];
+  const fleetOwner = getActiveFleetRadarOwner();
+  if (fleetOwner && selectedFleetTrackId) {
+    const track =
+      fleetOwner.localTracks.get(selectedFleetTrackId) ??
+      fleetOwner.networkTracks.get(selectedFleetTrackId);
+    if (!track) {
+      return {
+        ready: false,
+        inhibitReason: "WAIT: NO TRACK",
+        logMessage: `LAUNCH INHIBIT / TRACK ${selectedFleetTrackId} LOST`,
+        pkPercent: null,
+        ttiSeconds: null,
+        inEnvelope: false,
+        envelopeText: `${selectedWeapon} / NO TRACK`,
+        illuminatorPips,
+        launcherKind,
+        launcherStatusText,
+      };
+    }
+    const range = fleetOwner.position.distanceTo(track.position);
+    const inRange = range >= profile.minRange && range <= profile.maxRange;
+    const available = fleetOwner.magazines.rounds.get(selectedWeapon) ?? 0;
+    const pending = [...fleetOwner.engagements.values()].reduce((s, r) => s + r.pending, 0);
+    const ttiSeconds = Math.max(1, Math.round(range / Math.max(1, profile.maxSpeed * 0.72 + track.velocity.length() * 0.5)));
+    const pkPercent = Math.round(THREE.MathUtils.clamp(weaponBasePk(selectedWeapon) * (0.65 + track.quality * 0.35), 0.1, 0.95) * 100);
+    let inhibitReason: string | null = null;
+    let logMessage: string | null = null;
+    if (!running) {
+      inhibitReason = "WAIT: PAUSED";
+      logMessage = "LAUNCH INHIBIT / SIMULATION PAUSED";
+    } else if (track.source !== "local-radar" || !track.weaponQuality) {
+      inhibitReason = "WAIT: NO FC";
+      logMessage = `LAUNCH INHIBIT / ${fleetOwner.definition.name} NEEDS ORGANIC 3D FC`;
+    } else if (elapsed - track.updatedAt > 2.2) {
+      inhibitReason = "WAIT: STALE";
+      logMessage = `LAUNCH INHIBIT / TRACK ${selectedFleetTrackId} STALE`;
+    } else if (available <= 0) {
+      inhibitReason = "WAIT: MAG EMPTY";
+      logMessage = "LAUNCH INHIBIT / MAGAZINE EMPTY";
+    } else if ((fleetOwner.subsystemHealth.get("fireControl") ?? 0) < 35) {
+      inhibitReason = "WAIT: FC DMG";
+      logMessage = "LAUNCH INHIBIT / FIRE CONTROL UNAVAILABLE";
+    } else if (pending >= fleetOwner.launcherChannels || pending >= fleetOwner.illuminatorChannels) {
+      inhibitReason = `WAIT: CH ${pending}/${fleetOwner.launcherChannels}`;
+      logMessage = `LAUNCH INHIBIT / CHANNELS ${pending}/${fleetOwner.launcherChannels}`;
+    } else if (range < profile.minRange) {
+      inhibitReason = "WAIT: MIN RNG";
+      logMessage = `LAUNCH INHIBIT / ${selectedWeapon} INSIDE MIN RANGE`;
+    } else if (range > profile.maxRange) {
+      inhibitReason = "WAIT: OUT OF RNG";
+      logMessage = `LAUNCH INHIBIT / ${selectedWeapon} OUT OF ENVELOPE`;
+    }
+    const envelopeText = !track.weaponQuality
+      ? `${selectedWeapon} / NO 3D SOLUTION`
+      : range < profile.minRange
+        ? `${selectedWeapon} / INSIDE MIN RANGE`
+        : range > profile.maxRange
+          ? `${selectedWeapon} / OUT OF ENVELOPE`
+          : `${selectedWeapon} / IN RANGE`;
+    return {
+      ready: inhibitReason === null,
+      inhibitReason,
+      logMessage,
+      pkPercent,
+      ttiSeconds,
+      inEnvelope: inRange && track.weaponQuality,
+      envelopeText,
+      illuminatorPips,
+      launcherKind,
+      launcherStatusText,
+      fleetTrackId: selectedFleetTrackId,
+    };
+  }
+
+  const pending = pendingLauncherRequests();
+  const active = interceptors.filter((i) => i.mesh.visible).length + pending.length;
+  const track = combatPicture.trackForTarget(selectedTargetId);
+  const target = missiles[selectedTargetId - 1];
+  const available =
+    selectedWeapon === "RIM-67"
+      ? ammo
+      : selectedWeapon === "SM-2MR"
+        ? sm2Ammo
+        : sm2erAmmo;
+
+  if (!target || target.phase === "destroyed") {
+    return {
+      ready: false,
+      inhibitReason: "WAIT: NO TARGET",
+      logMessage: "LAUNCH INHIBIT / TARGET INVALID",
+      pkPercent: null,
+      ttiSeconds: null,
+      inEnvelope: false,
+      envelopeText: `${selectedWeapon} / NO TARGET`,
+      illuminatorPips,
+      launcherKind,
+      launcherStatusText,
+    };
+  }
+
+  const range = target.mesh.position.distanceTo(defender.position);
+  const inRange = range >= profile.minRange && range <= profile.maxRange;
+  const fireControl = !!track?.altitudeKnown;
+  const solutionReady = (track?.solutionQuality ?? 0) >= 0.45;
+  const envelopeState = !fireControl
+    ? "NO 3D SOLUTION"
+    : !solutionReady
+      ? `FC BUILD ${Math.round((track?.solutionQuality ?? 0) * 100)}%`
+      : range < profile.minRange
+        ? "INSIDE MIN RANGE / CIWS"
+        : range > profile.maxRange
+          ? "OUT OF ENVELOPE"
+          : "IN RANGE";
+  const ttiSeconds = Math.max(
+    1,
+    Math.round(range / Math.max(1, profile.maxSpeed * 0.72 + target.velocity.length() * 0.5)),
+  );
+  const pkPercent = track ? estimateSingleShipSamPk(selectedWeapon, range, target, track) : null;
+
+  let inhibitReason: string | null = null;
+  let logMessage: string | null = null;
+  if (!running) {
+    inhibitReason = "WAIT: PAUSED";
+    logMessage = "LAUNCH INHIBIT / SIMULATION PAUSED";
+  } else if (elapsed < nextSamLaunch) {
+    inhibitReason = "WAIT: CYCLING";
+    logMessage = `LAUNCH INHIBIT / ${activeShip.launcher.displayName} LAUNCHER CYCLING`;
+  } else if (active >= maxSamChannels) {
+    inhibitReason = `WAIT: CH ${active}/${maxSamChannels}`;
+    logMessage = `LAUNCH INHIBIT / CHANNELS ${active}/${maxSamChannels}`;
+  } else if (available <= 0) {
+    inhibitReason = "WAIT: MAG EMPTY";
+    logMessage = "LAUNCH INHIBIT / MAGAZINE EMPTY";
+  } else if (!track) {
+    inhibitReason = "WAIT: NO TRACK";
+    logMessage = `LAUNCH INHIBIT / TRACK ${selectedTargetId} LOST`;
+  } else if (!track.altitudeKnown) {
+    inhibitReason = "WAIT: 2D ONLY";
+    logMessage = `LAUNCH INHIBIT / TRACK ${track.id} 2D WARNING ONLY`;
+  } else if (track.solutionQuality < 0.45) {
+    inhibitReason = `WAIT: FC ${Math.round(track.solutionQuality * 100)}%`;
+    logMessage = `LAUNCH INHIBIT / FIRE CONTROL SOLUTION ${Math.round(track.solutionQuality * 100)}%`;
+  } else if (track.age > 2.2) {
+    inhibitReason = "WAIT: STALE";
+    logMessage = `LAUNCH INHIBIT / TRACK ${track.id} STALE`;
+  } else {
+    const assigned =
+      interceptors.filter((i) => i.mesh.visible && i.target === target).length +
+      pending.filter((request) => request.target === target).length;
+    const required = defensiveShotRequirement(target, track.quality);
+    if (assigned >= required) {
+      inhibitReason = required === 0 ? "WAIT: LOOK" : `WAIT: SALVO ${assigned}/${required}`;
+      logMessage =
+        required === 0
+          ? "LAUNCH INHIBIT / DOCTRINE LOOK"
+          : `LAUNCH INHIBIT / SALVO COMPLETE ${assigned}/${required}`;
+    } else if (range < profile.minRange) {
+      inhibitReason = "WAIT: MIN RNG";
+      logMessage = `LAUNCH INHIBIT / ${selectedWeapon} ENVELOPE ${(profile.minRange / worldUnitsPerKm).toFixed(1)}-${(profile.maxRange / worldUnitsPerKm).toFixed(1)} km`;
+    } else if (range > profile.maxRange) {
+      inhibitReason = "WAIT: OUT OF RNG";
+      logMessage = `LAUNCH INHIBIT / ${selectedWeapon} ENVELOPE ${(profile.minRange / worldUnitsPerKm).toFixed(1)}-${(profile.maxRange / worldUnitsPerKm).toFixed(1)} km`;
+    }
+  }
+
+  return {
+    ready: inhibitReason === null,
+    inhibitReason,
+    logMessage,
+    pkPercent,
+    ttiSeconds,
+    inEnvelope: fireControl && solutionReady && inRange,
+    envelopeText: `${selectedWeapon} / ${envelopeState}`,
+    illuminatorPips,
+    launcherKind,
+    launcherStatusText,
+  };
+}
+
+const fcShotBadgeEl = document.querySelector<HTMLElement>("#fcShotBadge");
+const fcIllumPipsEl = document.querySelector<HTMLElement>("#fcIllumPips");
+const fcLauncherStatusEl = document.querySelector<HTMLElement>("#fcLauncherStatus");
+let lastFireButtonReady: string | null = null;
+let lastFireButtonSubtext: string | null = null;
+
+function renderFireControlUi(fc: SamFireControlEvaluation) {
+  const readyAttr = String(fc.ready);
+  const subtext = fc.ready
+    ? `READY${fc.pkPercent !== null ? ` · PK ${fc.pkPercent}%` : ""}${fc.ttiSeconds !== null ? ` · TTI ${fc.ttiSeconds}s` : ""}`
+    : (fc.inhibitReason ?? "WAIT");
+
+  if (lastFireButtonReady !== readyAttr || lastFireButtonSubtext !== subtext) {
+    lastFireButtonReady = readyAttr;
+    lastFireButtonSubtext = subtext;
+    fireButton.setAttribute("aria-label", "LAUNCH SAM");
+    fireButton.dataset.fcReady = readyAttr;
+    fireButton.innerHTML = `LAUNCH SAM<small class="fc-readiness">${subtext}</small>`;
+  }
+
+  if (fcShotBadgeEl) {
+    fcShotBadgeEl.dataset.ready = readyAttr;
+    fcShotBadgeEl.textContent = subtext;
+  }
+  if (fcIllumPipsEl) {
+    const pips: string[] = [];
+    for (let i = 0; i < fc.illuminatorPips.total; i++) {
+      if (i >= fc.illuminatorPips.effective) pips.push("×");
+      else if (i < fc.illuminatorPips.active) pips.push("●");
+      else pips.push("○");
+    }
+    const nextPipsText = `ILL ${pips.join("")}`;
+    if (fcIllumPipsEl.textContent !== nextPipsText) {
+      fcIllumPipsEl.textContent = nextPipsText;
+    }
+  }
+  if (fcLauncherStatusEl && fcLauncherStatusEl.textContent !== fc.launcherStatusText) {
+    fcLauncherStatusEl.textContent = fc.launcherStatusText;
+  }
+}
+
+commandBus.on("combat/cycle-target", () => {
+  const fleetOwner = getActiveFleetRadarOwner();
+  if (fleetOwner) {
+    const seen = new Set<string>();
+    const fleetTracks = [...fleetOwner.localTracks.values(), ...fleetOwner.networkTracks.values()]
+      .filter((t) => {
+        if (seen.has(t.targetId)) return false;
+        seen.add(t.targetId);
+        return true;
+      })
+      .sort(
+        (a, b) =>
+          fleetOwner.position.distanceTo(a.position) -
+          fleetOwner.position.distanceTo(b.position),
+      );
+    if (fleetTracks.length > 0) {
+      const idx = fleetTracks.findIndex((t) => t.targetId === selectedFleetTrackId);
+      const nextTrack = fleetTracks[(idx + 1) % fleetTracks.length];
+      selectRadarTrackById(nextTrack.targetId);
+      return;
+    }
+  }
+
+  const live = missiles
+    .map((m, i) => ({ m, id: i + 1 }))
+    .filter((x) => x.m.phase !== "destroyed");
+  if (!live.length) return;
+  const current = live.findIndex((x) => x.id === selectedTargetId);
+  selectedTargetId = live[(current + 1) % live.length].id;
+  targetButton.textContent = `TARGET: ${selectedTargetId}`;
+  slewButton.textContent = `SLEW: TRACK ${selectedTargetId}`;
+  missiles.forEach(
+    (m, i) =>
+      (m.mesh.userData.selection.visible =
+        i + 1 === selectedTargetId && m.phase !== "destroyed"),
+  );
+});
+commandBus.on("combat/launch-sam", () => {
+  const evaluation = evaluateSamFireControlReadiness();
+  if (!evaluation.ready) {
+    if (evaluation.logMessage) log(evaluation.logMessage);
+    return;
+  }
+  const fleetOwner = getActiveFleetRadarOwner();
+  if (fleetOwner && evaluation.fleetTrackId && fleetIntegration) {
+    const track = fleetOwner.localTracks.get(evaluation.fleetTrackId);
+    if (!track) return;
+    const range = fleetOwner.position.distanceTo(track.position);
+    const assignment: ForceEngagementAssignment = {
+      id: `manual:${fleetOwner.id}:${track.targetId}:${Math.round(elapsed * 100)}`,
+      forceTrackId: track.targetId,
+      shooterId: fleetOwner.id,
+      localTrackId: track.targetId,
+      weapon: selectedWeapon,
+      requestedShots: 1,
+      threatScore: 1,
+      estimatedTimeToImpact: Math.max(1, range / Math.max(1, track.velocity.length())),
+      assignedAt: elapsed,
+      expiresAt: elapsed + 8,
+      status: "assigned",
+      updatedAt: elapsed,
+    };
+    registerForceAssignment(fleetIntegration.force, assignment);
+    log(`MANUAL ENGAGEMENT / ${fleetOwner.definition.name} / ${selectedWeapon} -> ${track.targetId.toUpperCase()}`);
+    return;
+  }
+  const target = missiles[selectedTargetId - 1];
+  if (!target) return;
+  if (queueInterceptorLaunch(target, selectedWeapon)) {
+    nextSamLaunch = elapsed + 0.12;
+    changeAmmo(selectedWeapon, -1);
+  }
+});
+
+commandBus.on("defense/toggle-radar", () => {
+  radarEnabled = !radarEnabled;
+  radarButton.textContent = `RADAR: ${radarEnabled ? "ACTIVE" : "SILENT"}`;
+  log(radarEnabled ? "RADAR EMISSION RESTORED" : "EMCON / RADAR SILENT");
+});
+commandBus.on("defense/cycle-search", () => {
   searchWidth = searchWidth === 360 ? 120 : searchWidth === 120 ? 60 : 360;
   const current = combatPicture.getSearchState();
   combatPicture.setSearch(searchWidth, current.bearing);
@@ -5061,157 +6265,136 @@ const searchButton = controlButton("SEARCH: 360 DEG", () => {
       : `RADAR RESOURCE / ${searchWidth} DEG / REVISIT x${state.revisitMultiplier.toFixed(2)}${searchWidth < 360 ? " / QUALITY x1.50" : ""}`,
   );
 });
-const slewButton = controlButton("SLEW: SELECTED", () => {
+commandBus.on("defense/slew-selected", () => {
   slewSearchToSelected();
   slewButton.textContent = `SLEW: TRACK ${selectedTargetId}`;
 });
-const ciwsButton = controlButton("CIWS: AUTO", () => {
+commandBus.on("defense/toggle-ciws", () => {
   ciwsEnabled = !ciwsEnabled;
   ciwsButton.textContent = `CIWS: ${ciwsEnabled ? "AUTO" : "HOLD"}`;
 });
-const chaffButton = controlButton("THREAT CHAFF: ON", () => {
+commandBus.on("defense/toggle-ship-ecm", () => {
+  shipEcmEnabled = !shipEcmEnabled;
+  shipEcmButton.textContent = `SHIP ECM: ${shipEcmEnabled ? "AUTO" : "HOLD"}`;
+});
+commandBus.on("defense/toggle-srboc", () => {
+  srbocEnabled = !srbocEnabled;
+  srbocButton.textContent = `SRBOC: ${srbocEnabled ? "AUTO" : "HOLD"}`;
+});
+
+commandBus.on("opfor/toggle-radar", () => {
+  opforRadarEnabled = !opforRadarEnabled;
+  opforRadarButton.textContent = `OPFOR RADAR: ${opforRadarEnabled ? "ACTIVE" : "SILENT"}`;
+  log(`OPFOR EMCON / RADAR ${opforRadarEnabled ? "EMITTING" : "SILENT"}`);
+});
+commandBus.on("opfor/toggle-chaff", () => {
   chaffEnabled = !chaffEnabled;
   chaffButton.textContent = `THREAT CHAFF: ${chaffEnabled ? "ON" : "OFF"}`;
 });
-const ecmButton = controlButton("OPFOR ECM: ON", () => {
+commandBus.on("opfor/toggle-ecm", () => {
   ecmEnabled = !ecmEnabled;
   ecmButton.textContent = `OPFOR ECM: ${ecmEnabled ? "ON" : "OFF"}`;
   log(`OPFOR ELECTRONIC WARFARE / ${ecmEnabled ? "ACTIVE" : "SILENT"}`);
 });
-const platformDecoyButton = controlButton("OPFOR DECOYS: AUTO", () => {
+commandBus.on("opfor/toggle-decoys", () => {
   platformDecoysEnabled = !platformDecoysEnabled;
   platformDecoyButton.textContent = `OPFOR DECOYS: ${platformDecoysEnabled ? "AUTO" : "HOLD"}`;
   log(`OPFOR COUNTERMEASURES / ${platformDecoysEnabled ? "AUTO" : "HOLD"}`);
 });
-const shipEcmButton = controlButton("SHIP ECM: AUTO", () => {
-  shipEcmEnabled = !shipEcmEnabled;
-  shipEcmButton.textContent = `SHIP ECM: ${shipEcmEnabled ? "AUTO" : "HOLD"}`;
+
+commandBus.on("emcon/select-platform", () => {
+  refreshEmconPanel();
 });
-const srbocButton = controlButton("SRBOC: AUTO", () => {
-  srbocEnabled = !srbocEnabled;
-  srbocButton.textContent = `SRBOC: ${srbocEnabled ? "AUTO" : "HOLD"}`;
+commandBus.on("emcon/set-mode", ({ platformKey, mode }) => {
+  const [kind, id] = platformKey.split(":");
+  if (kind === "air" && id) airCombat.setEmconMode(id, mode);
+  if (kind === "ship" && id) fleetIntegration?.setShipEmconMode(id, mode, elapsed);
+  refreshEmconPanel();
 });
-const surfaceAutoButton = controlButton("SURFACE STRIKE: AUTO", () => {
-  autoSurfaceStrike = !autoSurfaceStrike;
-  surfaceAutoButton.textContent = `SURFACE STRIKE: ${autoSurfaceStrike ? "AUTO" : "HOLD"}`;
-  log(
-    `SURFACE STRIKE DOCTRINE / ${autoSurfaceStrike ? "AUTO" : "WEAPONS HOLD"}`,
-  );
+
+commandBus.on("network/toggle", () => {
+  tacticalNetworkRuntime.toggle();
 });
-controlButton("LAUNCH HARPOON", () => planSurfaceStrike(true));
-const weaponButton = controlButton(`WEAPON: ${selectedWeapon}`, () => {
-  const weapons = activeShip.launcher.compatibleWeapons;
-  selectedWeapon =
-    weapons[(weapons.indexOf(selectedWeapon) + 1) % weapons.length];
-  weaponButton.textContent = `WEAPON: ${selectedWeapon}`;
-  ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo}`;
+commandBus.on("network/cycle-filter", () => {
+  tacticalNetworkRuntime.cycleFilter();
 });
-const targetButton = controlButton("TARGET: 1", () => {
-  const live = missiles
-    .map((m, i) => ({ m, id: i + 1 }))
-    .filter((x) => x.m.phase !== "destroyed");
-  if (!live.length) return;
-  const current = live.findIndex((x) => x.id === selectedTargetId);
-  selectedTargetId = live[(current + 1) % live.length].id;
-  targetButton.textContent = `TARGET: ${selectedTargetId}`;
-  slewButton.textContent = `SLEW: TRACK ${selectedTargetId}`;
-  missiles.forEach(
-    (m, i) =>
-      (m.mesh.userData.selection.visible =
-        i + 1 === selectedTargetId && m.phase !== "destroyed"),
-  );
+commandBus.on("network/set-mode", ({ mode }) => {
+  tacticalNetworkRuntime.setMode(mode);
 });
-const fireButton = controlButton("LAUNCH SAM", () => {
-  const pending = pendingLauncherRequests(),
-    active = interceptors.filter((i) => i.mesh.visible).length + pending.length,
-    track = combatPicture.trackForTarget(selectedTargetId),
-    target = missiles[selectedTargetId - 1],
-    available =
-      selectedWeapon === "RIM-67"
-        ? ammo
-        : selectedWeapon === "SM-2MR"
-          ? sm2Ammo
-          : sm2erAmmo,
-    profile = weaponProfiles[selectedWeapon];
-  if (!running) {
-    log("LAUNCH INHIBIT / SIMULATION PAUSED");
-    return;
-  }
-  if (elapsed < nextSamLaunch) {
-    log(`LAUNCH INHIBIT / ${activeShip.launcher.displayName} LAUNCHER CYCLING`);
-    return;
-  }
-  if (active >= maxSamChannels) {
-    log(`LAUNCH INHIBIT / CHANNELS ${active}/${maxSamChannels}`);
-    return;
-  }
-  if (available <= 0) {
-    log("LAUNCH INHIBIT / MAGAZINE EMPTY");
-    return;
-  }
-  if (!target || target.phase === "destroyed") {
-    log("LAUNCH INHIBIT / TARGET INVALID");
-    return;
-  }
-  if (!track) {
-    log(`LAUNCH INHIBIT / TRACK ${selectedTargetId} LOST`);
-    return;
-  }
-  if (!track.altitudeKnown) {
-    log(`LAUNCH INHIBIT / TRACK ${track.id} 2D WARNING ONLY`);
-    return;
-  }
-  if (track.solutionQuality < 0.45) {
-    log(
-      `LAUNCH INHIBIT / FIRE CONTROL SOLUTION ${Math.round(track.solutionQuality * 100)}%`,
-    );
-    return;
-  }
-  if (track.age > 2.2) {
-    log(`LAUNCH INHIBIT / TRACK ${track.id} STALE`);
-    return;
-  }
-  const assigned =
-      interceptors.filter((i) => i.mesh.visible && i.target === target).length +
-      pending.filter((request) => request.target === target).length,
-    required = defensiveShotRequirement(target, track.quality);
-  if (assigned >= required) {
-    log(
-      required === 0
-        ? "LAUNCH INHIBIT / DOCTRINE LOOK"
-        : `LAUNCH INHIBIT / SALVO COMPLETE ${assigned}/${required}`,
-    );
-    return;
-  }
-  const range = target.mesh.position.distanceTo(defender.position);
-  if (range < profile.minRange || range > profile.maxRange) {
-    log(
-      `LAUNCH INHIBIT / ${selectedWeapon} ENVELOPE ${(profile.minRange / worldUnitsPerKm).toFixed(1)}-${(profile.maxRange / worldUnitsPerKm).toFixed(1)} km`,
-    );
-    return;
-  }
-  if (queueInterceptorLaunch(target, selectedWeapon)) {
-    nextSamLaunch = elapsed + 0.12;
-    changeAmmo(selectedWeapon, -1);
-  }
+
+commandBus.on("hud/toggle-left-rail", ({ collapsed }) => {
+  leftRailCollapsed = collapsed ?? !leftRailCollapsed;
+  syncHudLayoutState();
 });
-const speedButton = controlButton("TIME: 1X", () => {
-  timeScale = timeScale === 1 ? 2 : timeScale === 2 ? 4 : 1;
-  speedButton.textContent = `TIME: ${timeScale}X`;
+commandBus.on("hud/toggle-right-rail", ({ collapsed }) => {
+  rightRailCollapsed = collapsed ?? !rightRailCollapsed;
+  syncHudLayoutState();
 });
-controlButton("END EXERCISE / AAR", () => {
-  if (!running || missionEnded) return;
-  log("EXERCISE TERMINATED / AAR REQUESTED");
-  finishMission(hullIntegrity > 0, "EXERCISE TERMINATED / PARTIAL AAR");
+commandBus.on("hud/set-left-tab", ({ tab }) => {
+  activeLeftTab = tab;
+  syncHudLayoutState();
 });
-controlButton("SCENARIO SETUP", () => {
-  running = false;
-  sandbox.style.display = "block";
+commandBus.on("hud/toggle-popover", ({ popover }) => {
+  activePopover = activePopover === popover ? "none" : popover;
+  syncHudLayoutState();
 });
+commandBus.on("hud/set-mobile-drawer", ({ drawer }) => {
+  activeMobileDrawer = activeMobileDrawer === drawer ? "none" : drawer;
+  syncHudLayoutState();
+});
+
+leftRailExpandBtn.addEventListener("click", () =>
+  commandBus.dispatch({ type: "hud/toggle-left-rail" }),
+);
+leftRailCollapseBtn.addEventListener("click", () =>
+  commandBus.dispatch({ type: "hud/toggle-left-rail", collapsed: true }),
+);
+rightRailExpandBtn.addEventListener("click", () =>
+  commandBus.dispatch({ type: "hud/toggle-right-rail" }),
+);
+rightRailCollapseBtn.addEventListener("click", () =>
+  commandBus.dispatch({ type: "hud/toggle-right-rail", collapsed: true }),
+);
+leftDrawer.querySelectorAll<HTMLButtonElement>("[data-left-tab]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const tab = btn.dataset.leftTab as LeftRailTab | undefined;
+    if (tab) commandBus.dispatch({ type: "hud/set-left-tab", tab });
+  });
+});
+mobileLeftToggle.addEventListener("click", () =>
+  commandBus.dispatch({ type: "hud/set-mobile-drawer", drawer: "left" }),
+);
+mobileRadarToggle.addEventListener("click", () =>
+  commandBus.dispatch({ type: "hud/set-mobile-drawer", drawer: "radar" }),
+);
+mobileFeedToggle.addEventListener("click", () =>
+  commandBus.dispatch({ type: "hud/set-mobile-drawer", drawer: "feed" }),
+);
+mobileHelpToggle.addEventListener("click", () =>
+  commandBus.dispatch({ type: "hud/set-mobile-drawer", drawer: "help" }),
+);
+
+syncHudLayoutState();
+syncPauseBadge();
 missiles[0].mesh.userData.selection.visible = true;
 function log(s: string) {
   aarEvents.push({ time: elapsed, text: s, category: classifyAarEvent(s) });
-  if (aarEvents.length > 2000) aarEvents.shift();
+  if (/IMPACT|TOTAL BLACKOUT|CRITICAL|HULL BREACH|DISABLED/.test(s)) {
+    alertManager.pushCritical(s, s.slice(0, 24));
+    tacticalAudioBus.playSfx("impact");
+  } else if (/SEA SKIM|SKIMMER|TERMINAL/.test(s)) {
+    alertManager.pushCritical(s, "sea-skimmer");
+    tacticalAudioBus.playSfx("sea-skimmer");
+  } else if (/INTERCEPT|CIWS KILL/.test(s)) {
+    alertManager.pushToast(s, "info", "intercept");
+    tacticalAudioBus.playSfx("intercept");
+  } else if (/LAUNCH/.test(s)) {
+    tacticalAudioBus.playSfx("sam-launch");
+  } else if (/CHAFF|DECOY|SOFT KILL/.test(s)) {
+    tacticalAudioBus.playSfx("chaff");
+  } else if (/ILLUMIN|LOCK|FIRE CONTROL/.test(s)) {
+    tacticalAudioBus.playSfx("lock-on");
+  }
   const d = document.createElement("div");
   d.textContent = s;
   feed.prepend(d);
@@ -5401,12 +6584,11 @@ function updateShipManeuver(dt: number) {
   );
   shipWakePosition.copy(defender.position).addScaledVector(updatedForward, -Number(defender.userData.hullLength ?? 70) * 0.46);
   ocean.setVesselWake(shipWakePosition, defender.rotation.y, ultraOceanWakeEnabled ? shipSpeedKnots / designSpeed : 0);
-  canvas.dataset.shipSpeedKnots = shipSpeedKnots.toFixed(2);
-  canvas.dataset.oceanWakeStrength = (ultraOceanWakeEnabled ? shipSpeedKnots / designSpeed : 0).toFixed(3);
-  canvas.dataset.shipManeuverMode = shipManeuverMode;
-  canvas.dataset.shipCommandedSpeedKnots = shipCommandedSpeedKnots.toFixed(2);
-  canvas.dataset.shipDesiredHeadingDeg =
-    THREE.MathUtils.radToDeg(shipDesiredHeading).toFixed(2);
+  telemetryBridge.set("shipSpeedKnots", shipSpeedKnots.toFixed(2));
+  telemetryBridge.set("oceanWakeStrength", (ultraOceanWakeEnabled ? shipSpeedKnots / designSpeed : 0).toFixed(3));
+  telemetryBridge.set("shipManeuverMode", shipManeuverMode);
+  telemetryBridge.set("shipCommandedSpeedKnots", shipCommandedSpeedKnots.toFixed(2));
+  telemetryBridge.set("shipDesiredHeadingDeg", THREE.MathUtils.radToDeg(shipDesiredHeading).toFixed(2));
 }
 function updateShipStatus() {
   const active =
@@ -5439,55 +6621,16 @@ function updateShipStatus() {
           : "--",
       )
       .join("/");
-  canvas.dataset.illuminatorsAvailable = String(effectiveIlluminators);
-  canvas.dataset.illuminatorsActive = String(activeIlluminators);
-  canvas.dataset.illuminatedMissiles = String(illuminatedMissiles);
-  canvas.dataset.illuminationQueue = queue;
+  telemetryBridge.set("illuminatorsAvailable", String(effectiveIlluminators));
+  telemetryBridge.set("illuminatorsActive", String(activeIlluminators));
+  telemetryBridge.set("illuminatedMissiles", String(illuminatedMissiles));
+  telemetryBridge.set("illuminationQueue", queue);
   document.querySelector("#shipState")!.textContent =
     `HULL ${hullIntegrity}% / ${shipSpeedKnots.toFixed(0)} KT / HDG ${heading.toFixed(0).padStart(3, "0")} / CH ${active}/${maxSamChannels} / ILL ${activeIlluminators}/${effectiveIlluminators} / SRBOC ${srbocRounds} / CIWS ${ciwsRounds} / ${queue || "--"}`;
 }
 log("16:42:08  NTU combat system initialized");
 log("16:42:11  SURFACE SEARCH RADAR — CONTACTS ACQUIRED");
-function updateCamera() {
-  if (cinematic) az += 0.0018;
-  let focus: THREE.Vector3;
-  if (fleetLaunchCameraShipId && fleetIntegration) {
-    const fleetObservation = fleetIntegration.observation(elapsed);
-    const frame = fleetMemberFrame(fleetObservation, fleetLaunchCameraShipId);
-    if (frame) {
-      const member = fleetObservation.members.find((entry) => entry.id === fleetLaunchCameraShipId);
-      const launch = fleetIntegration.recentPhysicalLaunches(12)
-        .filter((entry) => entry.shipId === fleetLaunchCameraShipId).at(-1);
-      if (member) {
-        (document.querySelector("#shipBadge") as HTMLElement).textContent = member.hullNumber;
-        (document.querySelector("#shipName") as HTMLElement).textContent = member.name;
-        (document.querySelector("#shipRole") as HTMLElement).textContent = "PHYSICAL LAUNCH CAMERA";
-        document.querySelector("#shipState")!.textContent = launch
-          ? `${launch.launcherLabel} / ${launch.launchPoint} / ${launch.weapon} / ORGANIC LAUNCH`
-          : `HULL ${member.hull.toFixed(0)}% / ${member.speedKnots.toFixed(0)} KT / LAUNCH CAMERA`;
-      }
-      focus = frame.center.clone().add(new THREE.Vector3(0, 4, 0));
-      const distance = 55;
-      camera.position.lerp(focus.clone().add(new THREE.Vector3(32, 24, 38)), 0.14);
-      camera.lookAt(focus);
-      return;
-    }
-  }
-  if (fleetOverviewCamera && fleetIntegration) {
-    const frame = fleetCameraFrame(fleetIntegration.observation(elapsed));
-    if (frame) {
-      focus = frame.center.clone().add(new THREE.Vector3(0, 5, 0));
-      const overviewDistance = Math.max(120, frame.radius * 2.8);
-      const x = Math.cos(el) * Math.sin(az) * overviewDistance;
-      const z = Math.cos(el) * Math.cos(az) * overviewDistance;
-      camera.position.lerp(new THREE.Vector3(focus.x + x, focus.y + Math.sin(el) * overviewDistance, focus.z + z), 0.12);
-      camera.lookAt(focus);
-      return;
-    }
-  }
-  const selectedAircraft = airCombat.aircraft.find(
-    (aircraft) => aircraft.id === selectedAircraftId && aircraft.alive,
-  );
+function updateCamera(dt: number) {
   if (oceanValidationMode === "stern") {
     const forward = new THREE.Vector3(1, 0, 0).applyAxisAngle(new THREE.Vector3(0, 1, 0), defender.rotation.y);
     const right = new THREE.Vector3(-forward.z, 0, forward.x);
@@ -5502,52 +6645,100 @@ function updateCamera() {
     camera.lookAt(oceanValidationSplashPosition);
     return;
   }
-  if ((viewMode === 6 || viewMode === 7 || viewMode === 8) && selectedAircraft) {
-    focus = selectedAircraft.position.clone().add(new THREE.Vector3(0, 1.2, 0));
-    const forward = selectedAircraft.heading.clone().normalize(),
-      right = forward.clone().cross(new THREE.Vector3(0, 1, 0)).normalize(),
-      chasePosition = focus
-        .clone()
-        .addScaledVector(forward, -Math.max(9, dist * 0.32))
-        .addScaledVector(right, Math.sin(az) * dist * 0.08)
-        .add(new THREE.Vector3(0, 3.5 + Math.sin(el) * dist * 0.12, 0));
-    camera.position.lerp(chasePosition, 0.16);
-    camera.lookAt(focus.clone().addScaledVector(forward, 12));
-    return;
-  }
-  if (viewMode === 1)
-    focus = defender.position.clone().add(new THREE.Vector3(0, 9, 0));
-  else if (viewMode === 9) {
-    const liveAircraft = airCombat.aircraft.filter((aircraft) => aircraft.alive);
-    focus = liveAircraft.length
-      ? liveAircraft.reduce(
-          (center, aircraft) => center.add(aircraft.position),
-          new THREE.Vector3(),
-        ).multiplyScalar(1 / liveAircraft.length)
-      : defender.position.clone();
-  } else if (viewMode === 5 && enemyPlatform)
-    focus = enemyPlatform.model.position
-      .clone()
-      .add(new THREE.Vector3(0, 10, 0));
-  else if (viewMode === 4) {
-    const interceptor = interceptors.find((item) => item.mesh.visible),
-      incoming = missiles[selectedTargetId - 1];
-    focus =
-      interceptor?.mesh.position.clone() ??
-      (incoming?.mesh.visible
-        ? incoming.mesh.position.clone()
-        : defender.position.clone().add(new THREE.Vector3(0, 9, 0)));
-  } else if (viewMode === 3) {
-    const track = combatPicture.trackForTarget(selectedTargetId);
-    focus = track
-      ? defender.position.clone().lerp(track.position, 0.52)
-      : defender.position.clone().add(new THREE.Vector3(0, 8, -80));
-  } else
-    focus = new THREE.Vector3(defender.position.x, 8, defender.position.z - 80);
-  const x = Math.cos(el) * Math.sin(az) * dist,
-    z = Math.cos(el) * Math.cos(az) * dist;
-  camera.position.set(focus.x + x, focus.y + Math.sin(el) * dist, focus.z + z);
-  camera.lookAt(focus);
+
+  cameraController.update(dt, (mode, state) => {
+    if (mode.kind === "ship-orbit" && mode.shipId !== "defender" && fleetIntegration) {
+      const fleetObservation = fleetIntegration.observation(elapsed);
+      const frame = fleetMemberFrame(fleetObservation, mode.shipId);
+      if (frame) {
+        const member = fleetObservation.members.find((entry) => entry.id === mode.shipId);
+        const launch = fleetIntegration
+          .recentPhysicalLaunches(12)
+          .filter((entry) => entry.shipId === mode.shipId)
+          .at(-1);
+        if (member) {
+          (document.querySelector("#shipBadge") as HTMLElement).textContent = member.hullNumber;
+          (document.querySelector("#shipName") as HTMLElement).textContent = member.name;
+          (document.querySelector("#shipRole") as HTMLElement).textContent = "PHYSICAL LAUNCH CAMERA";
+          document.querySelector("#shipState")!.textContent = launch
+            ? `${launch.launcherLabel} / ${launch.launchPoint} / ${launch.weapon} / ORGANIC LAUNCH`
+            : `HULL ${member.hull.toFixed(0)}% / ${member.speedKnots.toFixed(0)} KT / LAUNCH CAMERA`;
+        }
+        return { focus: frame.center.clone().add(new THREE.Vector3(0, 4, 0)) };
+      }
+    }
+
+    if (mode.kind === "fleet-overview" && fleetIntegration) {
+      const frame = fleetCameraFrame(fleetIntegration.observation(elapsed));
+      if (frame) {
+        return {
+          focus: frame.center.clone().add(new THREE.Vector3(0, 5, 0)),
+          distOverride: Math.max(state.dist, frame.radius * 2.8),
+        };
+      }
+    }
+
+    if (mode.kind === "aircraft-chase") {
+      const targetId = mode.aircraftId ?? selectedAircraftId;
+      const selectedAircraft = airCombat.aircraft.find(
+        (aircraft) => aircraft.id === targetId && aircraft.alive,
+      );
+      if (selectedAircraft) {
+        const focus = selectedAircraft.position.clone().add(new THREE.Vector3(0, 1.2, 0));
+        const forward = selectedAircraft.heading.clone().normalize();
+        const right = forward.clone().cross(new THREE.Vector3(0, 1, 0)).normalize();
+        const chasePosition = focus
+          .clone()
+          .addScaledVector(forward, -Math.max(9, state.dist * 0.32))
+          .addScaledVector(right, Math.sin(state.az) * state.dist * 0.08)
+          .add(new THREE.Vector3(0, 3.5 + Math.sin(state.el) * state.dist * 0.12, 0));
+        return {
+          focus,
+          cameraPosition: chasePosition,
+          lookAt: focus.clone().addScaledVector(forward, 12),
+        };
+      }
+    }
+
+    if (mode.kind === "ship-orbit") {
+      return { focus: defender.position.clone().add(new THREE.Vector3(0, 9, 0)) };
+    }
+
+    if (mode.kind === "air-overview" || mode.kind === "top-down-tactical") {
+      const liveAircraft = airCombat.aircraft.filter((aircraft) => aircraft.alive);
+      const focus = liveAircraft.length
+        ? liveAircraft
+            .reduce((center, aircraft) => center.add(aircraft.position), new THREE.Vector3())
+            .multiplyScalar(1 / liveAircraft.length)
+        : defender.position.clone();
+      return { focus };
+    }
+
+    if (mode.kind === "enemy-platform" && enemyPlatform) {
+      return { focus: enemyPlatform.model.position.clone().add(new THREE.Vector3(0, 10, 0)) };
+    }
+
+    if (mode.kind === "missile-chase") {
+      const interceptor = interceptors.find((item) => item.mesh.visible);
+      const incoming = missiles[(mode.targetId ?? selectedTargetId) - 1];
+      const focus =
+        interceptor?.mesh.position.clone() ??
+        (incoming?.mesh.visible
+          ? incoming.mesh.position.clone()
+          : defender.position.clone().add(new THREE.Vector3(0, 9, 0)));
+      return { focus };
+    }
+
+    if (mode.kind === "tactical-midpoint") {
+      const track = combatPicture.trackForTarget(selectedTargetId);
+      const focus = track
+        ? defender.position.clone().lerp(track.position, 0.52)
+        : defender.position.clone().add(new THREE.Vector3(0, 8, -80));
+      return { focus };
+    }
+
+    return { focus: new THREE.Vector3(defender.position.x, 8, defender.position.z - 80) };
+  });
 }
 function angleDifference(a: number, b: number) {
   return Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -5614,12 +6805,14 @@ function setMissileAttitude(
     model.userData.maxAttitudeStepDeg ?? 0,
     step,
   );
-  canvas.dataset[
-    axis === "+Y" ? "interceptorAttitudeError" : "incomingAttitudeError"
-  ] = error.toFixed(4);
-  canvas.dataset[
-    axis === "+Y" ? "interceptorAttitudeStep" : "incomingAttitudeStep"
-  ] = (model.userData.maxAttitudeStepDeg as number).toFixed(3);
+  telemetryBridge.set(
+    axis === "+Y" ? "interceptorAttitudeError" : "incomingAttitudeError",
+    error.toFixed(4),
+  );
+  telemetryBridge.set(
+    axis === "+Y" ? "interceptorAttitudeStep" : "incomingAttitudeStep",
+    (model.userData.maxAttitudeStepDeg as number).toFixed(3),
+  );
 }
 function aimLocal(
   model: THREE.Object3D,
@@ -5678,11 +6871,10 @@ function updateShipWeaponVisuals(dt: number) {
       );
       material.emissiveIntensity = (1 - health) * 0.85;
     });
-    canvas.dataset.sensorFaceHealth = faces
+    telemetryBridge.set("sensorFaceHealth", faces
       .map((health) => Math.round(health * 100))
-      .join(",");
-    canvas.dataset.sensorWeakestFace =
-      faceConfig.labels[faces.indexOf(Math.min(...faces))];
+      .join(","));
+    telemetryBridge.set("sensorWeakestFace", faceConfig.labels[faces.indexOf(Math.min(...faces))]);
   }
   const directors = defender.userData.directors as THREE.Group[];
   directors.forEach((director, index) => {
@@ -6123,189 +7315,14 @@ function updateExplosions(dt: number) {
     }
   }
 }
-function renderRadarDisplay() {
-  if (!radarCtx) return;
-  const w = radarCanvas.width,
-    h = radarCanvas.height,
-    cx = w / 2,
-    cy = h / 2;
-  radarCtx.clearRect(0, 0, w, h);
-  radarCtx.fillStyle = "#061923";
-  radarCtx.fillRect(0, 0, w, h);
-  radarCtx.strokeStyle = "#2d7f83";
-  radarCtx.globalAlpha = 0.65;
-  for (const r of [35, 70, 105]) {
-    radarCtx.beginPath();
-    radarCtx.arc(cx, cy, r, 0, Math.PI * 2);
-    radarCtx.stroke();
-  }
-  radarCtx.setLineDash([4, 4]);
-  for (const [weapon, color] of [
-    ["SM-2MR", "#d7aa55"],
-    ["RIM-67", "#65cfd0"],
-  ] as const) {
-    radarCtx.strokeStyle = color;
-    radarCtx.globalAlpha = weapon === selectedWeapon ? 0.72 : 0.32;
-    radarCtx.beginPath();
-    radarCtx.arc(
-      cx,
-      cy,
-      weaponProfiles[weapon].maxRange * RADAR_PIXELS_PER_WORLD_UNIT,
-      0,
-      Math.PI * 2,
-    );
-    radarCtx.stroke();
-  }
-  radarCtx.setLineDash([]);
-  radarCtx.beginPath();
-  radarCtx.moveTo(cx, cy);
-  radarCtx.lineTo(
-    cx + Math.cos(elapsed * 0.8) * 110,
-    cy + Math.sin(elapsed * 0.8) * 110,
-  );
-  radarCtx.strokeStyle = "#78e1c8";
-  radarCtx.globalAlpha = 0.65;
-  radarCtx.stroke();
-  radarCtx.globalAlpha = 1;
-  radarCtx.fillStyle = "#78e1c8";
-  radarCtx.fillRect(cx - 3, cy - 3, 6, 6);
-  const radarOwnerId = fleetLaunchCameraShipId ?? fleetIntegration?.flagshipId;
-  const radarOwner = radarOwnerId ? fleetIntegration?.force.ships.get(radarOwnerId) : undefined;
-  if (radarOwner) {
-    const frame = tacticalRadarFrameForShip(fleetIntegration!.force, radarOwner.id, elapsed, elapsed * 0.8);
-    if (frame) tacticalRadar.render(frame);
-    return;
-  }
-  const surfaceTrack = surfacePicture.trackForTarget(1);
-  if (enemyPlatform && surfaceTrack) {
-    const platformX =
-        cx +
-        (surfaceTrack.position.x - defender.position.x) *
-          RADAR_PIXELS_PER_WORLD_UNIT,
-      platformY =
-        cy +
-        (surfaceTrack.position.z - defender.position.z) *
-          RADAR_PIXELS_PER_WORLD_UNIT,
-      uncertainty = Math.max(
-        3,
-        uncertaintyMetersToWorld(surfaceTrack.uncertainty, worldUnitsPerKm) * RADAR_PIXELS_PER_WORLD_UNIT,
-      );
-    radarCtx.strokeStyle = surfaceTrack.quality > 0.62 ? "#ff6758" : "#ffb347";
-    radarCtx.fillStyle = "#ff6758";
-    radarCtx.globalAlpha = 0.25;
-    radarCtx.beginPath();
-    radarCtx.arc(platformX, platformY, uncertainty, 0, Math.PI * 2);
-    radarCtx.stroke();
-    radarCtx.globalAlpha = 0.9;
-    radarCtx.strokeRect(platformX - 7, platformY - 4, 14, 8);
-    radarCtx.fillRect(platformX - 1, platformY - 1, 2, 2);
-  } else if (enemyPlatform && surfaceEsmCue.valid) {
-    const cueX =
-        cx +
-        (surfaceEsmCue.position.x - defender.position.x) *
-          RADAR_PIXELS_PER_WORLD_UNIT,
-      cueY =
-        cy +
-        (surfaceEsmCue.position.z - defender.position.z) *
-          RADAR_PIXELS_PER_WORLD_UNIT;
-    radarCtx.save();
-    radarCtx.strokeStyle = "#bd78ff";
-    radarCtx.fillStyle = "#bd78ff";
-    radarCtx.globalAlpha = 0.78;
-    radarCtx.setLineDash([3, 5]);
-    radarCtx.beginPath();
-    radarCtx.moveTo(cx, cy);
-    radarCtx.lineTo(cueX, cueY);
-    radarCtx.stroke();
-    radarCtx.setLineDash([]);
-    radarCtx.translate(cueX, cueY);
-    radarCtx.rotate(Math.PI / 4);
-    radarCtx.strokeRect(-5, -5, 10, 10);
-    radarCtx.restore();
-    radarCtx.globalAlpha = 0.9;
-    radarCtx.font = "8px monospace";
-    radarCtx.fillText("ESM", cueX + 9, cueY - 7);
-  }
+function logCombatPictureTransitions() {
   for (const track of combatPicture.tracks.values()) {
     const missile = defenseTargetForSource(track.sourceId);
-    if (!missile || missile.phase === "destroyed") continue;
-    const x =
-        cx +
-        (track.position.x - defender.position.x) * RADAR_PIXELS_PER_WORLD_UNIT,
-      y =
-        cy +
-        (track.position.z - defender.position.z) * RADAR_PIXELS_PER_WORLD_UNIT,
-      color =
-        track.quality > 0.7
-          ? "#ff5148"
-          : track.quality > 0.25
-            ? "#ffb347"
-            : "#bd78ff",
-      uncertainty = Math.max(
-        2,
-        uncertaintyMetersToWorld(track.uncertainty, worldUnitsPerKm) * RADAR_PIXELS_PER_WORLD_UNIT,
-      );
-    radarCtx.strokeStyle = color;
-    radarCtx.globalAlpha = 0.28;
-    radarCtx.beginPath();
-    radarCtx.arc(x, y, uncertainty, 0, Math.PI * 2);
-    radarCtx.stroke();
-    radarCtx.globalAlpha = 0.95;
-    radarCtx.beginPath();
-    radarCtx.moveTo(x - 5, y);
-    radarCtx.lineTo(x + 5, y);
-    radarCtx.moveTo(x, y - 5);
-    radarCtx.lineTo(x, y + 5);
-    radarCtx.stroke();
-    if (lastTrackClasses.get(track.id) !== track.classification) {
+    if (missile && missile.phase !== "destroyed" && lastTrackClasses.get(track.id) !== track.classification) {
       lastTrackClasses.set(track.id, track.classification);
       log(
         `TRACK ${track.id} ${track.classification.toUpperCase()} · UNCERTAINTY ${(track.uncertainty / 1000).toFixed(1)} km`,
       );
-    }
-  }
-  radarCtx.globalAlpha = 1;
-  interceptors.forEach((i) => {
-    if (!i.mesh.visible) return;
-    const x =
-        cx +
-        (i.mesh.position.x - defender.position.x) * RADAR_PIXELS_PER_WORLD_UNIT,
-      y =
-        cy +
-        (i.mesh.position.z - defender.position.z) * RADAR_PIXELS_PER_WORLD_UNIT;
-    radarCtx.fillStyle = "#a4ecff";
-    radarCtx.beginPath();
-    radarCtx.arc(x, y, 3, 0, Math.PI * 2);
-    radarCtx.fill();
-  });
-  const state = combatPicture.getSearchState();
-  if (state.focused) {
-    const angle = Math.PI / 2 - state.bearing,
-      half = THREE.MathUtils.degToRad(state.width / 2);
-    radarCtx.fillStyle = "#45c6bd";
-    radarCtx.globalAlpha = 0.1;
-    radarCtx.beginPath();
-    radarCtx.moveTo(cx, cy);
-    radarCtx.arc(cx, cy, 110, angle - half, angle + half);
-    radarCtx.closePath();
-    radarCtx.fill();
-    radarCtx.strokeStyle = "#63d7cf";
-    radarCtx.globalAlpha = 0.5;
-    radarCtx.stroke();
-  }
-  for (const track of combatPicture.tracks.values()) {
-    if (!track.altitudeKnown) {
-      const x =
-          cx +
-          (track.position.x - defender.position.x) *
-            RADAR_PIXELS_PER_WORLD_UNIT,
-        y =
-          cy +
-          (track.position.z - defender.position.z) *
-            RADAR_PIXELS_PER_WORLD_UNIT;
-      radarCtx.strokeStyle = "#78a7ff";
-      radarCtx.globalAlpha = 0.95;
-      radarCtx.strokeRect(x - 5, y - 5, 10, 10);
     }
     if (lastAltitudeState.get(track.id) !== track.altitudeKnown) {
       lastAltitudeState.set(track.id, track.altitudeKnown);
@@ -6314,7 +7331,105 @@ function renderRadarDisplay() {
       );
     }
   }
-  radarCtx.globalAlpha = 1;
+}
+
+function buildRadarExtras(
+  compatibleWeapons: readonly WeaponType[],
+  selectedTrackId: string | null,
+): TacticalRadarFrameExtras {
+  const weaponColors: Record<string, string> = {
+    "SM-2MR": "#d7aa55",
+    "SM-2ER": "#8de0a8",
+    "RIM-67": "#65cfd0",
+  };
+  const weaponRings: TacticalRadarWeaponRing[] = compatibleWeapons.map((weapon) => ({
+    weapon,
+    maxRangeWorld: weaponProfiles[weapon].maxRange,
+    minRangeWorld: weaponProfiles[weapon].minRange,
+    color: weaponColors[weapon] ?? "#65cfd0",
+    selected: weapon === selectedWeapon,
+  }));
+  const activeInterceptors: TacticalRadarInterceptor[] = interceptors
+    .filter((i) => i.mesh.visible)
+    .map((i, idx) => ({
+      id: `int-${idx}`,
+      x: i.mesh.position.x,
+      z: i.mesh.position.z,
+      illuminated: i.illuminated,
+    }));
+  const aewCoverages: TacticalRadarAewCoverage[] = airCombat.aircraft
+    .filter((a) => a.alive && a.definition.role === "aew")
+    .map((a) => ({
+      id: a.id,
+      x: a.position.x,
+      z: a.position.z,
+      radiusWorld: 26 * worldUnitsPerKm,
+      side: a.side,
+    }));
+  const searchState = combatPicture.getSearchState();
+  return {
+    selectedTrackId,
+    weaponRings,
+    interceptors: activeInterceptors,
+    aewCoverages,
+    searchSector: {
+      bearingRad: searchState.bearing,
+      widthDeg: searchState.width,
+      focused: searchState.focused,
+    },
+  };
+}
+
+function renderRadarDisplay() {
+  const radarOwner = getActiveFleetRadarOwner();
+  if (radarOwner && fleetIntegration) {
+    const extras = buildRadarExtras(
+      radarOwner.definition.launcher.compatibleWeapons,
+      selectedFleetTrackId,
+    );
+    const frame = tacticalRadarFrameForShip(
+      fleetIntegration.force,
+      radarOwner.id,
+      elapsed,
+      elapsed * 0.8,
+      extras,
+    );
+    if (frame) tacticalRadar.render(frame);
+    return;
+  }
+
+  const forward = new THREE.Vector3(1, 0, 0).applyAxisAngle(
+    new THREE.Vector3(0, 1, 0),
+    defender.rotation.y,
+  );
+  const headingRad = (Math.atan2(forward.x, -forward.z) + Math.PI * 2) % (Math.PI * 2);
+  const extras = buildRadarExtras(
+    activeShip.launcher.compatibleWeapons,
+    String(selectedTargetId),
+  );
+  const frame = tacticalRadarFrameForSingleShip({
+    time: elapsed,
+    ownerId: activeShip.id,
+    ownerLabel: activeShip.name,
+    sensorLabel: activeShip.subsystemLabels.primaryRadar,
+    ownerX: defender.position.x,
+    ownerZ: defender.position.z,
+    ownerHeadingRad: headingRad,
+    networkState: radarEnabled ? "LOCAL PICTURE" : "EMCON / RADAR SILENT",
+    worldUnitsPerKm,
+    scanBearingRad: radarEnabled ? elapsed * 0.8 : undefined,
+    airTracks: combatPicture.tracks.values(),
+    resolveDefenseTarget: defenseTargetForSource,
+    surfaceTrack: surfacePicture.trackForTarget(1),
+    hasEnemyPlatform: Boolean(enemyPlatform),
+    surfaceEsmCue,
+    searchState: combatPicture.getSearchState(),
+    selectedTrackId: extras.selectedTrackId,
+    weaponRings: extras.weaponRings,
+    interceptors: extras.interceptors,
+    aewCoverages: extras.aewCoverages,
+  });
+  tacticalRadar.render(frame);
 }
 let uiRenderAccumulator = 0;
 function surfaceTargetingSolution(
@@ -6807,22 +7922,22 @@ function updateSurfaceCombat(
       missile.target.incomingTracks.delete(missile.id);
     }
   }
-  canvas.dataset.surfaceTrackQuality = (track?.quality ?? 0).toFixed(3);
-  canvas.dataset.surfaceTrackHorizonLimited = String(
+  telemetryBridge.set("surfaceTrackQuality", (track?.quality ?? 0).toFixed(3));
+  telemetryBridge.set("surfaceTrackHorizonLimited", String(
     track?.horizonLimited ?? false,
-  );
-  canvas.dataset.surfaceTrackAge = (track?.age ?? 0).toFixed(2);
-  canvas.dataset.surfaceTrackUncertainty = String(
+  ));
+  telemetryBridge.set("surfaceTrackAge", (track?.age ?? 0).toFixed(2));
+  telemetryBridge.set("surfaceTrackUncertainty", String(
     Math.round(track?.uncertainty ?? 0),
-  );
-  canvas.dataset.surfaceTrackSpeed = (track?.velocity.length() ?? 0).toFixed(4);
-  canvas.dataset.surfaceTrackStableTime = surfaceTrackStableTime.toFixed(2);
-  canvas.dataset.surfaceTargetingSource = targeting
+  ));
+  telemetryBridge.set("surfaceTrackSpeed", (track?.velocity.length() ?? 0).toFixed(4));
+  telemetryBridge.set("surfaceTrackStableTime", surfaceTrackStableTime.toFixed(2));
+  telemetryBridge.set("surfaceTargetingSource", targeting
     ? targeting.passive
       ? "passive"
       : "radar"
-    : "none";
-  canvas.dataset.surfaceFireControlState = surfaceFireControlReadyLogged
+    : "none");
+  telemetryBridge.set("surfaceFireControlState", surfaceFireControlReadyLogged
     ? targeting?.passive
       ? "passive-ready"
       : "ready"
@@ -6830,26 +7945,25 @@ function updateSurfaceCombat(
       ? targeting?.passive
         ? "passive-command-delay"
         : "command-delay"
-      : "track-build";
-  canvas.dataset.surfaceStrikeAmmo = String(surfaceStrikeAmmo);
-  canvas.dataset.surfaceStrikeActive = String(
+      : "track-build");
+  telemetryBridge.set("surfaceStrikeAmmo", String(surfaceStrikeAmmo));
+  telemetryBridge.set("surfaceStrikeActive", String(
     surfaceStrikeMissiles.filter((missile) => missile.phase !== "destroyed")
       .length,
-  );
-  canvas.dataset.surfaceStrikeQueued = String(surfaceLaunchQueue.length);
-  canvas.dataset.surfaceHits = String(surfaceHits);
-  canvas.dataset.surfaceSoftKills = String(surfaceSoftKills);
-  canvas.dataset.surfacePointDefenseKills = String(surfacePointDefenseKills);
-  canvas.dataset.surfaceMisses = String(surfaceMisses);
-  canvas.dataset.surfaceProgressiveDamage = surfaceProgressiveDamage.toFixed(2);
-  canvas.dataset.surfaceAssessmentRemaining = Math.max(
+  ));
+  telemetryBridge.set("surfaceStrikeQueued", String(surfaceLaunchQueue.length));
+  telemetryBridge.set("surfaceHits", String(surfaceHits));
+  telemetryBridge.set("surfaceSoftKills", String(surfaceSoftKills));
+  telemetryBridge.set("surfacePointDefenseKills", String(surfacePointDefenseKills));
+  telemetryBridge.set("surfaceMisses", String(surfaceMisses));
+  telemetryBridge.set("surfaceProgressiveDamage", surfaceProgressiveDamage.toFixed(2));
+  telemetryBridge.set("surfaceAssessmentRemaining", Math.max(
     0,
     nextSurfaceAssessment - elapsed,
-  ).toFixed(2);
-  canvas.dataset.surfaceStrikeWave = String(surfaceStrikeWave);
-  canvas.dataset.surfaceRequiredHits = String(surfaceRequiredHits);
-  canvas.dataset.surfacePlanningLeakProbability =
-    surfacePlanningLeakProbability.toFixed(3);
+  ).toFixed(2));
+  telemetryBridge.set("surfaceStrikeWave", String(surfaceStrikeWave));
+  telemetryBridge.set("surfaceRequiredHits", String(surfaceRequiredHits));
+  telemetryBridge.set("surfacePlanningLeakProbability", surfacePlanningLeakProbability.toFixed(3));
   const surfaceBda = activeShip.surfaceStrike
     ? estimateSurfaceBattleDamage({
         targetHullEstimate: activeShip.surfaceStrike.targetHullEstimate,
@@ -6858,31 +7972,31 @@ function updateSurfaceCombat(
         trackQuality: track?.quality ?? 0,
       })
     : null;
-  canvas.dataset.surfaceBdaEstimate = surfaceBda
+  telemetryBridge.set("surfaceBdaEstimate", surfaceBda
     ? surfaceBda.estimatedRemainingHull.toFixed(1)
-    : "0.0";
-  canvas.dataset.surfaceBdaLower = String(surfaceBda?.lowerPercent ?? 0);
-  canvas.dataset.surfaceBdaUpper = String(surfaceBda?.upperPercent ?? 0);
-  canvas.dataset.surfaceBdaDisabledConfidence = (
+    : "0.0");
+  telemetryBridge.set("surfaceBdaLower", String(surfaceBda?.lowerPercent ?? 0));
+  telemetryBridge.set("surfaceBdaUpper", String(surfaceBda?.upperPercent ?? 0));
+  telemetryBridge.set("surfaceBdaDisabledConfidence", (
     surfaceBda?.disabledConfidence ?? 0
-  ).toFixed(3);
+  ).toFixed(3));
   const liveSurfaceStrikes = surfaceStrikeMissiles.filter(
     (missile) => missile.phase !== "destroyed",
   );
-  canvas.dataset.surfaceStrikePhases = liveSurfaceStrikes
+  telemetryBridge.set("surfaceStrikePhases", liveSurfaceStrikes
     .map((missile) => missile.phase)
-    .join(",");
-  canvas.dataset.surfaceStrikeRanges = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeRanges", liveSurfaceStrikes
     .map((missile) =>
       missile.mesh.position
         .distanceTo(missile.target.model.position)
         .toFixed(1),
     )
-    .join(",");
-  canvas.dataset.surfaceStrikeClosest = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeClosest", liveSurfaceStrikes
     .map((missile) => missile.closestTargetRange.toFixed(1))
-    .join(",");
-  canvas.dataset.surfaceStrikeDatalinks = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeDatalinks", liveSurfaceStrikes
     .map((missile) =>
       missile.seekerAcquired
         ? "terminal-autonomous"
@@ -6890,38 +8004,38 @@ function updateSurfaceCombat(
           ? "valid"
           : "inertial",
     )
-    .join(",");
-  canvas.dataset.surfaceStrikeSeekerAcquired = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeSeekerAcquired", liveSurfaceStrikes
     .map((missile) => String(missile.seekerAcquired))
-    .join(",");
-  canvas.dataset.surfaceStrikeSeekerStates = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeSeekerStates", liveSurfaceStrikes
     .map((missile) => String(missile.mesh.userData.seekerState ?? "STANDBY"))
-    .join(",");
-  canvas.dataset.surfaceStrikeCommandErrors = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeCommandErrors", liveSurfaceStrikes
     .map((missile) =>
       missile.commandPoint.distanceTo(missile.target.model.position).toFixed(1),
     )
-    .join(",");
-  canvas.dataset.surfaceStrikeRouteOffsets = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeRouteOffsets", liveSurfaceStrikes
     .map((missile) => missile.routeOffset.length().toFixed(1))
-    .join(",");
-  canvas.dataset.surfaceStrikeRouteVectors = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeRouteVectors", liveSurfaceStrikes
     .map(
       (missile) =>
         `${missile.routeOffset.x.toFixed(1)}:${missile.routeOffset.z.toFixed(1)}`,
     )
-    .join(",");
-  canvas.dataset.surfaceStrikeArrivalPlans = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeArrivalPlans", liveSurfaceStrikes
     .map((missile) => missile.plannedArrivalAt.toFixed(2))
-    .join(",");
-  canvas.dataset.surfaceStrikeTerminalTimes = surfaceStrikeMissiles
+    .join(","));
+  telemetryBridge.set("surfaceStrikeTerminalTimes", surfaceStrikeMissiles
     .map((missile) =>
       missile.terminalEnteredAt === null
         ? "pending"
         : missile.terminalEnteredAt.toFixed(2),
     )
-    .join(",");
-  canvas.dataset.surfaceStrikePointDefensePending = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikePointDefensePending", liveSurfaceStrikes
     .map((missile) =>
       missile.pendingPointDefense
         ? Math.max(0, missile.pendingPointDefense.resolveAt - elapsed).toFixed(
@@ -6929,19 +8043,19 @@ function updateSurfaceCombat(
           )
         : "none",
     )
-    .join(",");
-  canvas.dataset.surfaceStrikeDetonationsPending = liveSurfaceStrikes
+    .join(","));
+  telemetryBridge.set("surfaceStrikeDetonationsPending", liveSurfaceStrikes
     .map((missile) =>
       missile.pendingDetonation
         ? Math.max(0, missile.pendingDetonation.detonateAt - elapsed).toFixed(2)
         : "none",
     )
-    .join(",");
+    .join(","));
   const platformDefense = enemyPlatform?.definition.survivability.pointDefense;
   const incomingDefenseTracks = liveSurfaceStrikes.map((missile) =>
     missile.target.incomingTracks.get(missile.id),
   );
-  canvas.dataset.platformIncomingTrackStates = incomingDefenseTracks
+  telemetryBridge.set("platformIncomingTrackStates", incomingDefenseTracks
     .map((incomingTrack) => {
       if (!incomingTrack || !platformDefense) return "none";
       const valid =
@@ -6950,18 +8064,18 @@ function updateSurfaceCombat(
       if (!valid) return incomingTrack.detectionLogged ? "stale" : "searching";
       return elapsed >= incomingTrack.fireControlReadyAt ? "ready" : "reaction";
     })
-    .join(",");
-  canvas.dataset.platformIncomingTrackQualities = incomingDefenseTracks
+    .join(","));
+  telemetryBridge.set("platformIncomingTrackQualities", incomingDefenseTracks
     .map((incomingTrack) => (incomingTrack?.quality ?? 0).toFixed(3))
-    .join(",");
-  canvas.dataset.platformIncomingTrackAges = incomingDefenseTracks
+    .join(","));
+  telemetryBridge.set("platformIncomingTrackAges", incomingDefenseTracks
     .map((incomingTrack) =>
       Number.isFinite(incomingTrack?.lastUpdate)
         ? Math.max(0, elapsed - incomingTrack!.lastUpdate).toFixed(2)
         : "inf",
     )
-    .join(",");
-  canvas.dataset.platformIncomingTrackEngagements = incomingDefenseTracks
+    .join(","));
+  telemetryBridge.set("platformIncomingTrackEngagements", incomingDefenseTracks
     .map((incomingTrack) =>
       incomingTrack && enemyPlatform
         ? (enemyPlatform.defenseEngagements.get(
@@ -6969,14 +8083,14 @@ function updateSurfaceCombat(
           )?.shots ?? 0)
         : 0,
     )
-    .join(",");
-  canvas.dataset.platformIncomingTrackReengagement = incomingDefenseTracks
+    .join(","));
+  telemetryBridge.set("platformIncomingTrackReengagement", incomingDefenseTracks
     .map((incomingTrack) =>
       incomingTrack
         ? Math.max(0, incomingTrack.nextEngagementReadyAt - elapsed).toFixed(2)
         : "0.00",
     )
-    .join(",");
+    .join(","));
   const prioritizedIncomingTracks = enemyPlatform
     ? [...enemyPlatform.incomingTracks.values()]
         .filter((incomingTrack) => incomingTrack.threatScore > 0)
@@ -6986,105 +8100,105 @@ function updateSurfaceCombat(
             left.missileId - right.missileId,
         )
     : [];
-  canvas.dataset.platformThreatPriority = prioritizedIncomingTracks
+  telemetryBridge.set("platformThreatPriority", prioritizedIncomingTracks
     .map((incomingTrack) => incomingTrack.missileId)
-    .join(",");
-  canvas.dataset.platformThreatScores = prioritizedIncomingTracks
+    .join(","));
+  telemetryBridge.set("platformThreatScores", prioritizedIncomingTracks
     .map((incomingTrack) => incomingTrack.threatScore.toFixed(1))
-    .join(",");
-  canvas.dataset.platformThreatTtis = prioritizedIncomingTracks
+    .join(","));
+  telemetryBridge.set("platformThreatTtis", prioritizedIncomingTracks
     .map((incomingTrack) =>
       Number.isFinite(incomingTrack.estimatedTimeToImpact)
         ? incomingTrack.estimatedTimeToImpact.toFixed(1)
         : "inf",
     )
-    .join(",");
-  canvas.dataset.platformThreatLocalDensities = prioritizedIncomingTracks
+    .join(","));
+  telemetryBridge.set("platformThreatLocalDensities", prioritizedIncomingTracks
     .map((incomingTrack) => incomingTrack.localTrackDensity)
-    .join(",");
-  canvas.dataset.platformDefenseChannels = (
+    .join(","));
+  telemetryBridge.set("platformDefenseChannels", (
     enemyPlatform?.pointDefenseChannelReady ?? []
   )
     .map((readyAt) => Math.max(0, readyAt - elapsed).toFixed(2))
-    .join(",");
-  canvas.dataset.platformDefenseEngagementsRemaining = String(
+    .join(","));
+  telemetryBridge.set("platformDefenseEngagementsRemaining", String(
     enemyPlatform?.pointDefenseEngagementsRemaining ?? 0,
-  );
-  canvas.dataset.platformDefenseDepleted = String(
+  ));
+  telemetryBridge.set("platformDefenseDepleted", String(
     enemyPlatform?.pointDefenseDepletedLogged ?? false,
-  );
+  ));
   const platformPointDefenseCapability = enemyPlatform
     ? pointDefenseCapability(enemyPlatform)
     : null;
-  canvas.dataset.platformDefenseHealth = (
+  telemetryBridge.set("platformDefenseHealth", (
     (platformPointDefenseCapability?.health ?? 0) * 100
-  ).toFixed(0);
-  canvas.dataset.platformDefenseEffectiveChannels = String(
+  ).toFixed(0));
+  telemetryBridge.set("platformDefenseEffectiveChannels", String(
     platformPointDefenseCapability?.effectiveChannels ?? 0,
-  );
-  canvas.dataset.platformDefenseReactionMultiplier = (
+  ));
+  telemetryBridge.set("platformDefenseReactionMultiplier", (
     platformPointDefenseCapability?.reactionMultiplier ?? 0
-  ).toFixed(2);
-  canvas.dataset.platformDefenseCycleMultiplier = (
+  ).toFixed(2));
+  telemetryBridge.set("platformDefenseCycleMultiplier", (
     platformPointDefenseCapability?.cycleMultiplier ?? 0
-  ).toFixed(2);
-  canvas.dataset.platformDefenseOffline = String(
+  ).toFixed(2));
+  telemetryBridge.set("platformDefenseOffline", String(
     enemyPlatform?.pointDefenseOfflineLogged ?? false,
-  );
-  canvas.dataset.platformPointDefenseMounts = String(
+  ));
+  telemetryBridge.set("platformPointDefenseMounts", String(
     enemyPlatform?.slots.pointDefenseMounts.length ?? 0,
-  );
-  canvas.dataset.platformPointDefenseShots = String(
+  ));
+  telemetryBridge.set("platformPointDefenseShots", String(
     enemyPlatform?.model.userData.pointDefenseShots ?? 0,
-  );
-  canvas.dataset.platformPointDefenseLastMount = String(
+  ));
+  telemetryBridge.set("platformPointDefenseLastMount", String(
     enemyPlatform?.model.userData.lastPointDefenseMount ?? "none",
-  );
-  canvas.dataset.platformPointDefenseLastBearing = Number(
+  ));
+  telemetryBridge.set("platformPointDefenseLastBearing", Number(
     enemyPlatform?.model.userData.lastPointDefenseBearing ?? 0,
-  ).toFixed(4);
-  canvas.dataset.platformPointDefenseLastTraverseError = Number(
+  ).toFixed(4));
+  telemetryBridge.set("platformPointDefenseLastTraverseError", Number(
     enemyPlatform?.model.userData.lastPointDefenseTraverseError ?? 0,
-  ).toFixed(4);
+  ).toFixed(4));
   const lastPointDefenseMountId = enemyPlatform?.model.userData
     .lastPointDefenseMount as string | undefined;
   const lastPointDefenseMount = enemyPlatform?.slots.pointDefenseMounts.find(
     (mount) => mount.id === lastPointDefenseMountId,
   );
-  canvas.dataset.platformPointDefenseLastSectorCenter = Number(
+  telemetryBridge.set("platformPointDefenseLastSectorCenter", Number(
     lastPointDefenseMount?.sectorCenter ?? 0,
-  ).toFixed(4);
-  canvas.dataset.platformPointDefenseLastSectorHalfAngle = Number(
+  ).toFixed(4));
+  telemetryBridge.set("platformPointDefenseLastSectorHalfAngle", Number(
     lastPointDefenseMount?.sectorHalfAngle ?? 0,
-  ).toFixed(4);
-  canvas.dataset.platformPointDefenseLastAlignmentTolerance = Number(
+  ).toFixed(4));
+  telemetryBridge.set("platformPointDefenseLastAlignmentTolerance", Number(
     lastPointDefenseMount?.alignmentTolerance ?? 0,
-  ).toFixed(4);
-  canvas.dataset.platformPointDefenseMountHistory = (
+  ).toFixed(4));
+  telemetryBridge.set("platformPointDefenseMountHistory", (
     (enemyPlatform?.model.userData.pointDefenseMountHistory ?? []) as string[]
-  ).join(",");
-  canvas.dataset.platformPointDefenseOriginOffset = Number(
+  ).join(","));
+  telemetryBridge.set("platformPointDefenseOriginOffset", Number(
     enemyPlatform?.model.userData.pointDefenseOriginOffset ?? 0,
-  ).toFixed(2);
-  canvas.dataset.platformIncomingTrackCount = String(
+  ).toFixed(2));
+  telemetryBridge.set("platformIncomingTrackCount", String(
     enemyPlatform
       ? [...enemyPlatform.incomingTracks.values()].filter(
           (incomingTrack) => incomingTrack.detectionLogged,
         ).length
       : 0,
-  );
-  canvas.dataset.platformDecoyRounds = String(enemyPlatform?.decoyRounds ?? 0);
-  canvas.dataset.platformDecoyClouds = String(
+  ));
+  telemetryBridge.set("platformDecoyRounds", String(enemyPlatform?.decoyRounds ?? 0));
+  telemetryBridge.set("platformDecoyClouds", String(
     chaffClouds.filter((cloud) => cloud.side === "platform").length,
-  );
-  canvas.dataset.platformEcmState = !enemyPlatform
+  ));
+  telemetryBridge.set("platformEcmState", !enemyPlatform
     ? "not-applicable"
     : !ecmEnabled
       ? "hold"
       : (enemyPlatform.subsystemHealth.get("electronic-warfare") ?? 100) <= 5
         ? "failed"
-        : "active";
-  canvas.dataset.platformDecoyState = !enemyPlatform
+        : "active");
+  telemetryBridge.set("platformDecoyState", !enemyPlatform
     ? "not-applicable"
     : !platformDecoysEnabled
       ? "hold"
@@ -7092,38 +8206,38 @@ function updateSurfaceCombat(
         ? "failed"
         : enemyPlatform.decoyRounds <= 0
           ? "depleted"
-          : "auto";
-  canvas.dataset.platformEcmHealth = String(
+          : "auto");
+  telemetryBridge.set("platformEcmHealth", String(
     Math.round(enemyPlatform?.subsystemHealth.get("electronic-warfare") ?? 0),
-  );
-  canvas.dataset.platformCountermeasureHealth = String(
+  ));
+  telemetryBridge.set("platformCountermeasureHealth", String(
     Math.round(enemyPlatform?.subsystemHealth.get("countermeasures") ?? 0),
-  );
-  canvas.dataset.platformSubsystemHealth = enemyPlatform
+  ));
+  telemetryBridge.set("platformSubsystemHealth", enemyPlatform
     ? [...enemyPlatform.subsystemHealth.entries()]
         .map(([system, health]) => `${system}:${health.toFixed(1)}`)
         .join(",")
-    : "";
-  canvas.dataset.platformCasualtyCount = String(
+    : "");
+  telemetryBridge.set("platformCasualtyCount", String(
     enemyPlatform?.casualties.length ?? 0,
-  );
-  canvas.dataset.platformCasualties = enemyPlatform
+  ));
+  telemetryBridge.set("platformCasualties", enemyPlatform
     ? enemyPlatform.casualties
         .map(
           (casualty) =>
             `${casualty.id}:${casualty.zone}:${casualty.fire.toFixed(1)}:${casualty.flooding.toFixed(1)}`,
         )
         .join(",")
-    : "";
-  canvas.dataset.platformDamageControlHealth = String(
+    : "");
+  telemetryBridge.set("platformDamageControlHealth", String(
     Math.round(enemyPlatform?.subsystemHealth.get("damage-control") ?? 0),
-  );
-  canvas.dataset.enemyPlatformHull = String(
+  ));
+  telemetryBridge.set("enemyPlatformHull", String(
     Math.round(enemyPlatform?.hullIntegrity ?? 0),
-  );
-  canvas.dataset.enemyPlatformDestroyed = String(
+  ));
+  telemetryBridge.set("enemyPlatformDestroyed", String(
     enemyPlatform?.destroyed ?? false,
-  );
+  ));
 }
 function updateCombat(dt: number) {
   updateCiws();
@@ -7191,9 +8305,9 @@ function updateCombat(dt: number) {
             ) > THREE.MathUtils.degToRad(radarState.width / 2),
         ).length
       : 0;
-  canvas.dataset.radarScanMode = primaryDefinition.scanMode ?? "mechanical";
-  canvas.dataset.radarPrimaryTracks = String(primaryTracks.length);
-  canvas.dataset.radarBackgroundTracks = String(outsideFocus);
+  telemetryBridge.set("radarScanMode", primaryDefinition.scanMode ?? "mechanical");
+  telemetryBridge.set("radarPrimaryTracks", String(primaryTracks.length));
+  telemetryBridge.set("radarBackgroundTracks", String(outsideFocus));
   updateSurfaceCombat(dt, primarySensor, secondarySensor, aspectHealth);
   updateShipManeuver(dt);
   fleetIntegration?.setElectronicWarfareEnabled(shipEcmEnabled);
@@ -7201,81 +8315,81 @@ function updateCombat(dt: number) {
   fleetIntegration?.setCiwsEnabled(ciwsEnabled);
   fleetIntegration?.update(elapsed, dt);
   if (fleetIntegration) {
-    canvas.dataset.fleetShipCount = String(fleetIntegration.force.ships.size);
-    canvas.dataset.fleetCompanionTargets = fleetIntegration.companionTargets()
-      .map((target) => target.id).join("|");
-    canvas.dataset.fleetMemberStates = [...fleetIntegration.force.ships.values()]
+    telemetryBridge.set("fleetShipCount", String(fleetIntegration.force.ships.size));
+    telemetryBridge.set("fleetCompanionTargets", fleetIntegration.companionTargets()
+      .map((target) => target.id).join("|"));
+    telemetryBridge.set("fleetMemberStates", [...fleetIntegration.force.ships.values()]
       .map((ship) => `${ship.id}:${ship.alive ? "alive" : "disabled"}:${ship.hullIntegrity.toFixed(0)}:${ship.position.x.toFixed(1)},${ship.position.z.toFixed(1)}`)
-      .join("|");
-    canvas.dataset.fleetStationStates = [...fleetIntegration.force.formationState.stations]
+      .join("|"));
+    telemetryBridge.set("fleetStationStates", [...fleetIntegration.force.formationState.stations]
       .map(([id, station]) => `${id}:${station.status}:${station.errorDistance.toFixed(1)}`)
-      .join("|");
-    canvas.dataset.fleetOtc = fleetIntegration.force.commandRoles.get("otc") ?? "";
-    canvas.dataset.fleetLocalTracks = [...fleetIntegration.force.ships.values()]
-      .map((ship) => `${ship.id}:${ship.localTracks.size}`).join("|");
-    canvas.dataset.fleetLocalWeaponTracks = [...fleetIntegration.force.ships.values()]
+      .join("|"));
+    telemetryBridge.set("fleetOtc", fleetIntegration.force.commandRoles.get("otc") ?? "");
+    telemetryBridge.set("fleetLocalTracks", [...fleetIntegration.force.ships.values()]
+      .map((ship) => `${ship.id}:${ship.localTracks.size}`).join("|"));
+    telemetryBridge.set("fleetLocalWeaponTracks", [...fleetIntegration.force.ships.values()]
       .map((ship) => `${ship.id}:${[...ship.localTracks.values()].filter((track) => track.weaponQuality).length}`)
-      .join("|");
-    canvas.dataset.fleetLocalWeaponDetails = [...fleetIntegration.force.ships.values()]
+      .join("|"));
+    telemetryBridge.set("fleetLocalWeaponDetails", [...fleetIntegration.force.ships.values()]
       .flatMap((ship) => [...ship.localTracks.values()].filter((track) => track.weaponQuality)
         .map((track) => `${ship.id}:${track.targetId}:${Math.round(ship.position.distanceTo(track.position))}`))
-      .join("|");
-    canvas.dataset.fleetPictureSummary = [...fleetIntegration.force.picture.entries()]
+      .join("|"));
+    telemetryBridge.set("fleetPictureSummary", [...fleetIntegration.force.picture.entries()]
       .map(([id, track]) => `${id}:${track.classification}:${Math.round(track.quality * 100)}`)
-      .join("|");
-    canvas.dataset.fleetNetworkTracks = [...fleetIntegration.force.ships.values()]
-      .map((ship) => `${ship.id}:${ship.networkTracks.size}`).join("|");
-    canvas.dataset.fleetCommsDoctrine = [...fleetIntegration.force.shipComms.entries()]
-      .map(([id, state]) => `${id}:${state.connected ? "connected" : "autonomous"}:${state.doctrineBehavior ?? "networked"}`).join("|");
-    canvas.dataset.fleetPictureTracks = String(fleetIntegration.force.picture.size);
+      .join("|"));
+    telemetryBridge.set("fleetNetworkTracks", [...fleetIntegration.force.ships.values()]
+      .map((ship) => `${ship.id}:${ship.networkTracks.size}`).join("|"));
+    telemetryBridge.set("fleetCommsDoctrine", [...fleetIntegration.force.shipComms.entries()]
+      .map(([id, state]) => `${id}:${state.connected ? "connected" : "autonomous"}:${state.doctrineBehavior ?? "networked"}`).join("|"));
+    telemetryBridge.set("fleetPictureTracks", String(fleetIntegration.force.picture.size));
     const fleetLink11 = fleetIntegration.networkDiagnostics();
-    canvas.dataset.fleetLink11Enabled = String(link16Input.checked);
-    canvas.dataset.fleetLink11Ncs = fleetLink11.netControlStation ?? "";
-    canvas.dataset.fleetLink11RollCalls = String(fleetLink11.rollCalls);
-    canvas.dataset.fleetLink11Delivered = String(fleetLink11.delivered);
-    canvas.dataset.fleetLink11WeaponAuthority = String(
+    telemetryBridge.set("fleetLink11Enabled", String(link16Input.checked));
+    telemetryBridge.set("fleetLink11Ncs", fleetLink11.netControlStation ?? "");
+    telemetryBridge.set("fleetLink11RollCalls", String(fleetLink11.rollCalls));
+    telemetryBridge.set("fleetLink11Delivered", String(fleetLink11.delivered));
+    telemetryBridge.set("fleetLink11WeaponAuthority", String(
       [...fleetIntegration.force.ships.values()].some((ship) =>
         [...ship.networkTracks.values()].some((track) => track.weaponQuality)),
-    );
-    canvas.dataset.fleetAawAssignments = [...fleetIntegration.force.assignments.values()]
+    ));
+    telemetryBridge.set("fleetAawAssignments", [...fleetIntegration.force.assignments.values()]
       .map((assignment) => `${assignment.id}:${assignment.shooterId}:${assignment.weapon}:${assignment.status}`)
-      .join("|");
-    canvas.dataset.fleetEngagements = [...fleetIntegration.force.engagements.values()]
+      .join("|"));
+    telemetryBridge.set("fleetEngagements", [...fleetIntegration.force.engagements.values()]
       .map((record) => `${record.targetId}:${record.status}:${record.weaponsCommitted}`)
-      .join("|");
-    canvas.dataset.fleetLocalEngagements = [...fleetIntegration.force.ships.values()]
-      .map((ship) => `${ship.id}:${ship.engagements.size}`).join("|");
-    canvas.dataset.fleetSamMagazines = [...fleetIntegration.force.ships.values()]
+      .join("|"));
+    telemetryBridge.set("fleetLocalEngagements", [...fleetIntegration.force.ships.values()]
+      .map((ship) => `${ship.id}:${ship.engagements.size}`).join("|"));
+    telemetryBridge.set("fleetSamMagazines", [...fleetIntegration.force.ships.values()]
       .map((ship) => `${ship.id}:RIM=${ship.magazines.rounds.get("RIM-67") ?? 0},MR=${ship.magazines.rounds.get("SM-2MR") ?? 0},ER=${ship.magazines.rounds.get("SM-2ER") ?? 0}`)
-      .join("|");
-    canvas.dataset.fleetLauncherPending = fleetIntegration.launcherDiagnostics()
-      .map((runtime, index) => `${index}:${runtime.pending}`).join("|");
-    canvas.dataset.fleetPhysicalLaunches = interceptors
+      .join("|"));
+    telemetryBridge.set("fleetLauncherPending", fleetIntegration.launcherDiagnostics()
+      .map((runtime, index) => `${index}:${runtime.pending}`).join("|"));
+    telemetryBridge.set("fleetPhysicalLaunches", interceptors
       .filter((interceptor) => !!interceptor.mesh.userData.launchShipId)
       .map((interceptor) => `${interceptor.mesh.userData.launchShipId}:${interceptor.mesh.userData.launcherLabel}:${interceptor.mesh.userData.launchPoint}:OFFSET=${Number(interceptor.mesh.userData.departureShipDistance ?? -1).toFixed(2)}`)
-      .join("|");
-    canvas.dataset.fleetRecentPhysicalLaunches = fleetIntegration.recentPhysicalLaunches(120)
+      .join("|"));
+    telemetryBridge.set("fleetRecentPhysicalLaunches", fleetIntegration.recentPhysicalLaunches(120)
       .map((event) => `${event.shipId}:${event.launcherLabel}:${event.launchPoint}:${event.weapon}`)
-      .join("|");
-    canvas.dataset.fleetElectronicWarfare = fleetIntegration.electronicWarfareDiagnostics()
+      .join("|"));
+    telemetryBridge.set("fleetElectronicWarfare", fleetIntegration.electronicWarfareDiagnostics()
       .map((state) => `${state.shipId}:ECM=${state.ecmEnabled ? 1 : 0},SRBOC=${state.decoyEnabled ? 1 : 0},R=${state.rounds},D=${state.activeDecoys}`)
-      .join("|");
+      .join("|"));
     const fleetFlagshipId = fleetIntegration.flagshipId;
     const fleetCiwsEvents = fleetIntegration.ciwsDiagnostics();
     const fleetCiwsEnabled = fleetIntegration.isCiwsEnabled();
     const fleetCiwsCapabilities = new Map(
       fleetIntegration.ciwsCapabilityDiagnostics().map((entry) => [entry.shipId, entry]),
     );
-    canvas.dataset.fleetCiws = [...fleetIntegration.force.ships.values()]
+    telemetryBridge.set("fleetCiws", [...fleetIntegration.force.ships.values()]
       .filter((ship) => ship.id !== fleetFlagshipId)
       .map((ship) => `${ship.id}:AUTO=${fleetCiwsEnabled ? 1 : 0},R=${ship.magazines.ciws},M=${fleetCiwsCapabilities.get(ship.id)?.physicalMounts ?? 0}/${fleetCiwsCapabilities.get(ship.id)?.declaredMounts ?? 0},E=${fleetCiwsEvents.filter((event) => event.shipId === ship.id).length}`)
-      .join("|");
-    canvas.dataset.fleetDamage = [...fleetIntegration.force.ships.values()]
+      .join("|"));
+    telemetryBridge.set("fleetDamage", [...fleetIntegration.force.ships.values()]
       .map((ship) => `${ship.id}:H=${ship.hullIntegrity.toFixed(0)},F=${ship.damageControl.fireIntensity.toFixed(0)},FL=${ship.damageControl.flooding.toFixed(0)},D=${[...ship.subsystemHealth.values()].filter((health) => health < 99.5).length},X=${[...ship.subsystemHealth.values()].filter((health) => health <= 5).length}`)
-      .join("|");
-    canvas.dataset.fleetSurfaceAssignments = fleetIntegration.surfaceWarfareDiagnostics()
+      .join("|"));
+    telemetryBridge.set("fleetSurfaceAssignments", fleetIntegration.surfaceWarfareDiagnostics()
       .map((assignment) => `${assignment.id}:${assignment.shooterId}:${assignment.targetId}:${assignment.requestedWeapons}:${assignment.status}`)
-      .join("|");
+      .join("|"));
   }
   if (activeShip.launcher.kind === "mk10") updateMk10Launchers(dt);
   else updateVlsCells(dt);
@@ -7347,38 +8461,65 @@ function updateCombat(dt: number) {
     );
   scheduleIlluminators(terminalSm2, 0.05);
   updateShipStatus();
-  const selected = missiles[selectedTargetId - 1],
-    selectedTrack = combatPicture.trackForTarget(selectedTargetId);
-  if (selected && selected.phase !== "destroyed") {
-    const range = selected.mesh.position.distanceTo(defender.position),
-      profile = weaponProfiles[selectedWeapon],
-      inRange = range >= profile.minRange && range <= profile.maxRange,
-      fireControl = !!selectedTrack?.altitudeKnown,
-      solutionReady = (selectedTrack?.solutionQuality ?? 0) >= 0.45,
-      envelopeState = !fireControl
-        ? "NO 3D SOLUTION"
-        : !solutionReady
-          ? `FC BUILD ${Math.round((selectedTrack?.solutionQuality ?? 0) * 100)}%`
-          : range < profile.minRange
-            ? "INSIDE MIN RANGE / CIWS"
-            : range > profile.maxRange
-              ? "OUT OF ENVELOPE"
-              : "IN RANGE";
-    threatName.textContent = `TRACK ${selectedTrack ? String(selectedTrack.id).padStart(2, "0") : "--"} / ${selectedTrack?.classification === "classified" ? selected.threatType : (selectedTrack?.classification.toUpperCase() ?? "PENDING ID")}`;
+  logCombatPictureTransitions();
+  const fleetOwner = getActiveFleetRadarOwner();
+  const fleetTrack = fleetOwner && selectedFleetTrackId
+    ? (fleetOwner.localTracks.get(selectedFleetTrackId) ?? fleetOwner.networkTracks.get(selectedFleetTrackId))
+    : undefined;
+  if (fleetOwner && fleetTrack) {
+    const range = fleetOwner.position.distanceTo(fleetTrack.position);
+    const profile = weaponProfiles[selectedWeapon];
+    const inRange = range >= profile.minRange && range <= profile.maxRange;
+    const fcReady = fleetTrack.source === "local-radar" && fleetTrack.weaponQuality;
+    const envelopeState = !fcReady
+      ? "NO 3D SOLUTION"
+      : range < profile.minRange
+        ? "INSIDE MIN RANGE / CIWS"
+        : range > profile.maxRange
+          ? "OUT OF ENVELOPE"
+          : "IN RANGE";
+    threatName.textContent = `TRACK ${fleetTrack.targetId.slice(-6).toUpperCase()} / ${fleetTrack.classification.toUpperCase()}`;
     threatRange.textContent = `${(range / worldUnitsPerKm).toFixed(1)} km`;
-    threatAltitude.textContent = selectedTrack
-      ? fireControl
-        ? `${Math.round(selectedTrack.altitudeEstimate)} m / +/-${Math.round(selectedTrack.altitudeUncertainty)} m`
-        : "2D / ALTITUDE UNKNOWN"
-      : "NO DATA";
-    trackQuality.textContent = selectedTrack
-      ? `TQ ${Math.round(selectedTrack.quality * 100)}% / FC ${Math.round(selectedTrack.solutionQuality * 100)}% ${selectedTrack.solutionTime.toFixed(1)}s / ${selectedTrack.sensorContributors.map((s) => s.replace("AN/", "")).join("+")}`
-      : "NO DATA";
-    threatTti.textContent = `${Math.max(0, Math.round(range / Math.max(1, selected.velocity.length())))} s`;
-    qualityFill.style.width = `${Math.round((selectedTrack?.solutionQuality ?? 0) * 100)}%`;
+    threatAltitude.textContent = fcReady ? "3D FIRE CONTROL" : "2D / REMOTE TRACK";
+    trackQuality.textContent = `TQ ${Math.round(fleetTrack.quality * 100)}% / ${fleetTrack.source.toUpperCase()}`;
+    threatTti.textContent = `${Math.max(0, Math.round(range / Math.max(1, fleetTrack.velocity.length())))} s`;
+    qualityFill.style.width = `${Math.round(fleetTrack.quality * 100)}%`;
     weaponEnvelope.textContent = `${selectedWeapon} / ${envelopeState}`;
-    weaponEnvelope.className =
-      fireControl && solutionReady && inRange ? "in-range" : "out-range";
+    weaponEnvelope.className = fcReady && inRange ? "in-range" : "out-range";
+  } else {
+    const selected = missiles[selectedTargetId - 1],
+      selectedTrack = combatPicture.trackForTarget(selectedTargetId);
+    if (selected && selected.phase !== "destroyed") {
+      const range = selected.mesh.position.distanceTo(defender.position),
+        profile = weaponProfiles[selectedWeapon],
+        inRange = range >= profile.minRange && range <= profile.maxRange,
+        fireControl = !!selectedTrack?.altitudeKnown,
+        solutionReady = (selectedTrack?.solutionQuality ?? 0) >= 0.45,
+        envelopeState = !fireControl
+          ? "NO 3D SOLUTION"
+          : !solutionReady
+            ? `FC BUILD ${Math.round((selectedTrack?.solutionQuality ?? 0) * 100)}%`
+            : range < profile.minRange
+              ? "INSIDE MIN RANGE / CIWS"
+              : range > profile.maxRange
+                ? "OUT OF ENVELOPE"
+                : "IN RANGE";
+      threatName.textContent = `TRACK ${selectedTrack ? String(selectedTrack.id).padStart(2, "0") : "--"} / ${selectedTrack?.classification === "classified" ? selected.threatType : (selectedTrack?.classification.toUpperCase() ?? "PENDING ID")}`;
+      threatRange.textContent = `${(range / worldUnitsPerKm).toFixed(1)} km`;
+      threatAltitude.textContent = selectedTrack
+        ? fireControl
+          ? `${Math.round(selectedTrack.altitudeEstimate)} m / +/-${Math.round(selectedTrack.altitudeUncertainty)} m`
+          : "2D / ALTITUDE UNKNOWN"
+        : "NO DATA";
+      trackQuality.textContent = selectedTrack
+        ? `TQ ${Math.round(selectedTrack.quality * 100)}% / FC ${Math.round(selectedTrack.solutionQuality * 100)}% ${selectedTrack.solutionTime.toFixed(1)}s / ${selectedTrack.sensorContributors.map((s) => s.replace("AN/", "")).join("+")}`
+        : "NO DATA";
+      threatTti.textContent = `${Math.max(0, Math.round(range / Math.max(1, selected.velocity.length())))} s`;
+      qualityFill.style.width = `${Math.round((selectedTrack?.solutionQuality ?? 0) * 100)}%`;
+      weaponEnvelope.textContent = `${selectedWeapon} / ${envelopeState}`;
+      weaponEnvelope.className =
+        fireControl && solutionReady && inRange ? "in-range" : "out-range";
+    }
   }
   if (
     running &&
@@ -7747,12 +8888,12 @@ function updateCombat(dt: number) {
       i.mesh.userData.maxAltitude ?? i.mesh.position.y,
       i.mesh.position.y,
     );
-    canvas.dataset.interceptorMaxAltitude = (
+    telemetryBridge.set("interceptorMaxAltitude", (
       i.mesh.userData.maxAltitude as number
-    ).toFixed(2);
-    canvas.dataset.interceptorTrajectory = seaSkimmer
+    ).toFixed(2));
+    telemetryBridge.set("interceptorTrajectory", seaSkimmer
       ? "low-altitude"
-      : "high-altitude";
+      : "high-altitude");
     const targetBank = THREE.MathUtils.clamp(turnSign * 12, -0.7, 0.7),
       attitudeBank = THREE.MathUtils.lerp(
         i.mesh.userData.flightBank ?? 0,
@@ -8057,12 +9198,12 @@ function updateIncomingMissile(m: Missile, dt: number) {
     m.mesh.userData.seekerLine.visible = false;
     m.mesh.userData.seekerFov.visible = false;
     if (missiles.indexOf(m) + 1 === selectedTargetId) {
-      canvas.dataset.selectedThreatPhase = "destroyed";
-      canvas.dataset.platformDatalink = m.platformLaunch?.terminalSeekerAcquired
+      telemetryBridge.set("selectedThreatPhase", "destroyed");
+      telemetryBridge.set("platformDatalink", m.platformLaunch?.terminalSeekerAcquired
         ? "terminal-autonomous"
         : m.platformLaunch
           ? "lost"
-          : "airborne";
+          : "airborne");
     }
     return;
   }
@@ -8251,17 +9392,16 @@ function updateIncomingMissile(m: Missile, dt: number) {
       m.path.geometry = new THREE.BufferGeometry().setFromPoints(m.history);
     }
     if (missiles.indexOf(m) + 1 === selectedTargetId) {
-      canvas.dataset.selectedThreatKind = m.threatType;
-      canvas.dataset.selectedThreatPhase = m.phase;
-      canvas.dataset.selectedThreatAltitude = m.mesh.position.y.toFixed(3);
-      canvas.dataset.selectedThreatRange = m.mesh.position
+      telemetryBridge.set("selectedThreatKind", m.threatType);
+      telemetryBridge.set("selectedThreatPhase", m.phase);
+      telemetryBridge.set("selectedThreatAltitude", m.mesh.position.y.toFixed(3));
+      telemetryBridge.set("selectedThreatRange", m.mesh.position
         .distanceTo(defender.position)
-        .toFixed(2);
-      canvas.dataset.platformDeparturePhase = String(
+        .toFixed(2));
+      telemetryBridge.set("platformDeparturePhase", String(
         m.mesh.userData.platformDeparturePhase,
-      );
-      canvas.dataset.platformLaunchSlot =
-        platformLaunch.reservation.hardpoint.id;
+      ));
+      telemetryBridge.set("platformLaunchSlot", platformLaunch.reservation.hardpoint.id);
     }
     return;
   }
@@ -8662,32 +9802,31 @@ function updateIncomingMissile(m: Missile, dt: number) {
     m.mesh.userData.shockCone.visible =
       profile.trajectory === "high-altitude" && m.phase === "terminal";
   if (missiles.indexOf(m) + 1 === selectedTargetId) {
-    canvas.dataset.selectedThreatKind = m.threatType;
-    canvas.dataset.selectedThreatPhase = m.phase;
-    canvas.dataset.selectedThreatAltitude = m.mesh.position.y.toFixed(3);
-    canvas.dataset.selectedThreatRange = range.toFixed(2);
-    canvas.dataset.selectedThreatModelLength = String(
+    telemetryBridge.set("selectedThreatKind", m.threatType);
+    telemetryBridge.set("selectedThreatPhase", m.phase);
+    telemetryBridge.set("selectedThreatAltitude", m.mesh.position.y.toFixed(3));
+    telemetryBridge.set("selectedThreatRange", range.toFixed(2));
+    telemetryBridge.set("selectedThreatModelLength", String(
       m.mesh.userData.modelLength ?? "legacy",
-    );
-    canvas.dataset.platformDeparturePhase = String(
+    ));
+    telemetryBridge.set("platformDeparturePhase", String(
       m.mesh.userData.platformDeparturePhase ?? "AIRBORNE",
-    );
-    canvas.dataset.platformLaunchSlot =
-      m.platformLaunch?.reservation.hardpoint.id ?? "AIRBORNE";
-    canvas.dataset.platformDatalink = m.platformLaunch
+    ));
+    telemetryBridge.set("platformLaunchSlot", m.platformLaunch?.reservation.hardpoint.id ?? "AIRBORNE");
+    telemetryBridge.set("platformDatalink", m.platformLaunch
       ? m.platformLaunch.terminalSeekerAcquired
         ? "terminal-autonomous"
         : m.platformLaunch.datalinkValid
           ? "valid"
           : "lost"
-      : "airborne";
-    canvas.dataset.platformCommandError = m.platformLaunch
+      : "airborne");
+    telemetryBridge.set("platformCommandError", m.platformLaunch
       ? m.platformLaunch.commandPoint.distanceTo(defender.position).toFixed(2)
-      : "0.00";
-    canvas.dataset.terminalSeekerAcquired = String(
+      : "0.00");
+    telemetryBridge.set("terminalSeekerAcquired", String(
       m.platformLaunch?.terminalSeekerAcquired ??
         (m.phase === "terminal" && !!m.mesh.userData.seekerOn),
-    );
+    ));
   }
   if (
     m.history.length === 0 ||
@@ -8747,27 +9886,24 @@ function updateIncomingMissile(m: Missile, dt: number) {
     }
   }
 }
-function updateTargetMarker() {
+function collectTargetMarkerSnapshot(): HudTargetMarkerSnapshot {
   const selected = missiles[selectedTargetId - 1],
     track = combatPicture.trackForTarget(selectedTargetId);
-  seekerState.textContent = selected?.mesh.userData.seekerState ?? "STANDBY";
-  ewState.textContent = selected?.mesh.userData.ewState ?? "CLEAR";
-  seekerState.className =
-    selected?.mesh.userData.seekerState === "FALSE TARGET" ? "ew-warning" : "";
-  ewState.className =
-    selected?.mesh.userData.ewState === "ECM JAMMED"
-      ? "ew-active"
-      : selected?.mesh.userData.ewState === "CHAFF LOCK"
-        ? "ew-warning"
-        : "";
   if (
     !selected ||
     selected.phase === "destroyed" ||
     elapsed < selected.launchAt ||
     !track
   ) {
-    targetMarker.style.display = "none";
-    return;
+    return {
+      visible: false,
+      x: 0,
+      y: 0,
+      bearingRad: 0,
+      offscreen: false,
+      rightEdge: false,
+      label: "",
+    };
   }
   const projected = track.position.clone().project(camera),
     behind = projected.z < -1 || projected.z > 1,
@@ -8801,17 +9937,178 @@ function updateTargetMarker() {
       rawY > innerHeight - safeBottom,
     range = track.position.distanceTo(defender.position),
     tti = Math.max(0, Math.round(range / Math.max(1, track.velocity.length())));
-  targetMarker.style.display = "block";
-  targetMarker.style.left = `${x}px`;
-  targetMarker.style.top = `${y}px`;
-  targetMarker.style.setProperty(
-    "--bearing",
-    `${Math.atan2((behind ? displayY : rawY) - centerY, (behind ? displayX : rawX) - centerX)}rad`,
-  );
-  targetMarker.classList.toggle("offscreen", offscreen);
-  targetMarker.classList.toggle("right-edge", x > innerWidth - 180);
-  targetMarkerLabel.textContent = `T${String(track.id).padStart(2, "0")} ${track.classification === "classified" ? selected.threatType : track.classification.toUpperCase()} / ${tti}s / ±${(track.uncertainty / 1000).toFixed(1)}km`;
+  return {
+    visible: true,
+    x,
+    y,
+    bearingRad: Math.atan2(
+      (behind ? displayY : rawY) - centerY,
+      (behind ? displayX : rawX) - centerX,
+    ),
+    offscreen,
+    rightEdge: x > innerWidth - 180,
+    label: `T${String(track.id).padStart(2, "0")} ${track.classification === "classified" ? selected.threatType : track.classification.toUpperCase()} / ${tti}s / ±${(track.uncertainty / 1000).toFixed(1)}km`,
+  };
 }
+
+function collectHudSnapshot(): HudSnapshot {
+  const fc = evaluateSamFireControlReadiness();
+  const cecActive = Boolean(
+    fleetIntegration?.cecDiagnostics()?.enabled ||
+      cecRuntime.network.roster.length ||
+      airCombat.group.userData.cecEnabled,
+  );
+  const aewActiveCount = airCombat.aircraft.filter(
+    (aircraft) => aircraft.alive && aircraft.definition.role === "aew",
+  ).length;
+  const clockText = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(Math.floor(elapsed % 60)).padStart(2, "0")}`;
+  const selected = missiles[selectedTargetId - 1];
+  const ewStateText = selected?.mesh.userData.ewState ?? "CLEAR";
+  const seekerStateText = selected?.mesh.userData.seekerState ?? "STANDBY";
+  return {
+    masthead: {
+      phaseText: phaseEl.textContent ?? "TRACKING",
+      paused: !running || scenarioBriefingLocked,
+      clockText,
+      timeScale,
+      cecActive,
+      aewActiveCount,
+    },
+    shipCard: {
+      badge: activeShip.hullNumber,
+      name: activeShip.name,
+      role: activeShip.role,
+      hullIntegrity,
+      speedKnots: shipSpeedKnots,
+      headingDeg: (THREE.MathUtils.radToDeg(defender.rotation.y) + 360) % 360,
+      activeChannels: interceptors.filter((i) => i.mesh.visible).length + pendingLauncherRequests().length,
+      maxChannels: maxSamChannels,
+      activeIlluminators: fc.illuminatorPips.active,
+      effectiveIlluminators: fc.illuminatorPips.effective,
+      srbocRounds,
+      ciwsRounds,
+      illuminationQueue: "",
+      shipStateText: document.querySelector("#shipState")?.textContent ?? "",
+    },
+    raidCard: {
+      indexLabel: enemyPlatform ? "SFC" : "AIR",
+      title: raidTitle.textContent ?? "RAID STATUS",
+      targetCountText: targetCount.textContent ?? "",
+      targetStateText: targetState.textContent ?? "",
+      opforFireState: targetState.getAttribute("data-opfor-fire-state") ?? "",
+    },
+    threat: {
+      hasTarget: Boolean(selected && selected.phase !== "destroyed"),
+      selectedTargetId,
+      threatNameText: threatName.textContent ?? "",
+      rangeKmText: threatRange.textContent ?? "",
+      altitudeText: threatAltitude.textContent ?? "",
+      trackQualityText: trackQuality.textContent ?? "",
+      ttiText: threatTti.textContent ?? "",
+      solutionQualityPct: parseFloat(qualityFill.style.width || "0") || 0,
+      seekerStateText,
+      seekerClass: seekerStateText === "FALSE TARGET" ? "ew-warning" : "",
+      ewStateText,
+      ewClass:
+        ewStateText === "ECM JAMMED"
+          ? "ew-active"
+          : ewStateText === "CHAFF LOCK"
+            ? "ew-warning"
+            : "",
+    },
+    fireControl: {
+      selectedWeapon,
+      ammoRim67: ammo,
+      ammoSm2Mr: sm2Ammo,
+      ammoSm2Er: sm2erAmmo,
+      ammoText: ammoEl.textContent ?? "",
+      envelopeText: fc.envelopeText,
+      inEnvelope: fc.inEnvelope,
+      ready: fc.ready,
+      inhibitReason: fc.inhibitReason,
+      pkPercent: fc.pkPercent,
+      ttiSeconds: fc.ttiSeconds,
+      launcherKind: fc.launcherKind,
+      launcherStatusText: fc.launcherStatusText,
+      illuminatorPips: fc.illuminatorPips,
+    },
+    subsystems: subsystemList.map((s) => ({
+      id: s.id,
+      health: s.health,
+      badge: s.health <= 5 ? "FAIL" : s.health < 65 ? "DEG" : s.health < 99.5 ? "DMG" : "NOM",
+    })),
+    airPicture: {
+      enabled: airCombat.enabled,
+      blueLive: airCombat.aircraft.filter((a) => a.alive && a.side === "blue").length,
+      redLive: airCombat.aircraft.filter((a) => a.alive && a.side === "red").length,
+      activeMissiles: 0,
+      chaff: 0,
+      flares: 0,
+      smoking: 0,
+      burning: 0,
+      rows: [],
+    },
+    emcon: {
+      rosterKey: lastEmconRosterKey,
+      platforms: [],
+      selectedKey: emconPlatform.value,
+      stateText: emconState.textContent ?? "--",
+      detailText: emconDetail.textContent ?? "",
+      mode: null,
+    },
+  };
+}
+
+const hudStore = new HudStore(collectHudSnapshot());
+hudStore.subscribeMarker((marker, prev) => {
+  applyTargetMarkerTransform(targetMarker, targetMarkerLabel, marker, prev);
+});
+hudStore.select(
+  (s) => s.threat,
+  (threat) => {
+    if (seekerState.textContent !== threat.seekerStateText) {
+      seekerState.textContent = threat.seekerStateText;
+    }
+    if (ewState.textContent !== threat.ewStateText) {
+      ewState.textContent = threat.ewStateText;
+    }
+    if (seekerState.className !== threat.seekerClass) {
+      seekerState.className = threat.seekerClass;
+    }
+    if (ewState.className !== threat.ewClass) {
+      ewState.className = threat.ewClass;
+    }
+  },
+);
+hudStore.select(
+  (s) => s.masthead,
+  (masthead) => {
+    if (masthead.clockText !== lastClockText) {
+      clockEl.textContent = masthead.clockText;
+      lastClockText = masthead.clockText;
+    }
+    const nextCecAewText = `CEC ${masthead.cecActive ? "ON" : "OFF"} / AEW ${masthead.aewActiveCount}`;
+    if (cecAewPill.textContent !== nextCecAewText) {
+      cecAewPill.textContent = nextCecAewText;
+    }
+    cecAewPill.dataset.active = String(masthead.cecActive || masthead.aewActiveCount > 0);
+  },
+);
+
+const uiScheduler = new UiScheduler({
+  store: hudStore,
+  telemetryBridge,
+  collectHudSnapshot,
+  collectTargetMarker: collectTargetMarkerSnapshot,
+  renderRadar: renderRadarDisplay,
+  onHudTick: () => {
+    updateHudStatusAndSelection();
+    updateAirStatusPanel();
+    refreshEmconPanel();
+    renderFireControlUi(evaluateSamFireControlReadiness());
+    syncPauseBadge();
+  },
+});
 function tick(now: number) {
   const realDt = Math.min((now - last) / 1000, 0.1);
   last = now;
@@ -8931,11 +10228,11 @@ function tick(now: number) {
     const instantaneousRate = realDt > 0 ? substeps * fixedStep / realDt : measuredSimulationRate;
     measuredSimulationRate += (instantaneousRate - measuredSimulationRate) * Math.min(1, realDt * 2);
     const rateLimited = measuredSimulationRate < timeScale * .88;
-    canvas.dataset.requestedSimulationRate = timeScale.toFixed(0);
-    canvas.dataset.actualSimulationRate = measuredSimulationRate.toFixed(2);
-    canvas.dataset.simRateLimited = String(rateLimited);
-    if (rateLimited) canvas.dataset.simulationStatus = `SIM RATE LIMITED / ${timeScale}X REQUEST / ${measuredSimulationRate.toFixed(1)}X ACTUAL`;
-    else delete canvas.dataset.simulationStatus;
+    telemetryBridge.set("requestedSimulationRate", timeScale.toFixed(0));
+    telemetryBridge.set("actualSimulationRate", measuredSimulationRate.toFixed(2));
+    telemetryBridge.set("simRateLimited", String(rateLimited));
+    if (rateLimited) telemetryBridge.set("simulationStatus", `SIM RATE LIMITED / ${timeScale}X REQUEST / ${measuredSimulationRate.toFixed(1)}X ACTUAL`);
+    else telemetryBridge.set("simulationStatus", undefined);
     const activeMissiles = missiles.filter(
         (m) =>
           m.phase !== "destroyed" &&
@@ -8952,25 +10249,26 @@ function tick(now: number) {
       distances.length ? Math.max(...distances) : 0,
     );
   }
+  if (telemetryBridge.shouldCollect(now)) {
   if (enemyPlatform) {
     const states = [...enemyPlatform.hardpointState.values()];
-    canvas.dataset.enemyPlatform = enemyPlatform.definition.id;
-    canvas.dataset.surfaceRangeKm = (
+    telemetryBridge.set("enemyPlatform", enemyPlatform.definition.id);
+    telemetryBridge.set("surfaceRangeKm", (
       enemyPlatform.model.position.distanceTo(defender.position) /
       worldUnitsPerKm
-    ).toFixed(2);
-    canvas.dataset.enemyPlatformReady = String(
+    ).toFixed(2));
+    telemetryBridge.set("enemyPlatformReady", String(
       states.filter((state) => state === "ready").length,
-    );
-    canvas.dataset.enemyPlatformReserved = String(
+    ));
+    telemetryBridge.set("enemyPlatformReserved", String(
       states.filter((state) => state === "reserved").length,
-    );
-    canvas.dataset.enemyPlatformFired = String(
+    ));
+    telemetryBridge.set("enemyPlatformFired", String(
       states.filter((state) => state === "fired").length,
-    );
-    canvas.dataset.enemyPlatformLaunchEffects = String(
+    ));
+    telemetryBridge.set("enemyPlatformLaunchEffects", String(
       enemyPlatform.model.userData.platformLaunchEffects ?? 0,
-    );
+    ));
     const releasedPlatformWeapons = missiles
       .filter((missile) => missile.platformLaunch?.released)
       .sort(
@@ -8978,12 +10276,12 @@ function tick(now: number) {
           (a.platformLaunch!.releasedAt ?? Infinity) -
           (b.platformLaunch!.releasedAt ?? Infinity),
       );
-    canvas.dataset.enemyPlatformFiredOrder = releasedPlatformWeapons
+    telemetryBridge.set("enemyPlatformFiredOrder", releasedPlatformWeapons
       .map((missile) => missile.platformLaunch!.reservation.hardpoint.id)
-      .join(",");
-    canvas.dataset.enemyPlatformReleaseTimes = releasedPlatformWeapons
+      .join(","));
+    telemetryBridge.set("enemyPlatformReleaseTimes", releasedPlatformWeapons
       .map((missile) => missile.platformLaunch!.releasedAt?.toFixed(2) ?? "")
-      .join(",");
+      .join(","));
     const timedPlatformWeapons = missiles
       .filter(
         (missile) =>
@@ -8996,36 +10294,36 @@ function tick(now: number) {
           (a.platformLaunch!.reservation.firePlanOrdinal ?? 0) -
             (b.platformLaunch!.reservation.firePlanOrdinal ?? 0),
       );
-    canvas.dataset.enemyPlatformArrivalPlans = timedPlatformWeapons
+    telemetryBridge.set("enemyPlatformArrivalPlans", timedPlatformWeapons
       .map(
         (missile) =>
           missile.platformLaunch!.plannedArrivalAt?.toFixed(2) ?? "pending",
       )
-      .join(",");
-    canvas.dataset.enemyPlatformTerminalTimes = timedPlatformWeapons
+      .join(","));
+    telemetryBridge.set("enemyPlatformTerminalTimes", timedPlatformWeapons
       .map((missile) =>
         typeof missile.mesh.userData.platformTerminalEnteredAt === "number"
           ? missile.mesh.userData.platformTerminalEnteredAt.toFixed(2)
           : "pending",
       )
-      .join(",");
-    canvas.dataset.enemyPlatformSpeedDeviations = timedPlatformWeapons
+      .join(","));
+    telemetryBridge.set("enemyPlatformSpeedDeviations", timedPlatformWeapons
       .map((missile) =>
         Number(
           missile.mesh.userData.platformMaximumSpeedDeviation ?? 0,
         ).toFixed(3),
       )
-      .join(",");
-    canvas.dataset.enemyPlatformCanceled = String(
+      .join(","));
+    telemetryBridge.set("enemyPlatformCanceled", String(
       states.filter((state) => state === "canceled").length,
-    );
-    canvas.dataset.enemyPlatformReleasedInFlight = String(
+    ));
+    telemetryBridge.set("enemyPlatformReleasedInFlight", String(
       missiles.filter(
         (missile) =>
           missile.platformLaunch?.released && missile.phase !== "destroyed",
       ).length,
-    );
-    canvas.dataset.enemyPlatformTrackLossHold = Math.max(
+    ));
+    telemetryBridge.set("enemyPlatformTrackLossHold", Math.max(
       0,
       ...missiles.map((missile) => {
         const lostAt = missile.mesh.userData.platformTrackLostAt;
@@ -9033,255 +10331,246 @@ function tick(now: number) {
           ? elapsed - lostAt
           : 0;
       }),
-    ).toFixed(2);
+    ).toFixed(2));
     const platformAssessment = platformFirePlan
       ? (platformFirePlan.lastAssessment ??
         assessPlatformFirePlan(platformFirePlan))
       : null;
-    canvas.dataset.enemyPlatformFirePlanWave = String(
+    telemetryBridge.set("enemyPlatformFirePlanWave", String(
       platformFirePlan?.wave ?? 0,
-    );
-    canvas.dataset.enemyPlatformAuthorized = String(
+    ));
+    telemetryBridge.set("enemyPlatformAuthorized", String(
       platformFirePlan?.authorizedWeapons ?? 0,
-    );
-    canvas.dataset.enemyPlatformCommitted = String(
+    ));
+    telemetryBridge.set("enemyPlatformCommitted", String(
       platformFirePlan?.committedWeapons ?? 0,
-    );
-    canvas.dataset.enemyPlatformAssessedHits = String(
+    ));
+    telemetryBridge.set("enemyPlatformAssessedHits", String(
       platformAssessment?.assessedHitCredit.toFixed(3) ?? "0.000",
-    );
-    canvas.dataset.enemyPlatformActualHits = String(
+    ));
+    telemetryBridge.set("enemyPlatformActualHits", String(
       platformAssessment?.actualHits ?? 0,
-    );
-    canvas.dataset.enemyPlatformBdaTrackQuality = String(
+    ));
+    telemetryBridge.set("enemyPlatformBdaTrackQuality", String(
       platformAssessment?.observationTrackQuality.toFixed(3) ?? "0.000",
-    );
-    canvas.dataset.enemyPlatformHitCreditFactor = String(
+    ));
+    telemetryBridge.set("enemyPlatformHitCreditFactor", String(
       platformAssessment?.hitCreditFactor.toFixed(3) ?? "0.000",
-    );
-    canvas.dataset.enemyPlatformResolvedWeapons = String(
+    ));
+    telemetryBridge.set("enemyPlatformResolvedWeapons", String(
       platformAssessment?.resolvedWeapons ?? 0,
-    );
-    canvas.dataset.enemyPlatformAssessmentPending =
-      platformFirePlan?.assessmentPending
+    ));
+    telemetryBridge.set("enemyPlatformAssessmentPending", platformFirePlan?.assessmentPending
         ? Math.max(0, platformFirePlan.assessmentReadyAt - elapsed).toFixed(2)
-        : "0.00";
-    canvas.dataset.enemyPlatformFirePlanComplete = platformFirePlan?.completed
+        : "0.00");
+    telemetryBridge.set("enemyPlatformFirePlanComplete", platformFirePlan?.completed
       ? "true"
-      : "false";
-    canvas.dataset.enemyPlatformSensorQuality = Math.max(
+      : "false");
+    telemetryBridge.set("enemyPlatformSensorQuality", Math.max(
       0,
       ...[...enemyPlatform.sensorState.values()].map((state) => state.quality),
-    ).toFixed(3);
-    canvas.dataset.enemyPlatformTrackAge = Math.max(
+    ).toFixed(3));
+    telemetryBridge.set("enemyPlatformTrackAge", Math.max(
       0,
       ...enemyPlatform.weaponTrackAge.values(),
-    ).toFixed(2);
-    canvas.dataset.enemyPlatformTargetTrackQuality =
-      enemyPlatform.targetTrack.quality.toFixed(3);
-    canvas.dataset.enemyPlatformTargetTrackSource =
-      enemyPlatform.targetTrack.source;
-    canvas.dataset.enemyPlatformTargetTrackUncertainty =
-      enemyPlatform.targetTrack.uncertainty.toFixed(2);
-    canvas.dataset.opforRadar = opforRadarEnabled ? "active" : "silent";
-    canvas.dataset.enemyPlatformHardpoints = String(
+    ).toFixed(2));
+    telemetryBridge.set("enemyPlatformTargetTrackQuality", enemyPlatform.targetTrack.quality.toFixed(3));
+    telemetryBridge.set("enemyPlatformTargetTrackSource", enemyPlatform.targetTrack.source);
+    telemetryBridge.set("enemyPlatformTargetTrackUncertainty", enemyPlatform.targetTrack.uncertainty.toFixed(2));
+    telemetryBridge.set("opforRadar", opforRadarEnabled ? "active" : "silent");
+    telemetryBridge.set("enemyPlatformHardpoints", String(
       enemyPlatform.slots.weaponHardpoints.length,
-    );
-    canvas.dataset.enemyPlatformCoversVisible = String(
+    ));
+    telemetryBridge.set("enemyPlatformCoversVisible", String(
       enemyPlatform.slots.weaponHardpoints.filter(
         (hardpoint) => hardpoint.cover?.visible !== false,
       ).length,
-    );
-    canvas.dataset.enemyPlatformSpeedKnots =
-      enemyPlatform.speedKnots.toFixed(2);
-    canvas.dataset.enemyPlatformVelocity = enemyPlatform.velocity
+    ));
+    telemetryBridge.set("enemyPlatformSpeedKnots", enemyPlatform.speedKnots.toFixed(2));
+    telemetryBridge.set("enemyPlatformVelocity", enemyPlatform.velocity
       .length()
-      .toFixed(4);
-    canvas.dataset.enemyPlatformManeuverMode = enemyPlatform.maneuverMode;
-    canvas.dataset.enemyPlatformCommandedSpeedKnots =
-      enemyPlatform.commandedSpeedKnots.toFixed(2);
-    canvas.dataset.enemyPlatformDesiredHeadingDeg = THREE.MathUtils.radToDeg(
+      .toFixed(4));
+    telemetryBridge.set("enemyPlatformManeuverMode", enemyPlatform.maneuverMode);
+    telemetryBridge.set("enemyPlatformCommandedSpeedKnots", enemyPlatform.commandedSpeedKnots.toFixed(2));
+    telemetryBridge.set("enemyPlatformDesiredHeadingDeg", THREE.MathUtils.radToDeg(
       enemyPlatform.desiredHeading,
-    ).toFixed(2);
-    canvas.dataset.shipHull = hullIntegrity.toFixed(2);
+    ).toFixed(2));
+    telemetryBridge.set("shipHull", hullIntegrity.toFixed(2));
   } else {
-    canvas.dataset.enemyPlatform = "AIRBORNE";
-    canvas.dataset.surfaceRangeKm = "not-applicable";
-    canvas.dataset.enemyPlatformReady = "0";
-    canvas.dataset.enemyPlatformReserved = "0";
-    canvas.dataset.enemyPlatformFired = "0";
-    canvas.dataset.enemyPlatformLaunchEffects = "0";
-    canvas.dataset.enemyPlatformFiredOrder = "";
-    canvas.dataset.enemyPlatformReleaseTimes = "";
-    canvas.dataset.enemyPlatformArrivalPlans = "";
-    canvas.dataset.enemyPlatformTerminalTimes = "";
-    canvas.dataset.enemyPlatformSpeedDeviations = "";
-    canvas.dataset.enemyPlatformCanceled = "0";
-    canvas.dataset.enemyPlatformReleasedInFlight = "0";
-    canvas.dataset.enemyPlatformTrackLossHold = "0.00";
-    canvas.dataset.enemyPlatformFirePlanWave = "0";
-    canvas.dataset.enemyPlatformAuthorized = "0";
-    canvas.dataset.enemyPlatformCommitted = "0";
-    canvas.dataset.enemyPlatformAssessedHits = "0";
-    canvas.dataset.enemyPlatformActualHits = "0";
-    canvas.dataset.enemyPlatformBdaTrackQuality = "0.000";
-    canvas.dataset.enemyPlatformHitCreditFactor = "0.000";
-    canvas.dataset.enemyPlatformResolvedWeapons = "0";
-    canvas.dataset.enemyPlatformAssessmentPending = "0.00";
-    canvas.dataset.enemyPlatformFirePlanComplete = "false";
-    canvas.dataset.shipHull = hullIntegrity.toFixed(2);
-    canvas.dataset.enemyPlatformSensorQuality = "0.000";
-    canvas.dataset.enemyPlatformTrackAge = "0.00";
-    canvas.dataset.enemyPlatformTargetTrackQuality = "0.000";
-    canvas.dataset.enemyPlatformTargetTrackSource = "none";
-    canvas.dataset.enemyPlatformTargetTrackUncertainty = "0.00";
-    canvas.dataset.opforRadar = "not-applicable";
-    canvas.dataset.enemyPlatformHardpoints = "0";
-    canvas.dataset.enemyPlatformCoversVisible = "0";
-    canvas.dataset.enemyPlatformSpeedKnots = "0.00";
-    canvas.dataset.enemyPlatformVelocity = "0.0000";
-    canvas.dataset.enemyPlatformManeuverMode = "not-applicable";
-    canvas.dataset.enemyPlatformCommandedSpeedKnots = "0.00";
-    canvas.dataset.enemyPlatformDesiredHeadingDeg = "0.00";
+    telemetryBridge.set("enemyPlatform", "AIRBORNE");
+    telemetryBridge.set("surfaceRangeKm", "not-applicable");
+    telemetryBridge.set("enemyPlatformReady", "0");
+    telemetryBridge.set("enemyPlatformReserved", "0");
+    telemetryBridge.set("enemyPlatformFired", "0");
+    telemetryBridge.set("enemyPlatformLaunchEffects", "0");
+    telemetryBridge.set("enemyPlatformFiredOrder", "");
+    telemetryBridge.set("enemyPlatformReleaseTimes", "");
+    telemetryBridge.set("enemyPlatformArrivalPlans", "");
+    telemetryBridge.set("enemyPlatformTerminalTimes", "");
+    telemetryBridge.set("enemyPlatformSpeedDeviations", "");
+    telemetryBridge.set("enemyPlatformCanceled", "0");
+    telemetryBridge.set("enemyPlatformReleasedInFlight", "0");
+    telemetryBridge.set("enemyPlatformTrackLossHold", "0.00");
+    telemetryBridge.set("enemyPlatformFirePlanWave", "0");
+    telemetryBridge.set("enemyPlatformAuthorized", "0");
+    telemetryBridge.set("enemyPlatformCommitted", "0");
+    telemetryBridge.set("enemyPlatformAssessedHits", "0");
+    telemetryBridge.set("enemyPlatformActualHits", "0");
+    telemetryBridge.set("enemyPlatformBdaTrackQuality", "0.000");
+    telemetryBridge.set("enemyPlatformHitCreditFactor", "0.000");
+    telemetryBridge.set("enemyPlatformResolvedWeapons", "0");
+    telemetryBridge.set("enemyPlatformAssessmentPending", "0.00");
+    telemetryBridge.set("enemyPlatformFirePlanComplete", "false");
+    telemetryBridge.set("shipHull", hullIntegrity.toFixed(2));
+    telemetryBridge.set("enemyPlatformSensorQuality", "0.000");
+    telemetryBridge.set("enemyPlatformTrackAge", "0.00");
+    telemetryBridge.set("enemyPlatformTargetTrackQuality", "0.000");
+    telemetryBridge.set("enemyPlatformTargetTrackSource", "none");
+    telemetryBridge.set("enemyPlatformTargetTrackUncertainty", "0.00");
+    telemetryBridge.set("opforRadar", "not-applicable");
+    telemetryBridge.set("enemyPlatformHardpoints", "0");
+    telemetryBridge.set("enemyPlatformCoversVisible", "0");
+    telemetryBridge.set("enemyPlatformSpeedKnots", "0.00");
+    telemetryBridge.set("enemyPlatformVelocity", "0.0000");
+    telemetryBridge.set("enemyPlatformManeuverMode", "not-applicable");
+    telemetryBridge.set("enemyPlatformCommandedSpeedKnots", "0.00");
+    telemetryBridge.set("enemyPlatformDesiredHeadingDeg", "0.00");
   }
-  canvas.dataset.surfaceEsmCue = surfaceEsmCue.valid ? "valid" : "none";
+  telemetryBridge.set("surfaceEsmCue", surfaceEsmCue.valid ? "valid" : "none");
   const air = airCombat.diagnostics();
   const airVisuals = airCombat.visualDiagnostics();
-  canvas.dataset.airCombatEnabled = String(airCombat.enabled);
-  canvas.dataset.advancedAirAiEnabled = String(advancedAirAiInput.checked);
-  canvas.dataset.advancedAirAiUpdates = String(air.advancedFlightUpdates);
-  canvas.dataset.advancedAirAiStates = air.advancedFlightStates
+  telemetryBridge.set("airCombatEnabled", String(airCombat.enabled));
+  telemetryBridge.set("advancedAirAiEnabled", String(advancedAirAiInput.checked));
+  telemetryBridge.set("advancedAirAiUpdates", String(air.advancedFlightUpdates));
+  telemetryBridge.set("advancedAirAiStates", air.advancedFlightStates
     .map((state) =>
       `${state.id}:${state.angleOfAttackDeg.toFixed(2)}:${state.loadFactor.toFixed(2)}:${state.specificEnergy.toFixed(2)}:${state.specificExcessPower.toFixed(2)}:${state.controlMode}:${state.updates}`,
     )
-    .join("|");
-  canvas.dataset.advancedAirStoreStates = air.advancedFlightStates
+    .join("|"));
+  telemetryBridge.set("advancedAirStoreStates", air.advancedFlightStates
     .map((state) =>
       `${state.id}:${state.externalStoresMassKg.toFixed(0)}:` +
       `${state.grossMassRatio.toFixed(3)}:${state.effectiveStallSpeed.toFixed(3)}:` +
       `${state.thrustAcceleration.toFixed(3)}:` +
       `${state.parasiteDragAcceleration.toFixed(3)}:` +
       `${state.inducedDragAcceleration.toFixed(3)}`)
-    .join("|");
-  canvas.dataset.advancedAirTacticalStates = air.tacticalStates
+    .join("|"));
+  telemetryBridge.set("advancedAirTacticalStates", air.tacticalStates
     .map((state) =>
       `${state.id}:${state.mode}:${state.supportedWeaponId ?? "none"}:${state.bfmShotWindowSeconds.toFixed(2)}`,
     )
-    .join("|");
-  canvas.dataset.advancedAirFormationRoles = air.tacticalStates
+    .join("|"));
+  telemetryBridge.set("advancedAirFormationRoles", air.tacticalStates
     .map((state) =>
       `${state.id}:${state.formationRole}:C${state.formationCommandSlot}:${state.formationTrackNumber ?? "none"}`,
     )
-    .join("|");
-  canvas.dataset.advancedAirThreatStates = air.tacticalStates
+    .join("|"));
+  telemetryBridge.set("advancedAirThreatStates", air.tacticalStates
     .map((state) =>
       `${state.id}:${state.threatPhase}:${state.actualTurnRateDeg.toFixed(2)}:${state.maximumTurnRateDeg.toFixed(2)}:${state.threatBeamRadialDot.toFixed(3)}:${state.minimumThreatBeamRadialDot.toFixed(3)}`,
     )
-    .join("|");
-  canvas.dataset.advancedAirLaunchZones = air.tacticalStates
+    .join("|"));
+  telemetryBridge.set("advancedAirLaunchZones", air.tacticalStates
     .filter((state) => state.launchZone)
     .map((state) => {
       const zone = state.launchZone!;
       return `${state.id}:${zone.range.toFixed(1)}:${zone.rMin.toFixed(1)}:${zone.rNe.toFixed(1)}:${zone.rTr.toFixed(1)}:${zone.rMax.toFixed(1)}`;
     })
-    .join("|");
-  canvas.dataset.advancedAirPerceptionUpdates = String(air.perceptionUpdates);
-  canvas.dataset.advancedAirMissionUpdates = String(air.missionPlanningUpdates);
-  canvas.dataset.advancedAirMissionPlans = air.missionPlanningStates
+    .join("|"));
+  telemetryBridge.set("advancedAirPerceptionUpdates", String(air.perceptionUpdates));
+  telemetryBridge.set("advancedAirMissionUpdates", String(air.missionPlanningUpdates));
+  telemetryBridge.set("advancedAirMissionPlans", air.missionPlanningStates
     .map((state) =>
       `${state.id}:${state.assignedMission}:${state.order}:${state.phase}:${state.reason}:${state.updates}`,
     )
-    .join("|");
-  canvas.dataset.advancedAirMissionDiagnostics = JSON.stringify(
+    .join("|"));
+  telemetryBridge.set("advancedAirMissionDiagnostics", JSON.stringify(
     air.missionPlanningStates,
-  );
-  canvas.dataset.advancedAirPilotUpdates = String(air.pilotUpdates);
-  canvas.dataset.advancedAirPilotStates = air.pilotStates
+  ));
+  telemetryBridge.set("advancedAirPilotUpdates", String(air.pilotUpdates));
+  telemetryBridge.set("advancedAirPilotStates", air.pilotStates
     .map((state) =>
       `${state.id}:${state.skill}:${state.stress.toFixed(3)}:${state.fatigue.toFixed(3)}:${state.taskSaturation.toFixed(3)}:${state.gToleranceAvailable.toFixed(2)}:${state.reactionRemaining.toFixed(2)}:${state.controlPrecision.toFixed(3)}:${state.updates}`,
     )
-    .join("|");
-  canvas.dataset.advancedAirPerceivedContacts = air.perceivedContacts
+    .join("|"));
+  telemetryBridge.set("advancedAirPerceivedContacts", air.perceivedContacts
     .flatMap((aircraft) => aircraft.contacts.map((contact) =>
       `${aircraft.id}:${contact.trackNumber}:${contact.source}:${contact.classification}:${contact.quality.toFixed(2)}:${contact.uncertainty.toFixed(1)}:${contact.weaponAuthorization ? "weapon" : "cue"}`,
     ))
-    .join("|");
-  canvas.dataset.highQualityEnvironment = String(highQualityEnvironmentEnabled);
-  auroraRuntime.writeDiagnostics(canvas);
-  tacticalNetworkRuntime.writeDiagnostics(canvas);
-  canvas.dataset.environmentCloudCount = String(highQualityEnvironmentEnabled ? highQualityEnvironment.cloudCount : 0);
-  canvas.dataset.environmentFogVolumeCount = String(highQualityEnvironmentEnabled ? highQualityEnvironment.fogVolumeCount : 0);
-  canvas.dataset.environmentSunIntensity = sun.intensity.toFixed(2);
-  canvas.dataset.environmentSunAltitudeDeg = activeLightingPreset.sunAltitudeDeg.toFixed(1);
-  canvas.dataset.environmentTimeOfDay = activeLightingPreset.id;
-  canvas.dataset.environmentExposure = renderer.toneMappingExposure.toFixed(2);
-  canvas.dataset.environmentShadowMode = renderer.shadowMap.type === THREE.PCFSoftShadowMap ? "PCF_SOFT" : "OTHER";
-  canvas.dataset.environmentAoMode = gtaoPass.enabled ? "GTAO_DENOISED" : ssaoPass.enabled ? "SSAO" : "OFF";
-  canvas.dataset.environmentIndirectLighting = scene.environment === bouncedLightEnvironment ? "PMREM_MULTI_BOUNCE" : "OFF";
-  canvas.dataset.environmentGodRays = cinematicAtmospherePass.enabled ? "RADIAL_COLOR_OCCLUSION_28" : "OFF";
-  canvas.dataset.environmentColorGrade = cinematicAtmospherePass.enabled ? "CINEMATIC_OCEAN_LUT_16" : "OFF";
-  canvas.dataset.webGpuUltraRequested = String(webGpuUltraInput.checked);
-  canvas.dataset.webGpuUltraStatus = webGpuUltraStatus;
-  canvas.dataset.webGpuUltraBackend = webGpuUltraResult?.backend ?? "WEBGL2";
-  canvas.dataset.webGpuUltraAdapter = webGpuUltraResult?.adapterName ?? "";
-  canvas.dataset.webGpuUltraError = webGpuUltraResult?.error ?? "";
-  canvas.dataset.webGpuUltraCloudDetail = webGpuUltraStatus === "active" ? "COMPUTE_FBM_128" : "OFF";
-  canvas.dataset.webGpuUltraScatter = webGpuUltraStatus === "active" ? "COMPUTE_SCATTER_ATLAS_128" : "OFF";
-  canvas.dataset.webGpuUltraDepth = webGpuUltraStatus === "active" ? "GTAO_DEPTH_RECONSTRUCTED" : "OFF";
-  canvas.dataset.webGpuUltraCloudVolume = webGpuUltraStatus === "active" ? "COMPUTE_VOLUME_64X32X64" : "OFF";
-  canvas.dataset.webGpuUltraTemporal = webGpuUltraStatus === "active"
+    .join("|"));
+  telemetryBridge.set("highQualityEnvironment", String(highQualityEnvironmentEnabled));
+  auroraRuntime.writeDiagnostics(telemetryCanvasProxy);
+  tacticalNetworkRuntime.writeDiagnostics(telemetryCanvasProxy);
+  telemetryBridge.set("environmentCloudCount", String(highQualityEnvironmentEnabled ? highQualityEnvironment.cloudCount : 0));
+  telemetryBridge.set("environmentFogVolumeCount", String(highQualityEnvironmentEnabled ? highQualityEnvironment.fogVolumeCount : 0));
+  telemetryBridge.set("environmentSunIntensity", sun.intensity.toFixed(2));
+  telemetryBridge.set("environmentSunAltitudeDeg", activeLightingPreset.sunAltitudeDeg.toFixed(1));
+  telemetryBridge.set("environmentTimeOfDay", activeLightingPreset.id);
+  telemetryBridge.set("environmentExposure", renderer.toneMappingExposure.toFixed(2));
+  telemetryBridge.set("environmentShadowMode", renderer.shadowMap.type === THREE.PCFSoftShadowMap ? "PCF_SOFT" : "OTHER");
+  telemetryBridge.set("environmentAoMode", gtaoPass.enabled ? "GTAO_DENOISED" : ssaoPass.enabled ? "SSAO" : "OFF");
+  telemetryBridge.set("environmentIndirectLighting", scene.environment === bouncedLightEnvironment ? "PMREM_MULTI_BOUNCE" : "OFF");
+  telemetryBridge.set("environmentGodRays", cinematicAtmospherePass.enabled ? "RADIAL_COLOR_OCCLUSION_28" : "OFF");
+  telemetryBridge.set("environmentColorGrade", cinematicAtmospherePass.enabled ? "CINEMATIC_OCEAN_LUT_16" : "OFF");
+  telemetryBridge.set("webGpuUltraRequested", String(webGpuUltraInput.checked));
+  telemetryBridge.set("webGpuUltraStatus", webGpuUltraStatus);
+  telemetryBridge.set("webGpuUltraBackend", webGpuUltraResult?.backend ?? "WEBGL2");
+  telemetryBridge.set("webGpuUltraAdapter", webGpuUltraResult?.adapterName ?? "");
+  telemetryBridge.set("webGpuUltraError", webGpuUltraResult?.error ?? "");
+  telemetryBridge.set("webGpuUltraCloudDetail", webGpuUltraStatus === "active" ? "COMPUTE_FBM_128" : "OFF");
+  telemetryBridge.set("webGpuUltraScatter", webGpuUltraStatus === "active" ? "COMPUTE_SCATTER_ATLAS_128" : "OFF");
+  telemetryBridge.set("webGpuUltraDepth", webGpuUltraStatus === "active" ? "GTAO_DEPTH_RECONSTRUCTED" : "OFF");
+  telemetryBridge.set("webGpuUltraCloudVolume", webGpuUltraStatus === "active" ? "COMPUTE_VOLUME_64X32X64" : "OFF");
+  telemetryBridge.set("webGpuUltraTemporal", webGpuUltraStatus === "active"
     ? ultraInternalScale < 1 ? `TAAU_FULL_SCENE_${ultraInternalScale.toFixed(2)}X` : "NATIVE_NO_TAA"
-    : "OFF";
-  canvas.dataset.webGpuUltraInternalScale = webGpuUltraStatus === "active" ? ultraInternalScale.toFixed(2) : "1.00";
-  canvas.dataset.webGpuUltraCloudShadows = webGpuUltraStatus === "active" ? "VOLUME_PROJECTED_3_LAYER" : "OFF";
-  canvas.dataset.webGpuUltraFroxel = webGpuUltraStatus === "active" ? "FROXEL_80X45X32_DYNAMIC_8" : "OFF";
-  canvas.dataset.webGpuUltraClustered = webGpuUltraStatus === "active" && clusteredLightingEnabled && webGpuUltraResult?.clusteredLighting ? "FORWARD_PLUS_32X18X24_64" : "OFF";
-  canvas.dataset.webGpuUltraClusteredError = webGpuUltraResult?.clusteredLightingError ?? "";
-  canvas.dataset.webGpuUltraClusteredUpdates = String(clusteredUpdateCount);
-  canvas.dataset.webGpuUltraClusteredLights = String(clusteredLightCount);
-  canvas.dataset.webGpuUltraClusteredOccupied = String(clusteredOccupiedCount);
-  canvas.dataset.webGpuUltraAtmosphere = webGpuUltraStatus === "active" && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphereBackend ?? "OFF" : "OFF";
-  canvas.dataset.webGpuUltraAtmosphereRanges = webGpuUltraResult?.atmosphereRanges ?? "";
-  canvas.dataset.webGpuUltraFroxelUpdates = String(froxelUpdateCount);
-  canvas.dataset.webGpuUltraFroxelLights = String(froxelLightCount);
-  canvas.dataset.webGpuUltraFroxelDominant = froxelDominantLight;
+    : "OFF");
+  telemetryBridge.set("webGpuUltraInternalScale", webGpuUltraStatus === "active" ? ultraInternalScale.toFixed(2) : "1.00");
+  telemetryBridge.set("webGpuUltraCloudShadows", webGpuUltraStatus === "active" ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
+  telemetryBridge.set("webGpuUltraFroxel", webGpuUltraStatus === "active" ? "FROXEL_80X45X32_DYNAMIC_8" : "OFF");
+  telemetryBridge.set("webGpuUltraClustered", webGpuUltraStatus === "active" && clusteredLightingEnabled && webGpuUltraResult?.clusteredLighting ? "FORWARD_PLUS_32X18X24_64" : "OFF");
+  telemetryBridge.set("webGpuUltraClusteredError", webGpuUltraResult?.clusteredLightingError ?? "");
+  telemetryBridge.set("webGpuUltraClusteredUpdates", String(clusteredUpdateCount));
+  telemetryBridge.set("webGpuUltraClusteredLights", String(clusteredLightCount));
+  telemetryBridge.set("webGpuUltraClusteredOccupied", String(clusteredOccupiedCount));
+  telemetryBridge.set("webGpuUltraAtmosphere", webGpuUltraStatus === "active" && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphereBackend ?? "OFF" : "OFF");
+  telemetryBridge.set("webGpuUltraAtmosphereRanges", webGpuUltraResult?.atmosphereRanges ?? "");
+  telemetryBridge.set("webGpuUltraFroxelUpdates", String(froxelUpdateCount));
+  telemetryBridge.set("webGpuUltraFroxelLights", String(froxelLightCount));
+  telemetryBridge.set("webGpuUltraFroxelDominant", froxelDominantLight);
   const temporalDiagnostics = temporalReconstructionPass.diagnostics;
   const hizDiagnostics = hizScreenSpacePass.diagnostics;
-  canvas.dataset.webGpuUltraHiZ = webGpuUltraStatus === "active" ? "MIN_DEPTH_6_LEVEL" : "OFF";
-  canvas.dataset.webGpuUltraHiZLevels = String(hizDiagnostics.levels);
-  canvas.dataset.webGpuUltraHiZConsumers = String(hizDiagnostics.consumers);
-  canvas.dataset.webGpuUltraReprojection = webGpuUltraStatus === "active" ? "TAA_VELOCITY_DEPTH_CLAMP" : "OFF";
-  canvas.dataset.webGpuUltraVelocity = webGpuUltraStatus === "active" ? "OBJECT_PREVIOUS_MVP_RG16F" : "OFF";
-  canvas.dataset.webGpuUltraTemporalObjects = String(temporalDiagnostics.trackedObjects);
-  canvas.dataset.webGpuUltraTemporalJitter = String(temporalDiagnostics.jitterIndex);
-  canvas.dataset.webGpuUltraHistoryValid = String(temporalDiagnostics.valid);
-  canvas.dataset.webGpuUltraHistoryFrames = String(temporalDiagnostics.frames);
-  canvas.dataset.webGpuUltraHistoryResets = String(temporalDiagnostics.resets);
-  canvas.dataset.highQualityOcean = String(highQualityEnvironmentEnabled);
-  canvas.dataset.cameraViewMode = String(viewMode);
-  canvas.dataset.cameraFleetOverview = String(fleetOverviewCamera);
-  canvas.dataset.cameraFleetLaunchShip = fleetLaunchCameraShipId ?? "";
-  canvas.dataset.cameraAircraftId = selectedAircraftId ?? "";
-  canvas.dataset.pureAirCombat = String(pureAirCombatStart);
-  canvas.dataset.aircraftTotal = String(air.aircraft);
-  canvas.dataset.aircraftLive = String(air.live);
-  canvas.dataset.aircraftBlueLive = String(air.blueLive);
-  canvas.dataset.aircraftRedLive = String(air.redLive);
-  canvas.dataset.airWeaponsLaunched = String(air.launches);
-  canvas.dataset.airWeaponsActive = String(air.activeMissiles);
-  canvas.dataset.airCombatHits = String(air.hits);
-  canvas.dataset.airCombatKills = String(air.kills);
-  canvas.dataset.aircraftSmoking = String(airVisuals.smoking);
-  canvas.dataset.aircraftBurning = String(airVisuals.burning);
-  canvas.dataset.aircraftCrashed = String(airVisuals.crashed);
-  canvas.dataset.airChaff = String(air.chaff);
-  canvas.dataset.airFlares = String(air.flares);
-  canvas.dataset.airMissileWarnings = String(air.missileWarnings);
-  canvas.dataset.airEcmDetections = String(air.ecmDetections);
-  canvas.dataset.airStandardDamageApplications = String(
+  telemetryBridge.set("webGpuUltraHiZ", webGpuUltraStatus === "active" ? "MIN_DEPTH_6_LEVEL" : "OFF");
+  telemetryBridge.set("webGpuUltraHiZLevels", String(hizDiagnostics.levels));
+  telemetryBridge.set("webGpuUltraHiZConsumers", String(hizDiagnostics.consumers));
+  telemetryBridge.set("webGpuUltraReprojection", webGpuUltraStatus === "active" ? "TAA_VELOCITY_DEPTH_CLAMP" : "OFF");
+  telemetryBridge.set("webGpuUltraVelocity", webGpuUltraStatus === "active" ? "OBJECT_PREVIOUS_MVP_RG16F" : "OFF");
+  telemetryBridge.set("webGpuUltraTemporalObjects", String(temporalDiagnostics.trackedObjects));
+  telemetryBridge.set("webGpuUltraTemporalJitter", String(temporalDiagnostics.jitterIndex));
+  telemetryBridge.set("webGpuUltraHistoryValid", String(temporalDiagnostics.valid));
+  telemetryBridge.set("webGpuUltraHistoryFrames", String(temporalDiagnostics.frames));
+  telemetryBridge.set("webGpuUltraHistoryResets", String(temporalDiagnostics.resets));
+  telemetryBridge.set("highQualityOcean", String(highQualityEnvironmentEnabled));
+  telemetryBridge.setMany({ ...cameraController.getTelemetry() });
+  telemetryBridge.set("pureAirCombat", String(pureAirCombatStart));
+  telemetryBridge.set("aircraftTotal", String(air.aircraft));
+  telemetryBridge.set("aircraftLive", String(air.live));
+  telemetryBridge.set("aircraftBlueLive", String(air.blueLive));
+  telemetryBridge.set("aircraftRedLive", String(air.redLive));
+  telemetryBridge.set("airWeaponsLaunched", String(air.launches));
+  telemetryBridge.set("airWeaponsActive", String(air.activeMissiles));
+  telemetryBridge.set("airCombatHits", String(air.hits));
+  telemetryBridge.set("airCombatKills", String(air.kills));
+  telemetryBridge.set("aircraftSmoking", String(airVisuals.smoking));
+  telemetryBridge.set("aircraftBurning", String(airVisuals.burning));
+  telemetryBridge.set("aircraftCrashed", String(airVisuals.crashed));
+  telemetryBridge.set("airChaff", String(air.chaff));
+  telemetryBridge.set("airFlares", String(air.flares));
+  telemetryBridge.set("airMissileWarnings", String(air.missileWarnings));
+  telemetryBridge.set("airEcmDetections", String(air.ecmDetections));
+  telemetryBridge.set("airStandardDamageApplications", String(
     air.standardDamageApplications,
-  );
-  canvas.dataset.ksrMaximumSpeed = air.ksrMaximumSpeed.toFixed(2);
+  ));
+  telemetryBridge.set("ksrMaximumSpeed", air.ksrMaximumSpeed.toFixed(2));
   const airDefenseTracks = [...combatPicture.tracks.values()].filter(
       (track) =>
         defenseTargetForSource(track.sourceId)?.entity?.kind === "missile",
@@ -9297,21 +10586,21 @@ function tick(now: number) {
     airDefenseSamLaunches = interceptors.filter(
       (interceptor) => interceptor.target.entity,
     );
-  canvas.dataset.shipAirMissileTracks = String(airDefenseTracks);
-  canvas.dataset.shipAirAircraftTracks = String(airDefenseAircraftTracks);
-  canvas.dataset.shipAirWeaponTracks = String(airDefenseMissileTracks);
-  canvas.dataset.shipAirMissileTrackStates = [...combatPicture.tracks.values()]
+  telemetryBridge.set("shipAirMissileTracks", String(airDefenseTracks));
+  telemetryBridge.set("shipAirAircraftTracks", String(airDefenseAircraftTracks));
+  telemetryBridge.set("shipAirWeaponTracks", String(airDefenseMissileTracks));
+  telemetryBridge.set("shipAirMissileTrackStates", [...combatPicture.tracks.values()]
     .filter((track) => defenseTargetForSource(track.sourceId)?.entity?.kind === "missile")
     .map((track) => `${track.sourceId}:${track.quality.toFixed(2)}:${track.solutionQuality.toFixed(2)}:${track.altitudeKnown ? "3d" : "2d"}:${track.age.toFixed(2)}`)
-    .join("|");
-  canvas.dataset.mk10LauncherStates = mk10Launchers
+    .join("|"));
+  telemetryBridge.set("mk10LauncherStates", mk10Launchers
     .map((launcher) => `${launcher.name}:${launcher.phase}:${launcher.pending ? defenseSourceForTarget(launcher.pending.target) : "none"}`)
-    .join("|");
-  canvas.dataset.shipAirMissileKills = String(airDefenseHardKills.size);
-  canvas.dataset.airDefenseLegacyRegistrations = String(
+    .join("|"));
+  telemetryBridge.set("shipAirMissileKills", String(airDefenseHardKills.size));
+  telemetryBridge.set("airDefenseLegacyRegistrations", String(
     missiles.filter((target) => target.entity).length,
-  );
-  canvas.dataset.airDefenseLegacyFields = String(
+  ));
+  telemetryBridge.set("airDefenseLegacyFields", String(
     [...airDefenseTargets.values()].reduce(
       (count, target) =>
         count +
@@ -9330,248 +10619,247 @@ function tick(now: number) {
         ].filter((field) => field in target).length,
       0,
     ),
-  );
-  canvas.dataset.airDefenseMissingEntityRefs = String(
+  ));
+  telemetryBridge.set("airDefenseMissingEntityRefs", String(
     [...airDefenseTargets.values()].filter((target) => !target.entity).length,
-  );
-  canvas.dataset.airDefenseNonTargetableEntities = String(
+  ));
+  telemetryBridge.set("airDefenseNonTargetableEntities", String(
     [...airDefenseTargets.values()].filter(
       (target) => typeof target.entity?.applyDamage !== "function",
     ).length,
-  );
-  canvas.dataset.airDefenseAmbiguousKindFields = String(
+  ));
+  telemetryBridge.set("airDefenseAmbiguousKindFields", String(
     allDefenseTargets().filter((target) => "kind" in target).length,
-  );
-  canvas.dataset.shipSamShots = String(airDefenseSamLaunches.length);
-  canvas.dataset.airDefenseLaunchers = airDefenseSamLaunches
+  ));
+  telemetryBridge.set("shipSamShots", String(airDefenseSamLaunches.length));
+  telemetryBridge.set("airDefenseLaunchers", airDefenseSamLaunches
     .map(
       (interceptor) =>
         `${interceptor.mesh.userData.launcherLabel}/${interceptor.mesh.userData.launchPoint}`,
     )
-    .join("|");
-  canvas.dataset.airDefenseTargetCategories = airDefenseSamLaunches
+    .join("|"));
+  telemetryBridge.set("airDefenseTargetCategories", airDefenseSamLaunches
     .map((interceptor) => interceptor.target.entity?.kind)
-    .join("|");
-  canvas.dataset.airDefenseTargetNames = airDefenseSamLaunches
+    .join("|"));
+  telemetryBridge.set("airDefenseTargetNames", airDefenseSamLaunches
     .map((interceptor) => interceptor.target.displayName)
-    .join("|");
-  canvas.dataset.shipInterceptorVisuals = airDefenseSamLaunches
+    .join("|"));
+  telemetryBridge.set("shipInterceptorVisuals", airDefenseSamLaunches
     .map((interceptor) => `${interceptor.weapon}:${interceptor.mesh.userData.weaponVisualId ?? "missing"}:${interceptor.mesh.userData.forwardAxis ?? "missing"}`)
-    .join("|");
-  canvas.dataset.shipInterceptorBoostersSeparated = String(
+    .join("|"));
+  telemetryBridge.set("shipInterceptorBoostersSeparated", String(
     airDefenseSamLaunches.filter((interceptor) => interceptor.mesh.userData.boosterSeparated).length,
-  );
-  canvas.dataset.threatVisuals = missiles
+  ));
+  telemetryBridge.set("threatVisuals", missiles
     .filter((missile) => missile.mesh.visible)
     .map((missile) => `${missile.threatType}:${missile.mesh.userData.weaponVisualId ?? "missing"}:${missile.mesh.userData.forwardAxis ?? "missing"}`)
-    .join("|");
+    .join("|"));
   const latestAar = aarSnapshots[aarSnapshots.length - 1];
-  canvas.dataset.aarAircraftCount = String(latestAar?.aircraft.length ?? 0);
-  canvas.dataset.aarAirWeaponCount = String(latestAar?.airWeapons.length ?? 0);
-  canvas.dataset.aarAirDecoyCount = String(latestAar?.airDecoys.length ?? 0);
-  canvas.dataset.aarAewCommandCount = String(latestAar?.aewCommands?.length ?? 0);
-  canvas.dataset.aarDecisionAuditCount = String(latestAar?.decisions?.length ?? 0);
-  canvas.dataset.aarDecisionAudits = (latestAar?.decisions ?? [])
+  telemetryBridge.set("aarAircraftCount", String(latestAar?.aircraft.length ?? 0));
+  telemetryBridge.set("aarAirWeaponCount", String(latestAar?.airWeapons.length ?? 0));
+  telemetryBridge.set("aarAirDecoyCount", String(latestAar?.airDecoys.length ?? 0));
+  telemetryBridge.set("aarAewCommandCount", String(latestAar?.aewCommands?.length ?? 0));
+  telemetryBridge.set("aarDecisionAuditCount", String(latestAar?.decisions?.length ?? 0));
+  telemetryBridge.set("aarDecisionAudits", (latestAar?.decisions ?? [])
     .map((decision) => `${decision.platformId}:${decision.commsState}:${decision.action}:${decision.trackSource}:${decision.targetId ?? "none"}:${decision.bestTrackId ?? "none"}:${decision.weaponAuthority ? "weapon" : "cue"}:${decision.reason.replace(/[|:]/g, "-")}`)
-    .join("|");
-  canvas.dataset.scenarioAarEvents = aarEvents
+    .join("|"));
+  telemetryBridge.set("scenarioAarEvents", aarEvents
     .filter((event) => /SPACE WEATHER|COMMS WINDOW|LOST COMMS|TRACK CONFLICT|SCENARIO OBJECTIVE|SCENARIO GUIDANCE/.test(event.text))
     .map((event) => `${event.time.toFixed(1)}:${event.text}`)
-    .join("|");
-  canvas.dataset.fleetNetworkAarEvents = aarEvents
+    .join("|"));
+  telemetryBridge.set("fleetNetworkAarEvents", aarEvents
     .filter((event) => /^FLEET LINK11 (POLL|TRANSMIT|DELIVER|DROP)/.test(event.text))
     .map((event) => `${event.time.toFixed(1)}:${event.text}`)
-    .join("|");
-  canvas.dataset.airMissionStates = airCombat.aircraft
+    .join("|"));
+  telemetryBridge.set("airMissionStates", airCombat.aircraft
     .map((aircraft) => `${aircraft.id}:${aircraft.mission}`)
-    .join(",");
+    .join(","));
   const link16Diagnostics = airCombat.link16Diagnostics();
   const link11Diagnostics = airCombat.link11Diagnostics();
-  canvas.dataset.link11Queued = String(link11Diagnostics.queued);
-  canvas.dataset.link11Transmitted = String(link11Diagnostics.transmitted);
-  canvas.dataset.link11Delivered = String(link11Diagnostics.delivered);
-  canvas.dataset.link11MeanDelay = link11Diagnostics.meanDelay.toFixed(3);
-  canvas.dataset.link11RollCalls = String(link11Diagnostics.rollCalls);
-  canvas.dataset.link11Ncs = link11Diagnostics.netControlStation ?? "";
-  canvas.dataset.link11CycleSeconds = String(link11Diagnostics.cycleSeconds);
-  canvas.dataset.link11Participants = airCombat.link11Participants().join("|");
-  canvas.dataset.aewCommandStates = airCombat.aewCommands(elapsed)
+  telemetryBridge.set("link11Queued", String(link11Diagnostics.queued));
+  telemetryBridge.set("link11Transmitted", String(link11Diagnostics.transmitted));
+  telemetryBridge.set("link11Delivered", String(link11Diagnostics.delivered));
+  telemetryBridge.set("link11MeanDelay", link11Diagnostics.meanDelay.toFixed(3));
+  telemetryBridge.set("link11RollCalls", String(link11Diagnostics.rollCalls));
+  telemetryBridge.set("link11Ncs", link11Diagnostics.netControlStation ?? "");
+  telemetryBridge.set("link11CycleSeconds", String(link11Diagnostics.cycleSeconds));
+  telemetryBridge.set("link11Participants", airCombat.link11Participants().join("|"));
+  telemetryBridge.set("aewCommandStates", airCombat.aewCommands(elapsed)
     .map(command=>`${command.participantId}:${command.controllerId}:${command.mode}:${command.controllerTrackId}:${command.quality.toFixed(2)}:${command.uncertainty.toFixed(1)}`)
-    .join("|");
-  canvas.dataset.aewEventLog = airCombat.events
+    .join("|"));
+  telemetryBridge.set("aewEventLog", airCombat.events
     .filter(event=>/AEW COMMAND RECEIVED|E-2C Hawkeye DETECT|Tu-126 Moss DETECT/.test(event.text))
-    .map(event=>`${event.time.toFixed(2)}:${event.text}`).join("|");
-  canvas.dataset.link16Queued = String(link16Diagnostics.queued);
-  canvas.dataset.link16Transmitted = String(link16Diagnostics.transmitted);
-  canvas.dataset.link16Delivered = String(link16Diagnostics.delivered);
-  canvas.dataset.link16DroppedCapacity = String(link16Diagnostics.droppedCapacity);
-  canvas.dataset.link16DroppedLink = String(link16Diagnostics.droppedLink);
-  canvas.dataset.link16DroppedDuplicate = String(link16Diagnostics.droppedDuplicate);
-  canvas.dataset.link16MeanDelay = link16Diagnostics.meanDelay.toFixed(3);
-  canvas.dataset.link16AircraftTracks = String(
+    .map(event=>`${event.time.toFixed(2)}:${event.text}`).join("|"));
+  telemetryBridge.set("link16Queued", String(link16Diagnostics.queued));
+  telemetryBridge.set("link16Transmitted", String(link16Diagnostics.transmitted));
+  telemetryBridge.set("link16Delivered", String(link16Diagnostics.delivered));
+  telemetryBridge.set("link16DroppedCapacity", String(link16Diagnostics.droppedCapacity));
+  telemetryBridge.set("link16DroppedLink", String(link16Diagnostics.droppedLink));
+  telemetryBridge.set("link16DroppedDuplicate", String(link16Diagnostics.droppedDuplicate));
+  telemetryBridge.set("link16MeanDelay", link16Diagnostics.meanDelay.toFixed(3));
+  telemetryBridge.set("link16AircraftTracks", String(
     airCombat.aircraft.reduce(
       (total, aircraft) => total + aircraft.networkTracks.size,
       0,
     ),
-  );
-  canvas.dataset.datalinkEra = datalinkEraInput.value;
-  canvas.dataset.link16Enabled = String(link16Input.checked);
-  canvas.dataset.cecAvailable = String(
+  ));
+  telemetryBridge.set("datalinkEra", datalinkEraInput.value);
+  telemetryBridge.set("link16Enabled", String(link16Input.checked));
+  telemetryBridge.set("cecAvailable", String(
     DATALINK_ERAS[datalinkEraInput.value as DatalinkEra].cecAvailable,
-  );
+  ));
   const cecFleet = fleetIntegration?.cecDiagnostics();
   const cecRoster = cecRuntime.network.roster.map((participant) => participant.id);
   const cecAirTracks = (airCombat.group.userData.cecTracks as readonly { id:string; targetId:string; contributors?:readonly string[]; quality?:number; engagementQuality?:string; fusionAge?:number }[] | undefined) ?? [];
   const cecTracks = [...(cecFleet?.tracks ?? []), ...cecAirTracks].filter((track, index, all) => all.findIndex((candidate) => candidate.id === track.id) === index);
-  canvas.dataset.cecState = cecFleet?.enabled || cecRoster.length || cecAirTracks.length ? "ACTIVE" : "OFF";
-  canvas.dataset.cecParticipants = (cecFleet?.roster?.length ? cecFleet.roster : cecRoster).join("|");
-  canvas.dataset.cecTrackIds = cecTracks.map((track) => track.id).join("|");
-  canvas.dataset.cecTrackContributors = cecTracks.map((track) => `${track.id}:${(track.contributors ?? []).join("+")}`).join("|");
-  canvas.dataset.cecTrackAges = cecTracks.map((track) => { const view = track as { id:string; age?:number; fusionAge?:number }; return `${view.id}:${(view.age ?? view.fusionAge ?? 0).toFixed(2)}`; }).join("|");
-  canvas.dataset.cecEnabled = String(Boolean(airCombat.group.userData.cecEnabled));
-  canvas.dataset.cecMeasurementCount = String((airCombat.group.userData.cecMeasurementCount as number | undefined) ?? cecRuntime.measurements.length);
-  canvas.dataset.cecPendingMessages = String((airCombat.group.userData.cecPendingMessages as number | undefined) ?? cecRuntime.network.pending);
-  canvas.dataset.cecAirState = String(airCombat.group.userData.cecState ?? "unknown");
-  canvas.dataset.link16Participants = airCombat.link16Participants().join("|");
-  canvas.dataset.link16TrackStates = airCombat.aircraft
+  telemetryBridge.set("cecState", cecFleet?.enabled || cecRoster.length || cecAirTracks.length ? "ACTIVE" : "OFF");
+  telemetryBridge.set("cecParticipants", (cecFleet?.roster?.length ? cecFleet.roster : cecRoster).join("|"));
+  telemetryBridge.set("cecTrackIds", cecTracks.map((track) => track.id).join("|"));
+  telemetryBridge.set("cecTrackContributors", cecTracks.map((track) => `${track.id}:${(track.contributors ?? []).join("+")}`).join("|"));
+  telemetryBridge.set("cecTrackAges", cecTracks.map((track) => { const view = track as { id:string; age?:number; fusionAge?:number }; return `${view.id}:${(view.age ?? view.fusionAge ?? 0).toFixed(2)}`; }).join("|"));
+  telemetryBridge.set("cecEnabled", String(Boolean(airCombat.group.userData.cecEnabled)));
+  telemetryBridge.set("cecMeasurementCount", String((airCombat.group.userData.cecMeasurementCount as number | undefined) ?? cecRuntime.measurements.length));
+  telemetryBridge.set("cecPendingMessages", String((airCombat.group.userData.cecPendingMessages as number | undefined) ?? cecRuntime.network.pending));
+  telemetryBridge.set("cecAirState", String(airCombat.group.userData.cecState ?? "unknown"));
+  telemetryBridge.set("link16Participants", airCombat.link16Participants().join("|"));
+  telemetryBridge.set("link16TrackStates", airCombat.aircraft
     .map((aircraft) => `${aircraft.id}:${aircraft.networkTracks.size}`)
-    .join("|");
-  canvas.dataset.link16ShipCues = String(
+    .join("|"));
+  telemetryBridge.set("link16ShipCues", String(
     airCombat.link16CuesFor("blue-surface-ship").length,
-  );
+  ));
   writeSovietAirDiagnostics(
-    canvas.dataset,
+    telemetryBridge.datasetSink,
     airCombat,
     elapsed,
     sovietCommandEraInput.value,
     sovietCommandInput.checked,
   );
   const networkObservation = airCombat.tacticalNetworkObservation(elapsed);
-  canvas.dataset.datalinkDecisionLog = networkObservation.decisions
+  telemetryBridge.set("datalinkDecisionLog", networkObservation.decisions
     .map((decision) => `${decision.time.toFixed(2)}:${decision.network}:${decision.kind}:${decision.participantId}:${decision.trackId}`)
-    .join("|");
-  canvas.dataset.aarDatalinkNodes = String(latestAar?.datalink?.nodes.length ?? 0);
-  canvas.dataset.aarDatalinkTracks = String(latestAar?.datalink?.tracks.length ?? 0);
-  canvas.dataset.aarSovietC2Nodes = String(latestAar?.sovietC2?.nodes.length ?? 0);
-  canvas.dataset.aarSovietC2Commands = String(latestAar?.sovietC2?.gciCommands.length ?? 0);
-  canvas.dataset.aarSovietC2Areas = String(latestAar?.sovietC2?.maritimeAreas.length ?? 0);
-  canvas.dataset.aarSovietC2Orders = String(latestAar?.sovietC2?.fleetOrders.length ?? 0);
-  canvas.dataset.aarSovietC2Salvos = String(latestAar?.sovietC2?.salvoAssignments.length ?? 0);
-  canvas.dataset.aarSovietC2Events = String(
+    .join("|"));
+  telemetryBridge.set("aarDatalinkNodes", String(latestAar?.datalink?.nodes.length ?? 0));
+  telemetryBridge.set("aarDatalinkTracks", String(latestAar?.datalink?.tracks.length ?? 0));
+  telemetryBridge.set("aarSovietC2Nodes", String(latestAar?.sovietC2?.nodes.length ?? 0));
+  telemetryBridge.set("aarSovietC2Commands", String(latestAar?.sovietC2?.gciCommands.length ?? 0));
+  telemetryBridge.set("aarSovietC2Areas", String(latestAar?.sovietC2?.maritimeAreas.length ?? 0));
+  telemetryBridge.set("aarSovietC2Orders", String(latestAar?.sovietC2?.fleetOrders.length ?? 0));
+  telemetryBridge.set("aarSovietC2Salvos", String(latestAar?.sovietC2?.salvoAssignments.length ?? 0));
+  telemetryBridge.set("aarSovietC2Events", String(
     aarEvents.filter((event) => /SOVIET (?:C2|GCI COMMAND|STRATEGIC TARGET-AREA CUE|FLEET MISSION ORDER|SALVO RELEASE PLAN)/.test(event.text)).length,
-  );
-  canvas.dataset.aarDatalinkEvents = String(
+  ));
+  telemetryBridge.set("aarDatalinkEvents", String(
     aarEvents.filter((event) => /LINK1[16] (?:POLL|TRANSMIT|DELIVER|DROP|CUE|ORGANIC)/.test(event.text)).length,
-  );
-  canvas.dataset.aircraftShipRangesKm = airCombat.aircraft
+  ));
+  telemetryBridge.set("aircraftShipRangesKm", airCombat.aircraft
     .map(
       (aircraft) =>
         `${aircraft.id}:${(aircraft.position.distanceTo(defender.position) / worldUnitsPerKm).toFixed(1)}`,
     )
-    .join("|");
-  canvas.dataset.airThrustStates = airCombat.aircraft
+    .join("|"));
+  telemetryBridge.set("airThrustStates", airCombat.aircraft
     .map(
       (aircraft) =>
         `${aircraft.id}:${aircraft.thrustMode}:${aircraft.afterburnerRemaining.toFixed(1)}:${aircraft.infraredSignature.toFixed(2)}`,
     )
-    .join("|");
-  canvas.dataset.airThrustEventLog = airCombat.events
+    .join("|"));
+  telemetryBridge.set("airThrustEventLog", airCombat.events
     .filter((event) => event.kind === "maneuver" && event.text.includes("THRUST"))
     .map((event) => `${event.time.toFixed(2)}:${event.text}`)
-    .join("|");
-  canvas.dataset.passiveSensorStates = airCombat.aircraft
+    .join("|"));
+  telemetryBridge.set("passiveSensorStates", airCombat.aircraft
     .map((aircraft) => `${aircraft.id}:${aircraft.emconMode}:IRST=${aircraft.definition.passiveSensors?.irst ? "ON" : "OFF"}:ESM=${aircraft.definition.passiveSensors?.esm ? "ON" : "OFF"}:TRACKS=${aircraft.passiveTracks.size}`)
-    .join("|");
-  canvas.dataset.passiveTrackCount = String(airCombat.aircraft.reduce((count, aircraft) => count + aircraft.passiveTracks.size, 0));
-  refreshEmconPanel();
-  canvas.dataset.advancedAirManeuverLog = airCombat.events
+    .join("|"));
+  telemetryBridge.set("passiveTrackCount", String(airCombat.aircraft.reduce((count, aircraft) => count + aircraft.passiveTracks.size, 0)));
+  telemetryBridge.set("advancedAirManeuverLog", airCombat.events
     .filter((event) => event.kind === "maneuver" && event.text.includes(" BVR "))
     .map((event) => `${event.time.toFixed(2)}:${event.text}`)
-    .join("|");
-  canvas.dataset.airEscortAssignments = airCombat.aircraft
+    .join("|"));
+  telemetryBridge.set("airEscortAssignments", airCombat.aircraft
     .filter((aircraft) => aircraft.mission === "escort")
     .map((aircraft) => `${aircraft.id}->${aircraft.protectedId ?? "none"}`)
-    .join(",");
-  canvas.dataset.airFormationStates = airCombat.aircraft
+    .join(","));
+  telemetryBridge.set("airFormationStates", airCombat.aircraft
     .map(
       (aircraft) =>
         `${aircraft.id}:${aircraft.formationStatus}:${Number.isFinite(aircraft.formationError) ? aircraft.formationError.toFixed(1) : "lost"}`,
     )
-    .join(",");
-  canvas.dataset.airShipHits = String(airShipHits);
-  canvas.dataset.airShipDamage = airShipDamage.toFixed(1);
-  canvas.dataset.airWeaponLaunchLog = airCombat.events
+    .join(","));
+  telemetryBridge.set("airShipHits", String(airShipHits));
+  telemetryBridge.set("airShipDamage", airShipDamage.toFixed(1));
+  telemetryBridge.set("airWeaponLaunchLog", airCombat.events
     .filter((event) => event.kind === "launch")
     .map((event) => event.text)
-    .join("|");
-  canvas.dataset.airWeaponLaunchAssignments = airCombat.events
+    .join("|"));
+  telemetryBridge.set("airWeaponLaunchAssignments", airCombat.events
     .filter((event) => event.kind === "launch")
     .map((event) =>
       `${event.launchId ?? "unknown"}:${event.entityId ?? "unknown"}:` +
       `${event.weaponId ?? "unknown"}:${event.targetTrackId ?? "unknown"}`)
-    .join("|");
-  canvas.dataset.airSeekerEventLog = airCombat.events
+    .join("|"));
+  telemetryBridge.set("airSeekerEventLog", airCombat.events
     .filter(
       (event) =>
         (event.kind === "detect" && event.text.includes("SEEKER ACQUIRED")) ||
         event.kind === "guidance",
     )
     .map((event) => event.text)
-    .join("|");
-  canvas.dataset.airWeaponHitLog = airCombat.events
+    .join("|"));
+  telemetryBridge.set("airWeaponHitLog", airCombat.events
     .filter((event) => event.kind === "hit" || event.kind === "kill")
     .map((event) => event.text)
-    .join("|");
-  canvas.dataset.airDamageEventLog = airCombat.events
+    .join("|"));
+  telemetryBridge.set("airDamageEventLog", airCombat.events
     .filter((event) => event.kind === "damage")
     .map((event) => event.text)
-    .join("|");
-  canvas.dataset.advancedAirDamageStates = airCombat
+    .join("|"));
+  telemetryBridge.set("advancedAirDamageStates", airCombat
     .damageManagementDiagnostics()
     .map((entry) =>
       `${entry.aircraftId}:${entry.mode}:${entry.trimYawDeg.toFixed(2)}:` +
       `${entry.maximumBankDeg.toFixed(1)}:${entry.maximumLoadFactor.toFixed(2)}:` +
       `${entry.fuelLeakPerSecond.toFixed(3)}:${entry.radarOperational}`)
-    .join("|");
-  canvas.dataset.airReleaseAuthorizationLog = airCombat.events
+    .join("|"));
+  telemetryBridge.set("airReleaseAuthorizationLog", airCombat.events
     .filter((event) => event.text.includes("RELEASE AUTHORIZED"))
     .map((event) => event.text)
-    .join("|");
-  canvas.dataset.airCountermeasureEventLog = airCombat.events
+    .join("|"));
+  telemetryBridge.set("airCountermeasureEventLog", airCombat.events
     .filter((event) => event.kind === "countermeasure")
     .map((event) => `${event.time.toFixed(2)}:${event.text}`)
-    .join("|");
-  canvas.dataset.shipSrbocRounds = String(srbocRounds);
-  canvas.dataset.shipSrbocRoundsInFlight = String(srbocRoundsInFlight.length);
-  canvas.dataset.shipChaffClouds = String(
+    .join("|"));
+  telemetryBridge.set("shipSrbocRounds", String(srbocRounds));
+  telemetryBridge.set("shipSrbocRoundsInFlight", String(srbocRoundsInFlight.length));
+  telemetryBridge.set("shipChaffClouds", String(
     chaffClouds.filter((cloud) => cloud.side === "ship").length,
-  );
-  canvas.dataset.airHardpointStates = airCombat.aircraft
+  ));
+  telemetryBridge.set("airHardpointStates", airCombat.aircraft
     .flatMap((aircraft) =>
       aircraft.hardpoints.map(
         (hardpoint) =>
           `${aircraft.id}:${hardpoint.id}:${hardpoint.state}:${hardpoint.weaponId ?? "none"}`,
       ),
     )
-    .join("|");
-  canvas.dataset.airWeaponReleaseAges = airCombat.missiles
+    .join("|"));
+  telemetryBridge.set("airWeaponReleaseAges", airCombat.missiles
     .map(
       (missile) =>
         `${missile.id}:${missile.releaseAge.toFixed(2)}:${missile.ignitionDelay.toFixed(2)}`,
     )
-    .join("|");
+    .join("|"));
   const airStates = airCombat.aircraft.map(
     (aircraft) =>
       `${aircraft.id}:${aircraft.state}:${aircraft.position.y.toFixed(1)}:${aircraft.velocity.length().toFixed(1)}`,
   );
-  canvas.dataset.aircraftStates = airStates.join(",");
-  canvas.dataset.airWeaponPhases = airCombat.missiles
+  telemetryBridge.set("aircraftStates", airStates.join(","));
+  telemetryBridge.set("airWeaponPhases", airCombat.missiles
     .map(
       (missile) =>
         `${missile.definition.name}:${missile.phase}:${missile.seekerAcquired}`,
     )
-    .join(",");
-  canvas.dataset.airWeaponKinematics = airCombat.missiles
+    .join(","));
+  telemetryBridge.set("airWeaponKinematics", airCombat.missiles
     .map((missile) =>
       [missile.id, missile.definition.id, missile.phase,
         missile.age.toFixed(1), missile.position.y.toFixed(1),
@@ -9579,46 +10867,17 @@ function tick(now: number) {
         missile.launchRange.toFixed(1), missile.launchRtr.toFixed(1),
         missile.launchRmax.toFixed(1), missile.seekerAcquired ? "ACTIVE" : "COMMAND"].join(":"),
     )
-    .join("|");
-  airStatusPanel.style.display = airCombat.enabled ? "block" : "none";
-  const airRows = airCombat.aircraft
-    .map((aircraft) => {
-      const bestTrack = Math.max(
-        0,
-        ...[...aircraft.tracks.values()].map((track) => track.quality),
-      );
-      const fuel = Math.round(
-        (aircraft.fuel / aircraft.definition.flight.fuelSeconds) * 100,
-      );
-      const ammo = [...aircraft.ammo.values()].reduce(
-        (sum, count) => sum + count,
-        0,
-      );
-      const structure = Math.round(
-        aircraft.subsystemHealth.get("structure") ?? 0,
-      );
-      const damage =
-        aircraft.side === "blue"
-          ? `STR ${structure}%`
-          : aircraft.state === "disabled" || aircraft.state === "crashed"
-            ? "KILL CONFIRMED"
-            : "BDA UNKNOWN";
-      const afterburner = aircraft.definition.flight.thrust.afterburnerAvailable
-        ? ` / AB ${aircraft.afterburnerRemaining.toFixed(0)}s`
-        : "";
-      return `<small>${aircraft.definition.id} ${aircraft.formationIndex + 1} / ${aircraft.mission.toUpperCase()} / ${aircraft.thrustMode.toUpperCase()}${afterburner} / ${aircraft.formationStatus.toUpperCase()} ${Number.isFinite(aircraft.formationError) ? aircraft.formationError.toFixed(0) : "LOST"} / TQ ${Math.round(bestTrack * 100)}% / L16 ${aircraft.networkTracks.size} / FUEL ${fuel}% / WPN ${ammo} / ${damage}</small>`;
-    })
-    .join("<br>");
-  airStatusPanel.innerHTML = `<b>JOINT AIR PICTURE</b><span>BLUE <strong>${air.blueLive}</strong> / RED <strong>${air.redLive}</strong> / WEAPONS ${air.activeMissiles}</span><br><span>CHAFF ${air.chaff} / FLARES ${air.flares} / SMOKE ${airVisuals.smoking} / FIRE ${airVisuals.burning}</span><br>${airRows}`;
-  canvas.dataset.surfaceEsmCueQuality = surfaceEsmCue.quality.toFixed(3);
-  canvas.dataset.surfaceEsmCueAge = Number.isFinite(surfaceEsmCue.age)
+    .join("|"));
+  telemetryBridge.set("surfaceEsmCueQuality", surfaceEsmCue.quality.toFixed(3));
+  telemetryBridge.set("surfaceEsmCueAge", Number.isFinite(surfaceEsmCue.age)
     ? surfaceEsmCue.age.toFixed(2)
-    : "infinity";
+    : "infinity");
+  }
   if (oceanValidationMode === "splash" && !oceanValidationSplashTriggered && elapsed >= 4) {
     oceanValidationSplashPosition.copy(defender.position).add(new THREE.Vector3(-38, 0, 18));
     addOceanSplash(oceanValidationSplashPosition, 1.8);
     oceanValidationSplashTriggered = true;
-    canvas.dataset.oceanValidationSplash = "triggered";
+    telemetryBridge.set("oceanValidationSplash", "triggered");
   }
   if (particleValidationMode && !particleValidationTriggered && elapsed >= 4) {
     const position = defender.position.clone().add(new THREE.Vector3(-12, 0.2, 12));
@@ -9632,23 +10891,23 @@ function tick(now: number) {
       velocity: new THREE.Vector3(0.7, 0.1, -0.25), count: 1600, energy: 0.8, seed: 57,
     });
     particleValidationTriggered = true;
-    canvas.dataset.particleValidation = particleValidationMode;
+    telemetryBridge.set("particleValidation", particleValidationMode);
   }
   if (clusteredLightingValidation && !clusteredValidationTriggered && elapsed >= 4) {
     createExplosion(defender.localToWorld(new THREE.Vector3(-5, 10, 6)));
     clusteredValidationTriggered = true;
-    canvas.dataset.clusteredValidation = "explosion";
+    telemetryBridge.set("clusteredValidation", "explosion");
   }
   const gpuParticleRuntime = webGpuUltraResult?.particles;
   if (webGpuUltraStatus === "active" && gpuParticlesEnabled && gpuParticleRuntime) {
     void gpuParticleRuntime.update(realDt, elapsed);
     const particleDiagnostics = gpuParticleRuntime.diagnostics();
-    canvas.dataset.webGpuParticles = `COMPUTE_STORAGE_${gpuParticleRuntime.capacity}`;
-    canvas.dataset.webGpuParticleActive = String(particleDiagnostics.active);
-    canvas.dataset.webGpuParticleEmitted = String(particleDiagnostics.emitted);
-    canvas.dataset.webGpuParticleUpdates = String(particleDiagnostics.updates);
-    canvas.dataset.webGpuParticleBridgeHz = String(particleDiagnostics.bridgeHz);
-  } else canvas.dataset.webGpuParticles = "OFF";
+    telemetryBridge.set("webGpuParticles", `COMPUTE_STORAGE_${gpuParticleRuntime.capacity}`);
+    telemetryBridge.set("webGpuParticleActive", String(particleDiagnostics.active));
+    telemetryBridge.set("webGpuParticleEmitted", String(particleDiagnostics.emitted));
+    telemetryBridge.set("webGpuParticleUpdates", String(particleDiagnostics.updates));
+    telemetryBridge.set("webGpuParticleBridgeHz", String(particleDiagnostics.bridgeHz));
+  } else telemetryBridge.set("webGpuParticles", "OFF");
   ocean.update(elapsed, camera.position);
   highQualityEnvironment.update(elapsed, camera.position);
   auroraRuntime.update(elapsed, camera.position);
@@ -9695,11 +10954,10 @@ function tick(now: number) {
       (shock.material as THREE.MeshBasicMaterial).opacity =
         0.09 + pulse * 0.035;
   });
-  canvas.dataset.activeThreatParticles = String(activeThreatParticles);
-  clockEl.textContent = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(Math.floor(elapsed % 60)).padStart(2, "0")}`;
-  canvas.dataset.simulationElapsed = elapsed.toFixed(3);
+  telemetryBridge.set("activeThreatParticles", String(activeThreatParticles));
+  telemetryBridge.set("simulationElapsed", elapsed.toFixed(3));
   updateShipWeaponVisuals(realDt);
-  updateCamera();
+  updateCamera(realDt);
   nightSubjectFill.update(camera);
   if (webGpuUltraStatus === "active" && webGpuUltraResult?.updateFroxel && elapsed - lastFroxelUpdateAt >= 0.12) {
     lastFroxelUpdateAt = elapsed;
@@ -9759,10 +11017,10 @@ function tick(now: number) {
     sunScreen.x > -1.25 && sunScreen.x < 1.25 && sunScreen.y > -1.25 && sunScreen.y < 1.25;
   cinematicAtmospherePass.uniforms.godRayStrength.value =
     highQualityEnvironmentEnabled && !auroraRuntime.active && sunVisible ? 0.72 : 0;
-  canvas.dataset.environmentSunScreen = `${sunScreen.x.toFixed(3)},${sunScreen.y.toFixed(3)},${sunScreen.z.toFixed(3)}`;
-  canvas.dataset.environmentGodRayStrength = cinematicAtmospherePass.uniforms.godRayStrength.value.toFixed(2);
-  canvas.dataset.environmentSunVisible = String(sunVisible);
-  const followedMissile = viewMode === 4 &&
+  telemetryBridge.set("environmentSunScreen", `${sunScreen.x.toFixed(3)},${sunScreen.y.toFixed(3)},${sunScreen.z.toFixed(3)}`);
+  telemetryBridge.set("environmentGodRayStrength", cinematicAtmospherePass.uniforms.godRayStrength.value.toFixed(2));
+  telemetryBridge.set("environmentSunVisible", String(sunVisible));
+  const followedMissile = cameraController.mode.kind === "missile-chase" &&
     (interceptors.some((item) => item.mesh.visible) || missiles.some((item) => item.mesh.visible));
   cinematicAtmospherePass.uniforms.chromaticAberration.value = followedMissile ? 0.72 : 0;
   cinematicAtmospherePass.uniforms.ultraTime.value = elapsed;
@@ -9772,7 +11030,7 @@ function tick(now: number) {
       ? "high"
       : "low";
   updateRegisteredAssetDetailLods(scene, camera.position, assetDetailQuality);
-  canvas.dataset.assetDetailQuality = assetDetailQuality;
+  telemetryBridge.set("assetDetailQuality", assetDetailQuality);
   updateShipLights();
   defender.userData.smokePuffs?.forEach((puff: THREE.Mesh, index: number) => {
     const life = (elapsed * 0.22 + index / 9) % 1;
@@ -9815,19 +11073,15 @@ function tick(now: number) {
       (puff.material as THREE.MeshBasicMaterial).opacity = 0.32 * (1 - life);
     });
   });
-  uiRenderAccumulator += realDt;
-  if (uiRenderAccumulator >= 0.1) {
-    uiRenderAccumulator = 0;
-    updateHudStatusAndSelection();
-    renderRadarDisplay();
-  }
-  updateTargetMarker();
+  uiScheduler.tick(now, realDt);
   temporalReconstructionPass.beginFrame();
   hizScreenSpacePass.setCamera(camera);
   composer.render();
   temporalReconstructionPass.endFrame();
+  telemetryBridge.flush(now);
   requestAnimationFrame(tick);
 }
+telemetryBridge.flush(performance.now(), true);
 requestAnimationFrame(tick);
 addEventListener("resize", () => {
   camera.aspect = innerWidth / innerHeight;
@@ -9840,23 +11094,13 @@ addEventListener("resize", () => {
   ocean.resize(innerWidth, innerHeight);
   ssaoPass.enabled = innerWidth > 720;
   if (!highQualityEnvironmentEnabled) ssaoPass.enabled = innerWidth > 720;
-  canvas.dataset.ssaoEnabled = String(ssaoPass.enabled);
-});
-canvas.addEventListener("pointerdown", (e) => {
-  dragging = true;
-  px = e.clientX;
-  py = e.clientY;
-});
-addEventListener("pointerup", () => (dragging = false));
-addEventListener("pointermove", (e) => {
-  if (!dragging) return;
-  az -= (e.clientX - px) * 0.006;
-  el = Math.max(-0.52, Math.min(1.2, el + (e.clientY - py) * 0.005));
-  px = e.clientX;
-  py = e.clientY;
-});
-canvas.addEventListener("wheel", (e) => {
-  dist = Math.max(70, Math.min(360, dist + e.deltaY * 0.12));
+  if (innerWidth < 1200 || innerHeight < 620) {
+    leftRailCollapsed = true;
+    rightRailCollapsed = true;
+    syncHudLayoutState();
+  }
+  telemetryBridge.set("ssaoEnabled", String(ssaoPass.enabled));
+  telemetryBridge.flush(performance.now(), true);
 });
 function cycleAircraft(
   currentId: string | null,
@@ -9872,99 +11116,160 @@ function cycleAircraft(
   return candidates[(currentIndex + 1) % candidates.length].id;
 }
 
-// Sandbox numeric fields capture digits and letters such as r and n, so global
-// hotkeys must not fire while the player is typing into a form control.
-addEventListener("keydown", (e) => {
-  if (isTypingTarget(e)) return;
-  if (e.code === "Space" && !scenarioBriefingLocked) {
-    running = !running;
-    activeGuidanceRuntime?.setPaused(!running);
-    refreshScenarioGuidanceUi();
-  }
-  if (e.key.toLowerCase() === "r") location.reload();
-});
-addEventListener("keydown", (e) => {
-  if (isTypingTarget(e)) return;
-  if (e.key === "1") {
-    cinematic = false;
-    viewMode = 1;
-    az = 0.8;
-    el = 0.32;
-    dist = 125;
-  }
-  if (e.key === "2") {
-    cinematic = false;
-    viewMode = 2;
-    az = 0.65;
-    el = 0.48;
-    dist = 210;
-  }
-  if (e.key === "3") {
-    cinematic = false;
-    viewMode = 3;
-    az = 0.15;
-    el = 0.25;
-    dist = 260;
-  }
-  if (e.key === "4") {
-    cinematic = false;
-    viewMode = 4;
-    az = 0.8;
-    el = 0.18;
-    dist = 28;
-  }
-  if (e.key === "5" && enemyPlatform) {
-    cinematic = false;
-    viewMode = 5;
-    az = 0.78;
-    el = 0.3;
-    dist = 115;
-  }
-  if (e.key === "6") {
-    cinematic = false;
-    viewMode = 6;
-    selectedAircraftId = cycleAircraft(selectedAircraftId);
-    az = 0;
-    el = 0.2;
-    dist = 42;
-  }
-  if (e.key === "7") {
-    cinematic = false;
-    viewMode = 7;
-    selectedAircraftId = cycleAircraft(selectedAircraftId, "blue");
-    az = 0;
-    el = 0.2;
-    dist = 42;
-  }
-  if (e.key === "8") {
-    cinematic = false;
-    viewMode = 8;
-    selectedAircraftId = cycleAircraft(selectedAircraftId, "red");
-    az = 0;
-    el = 0.2;
-    dist = 42;
-  }
-  if (e.key === "9") {
-    cinematic = false;
-    viewMode = 9;
-    selectedAircraftId = null;
-    az = 0.65;
-    el = 0.58;
-    dist = 300;
-  }
-  if (e.key === "0" && fleetIntegration) {
-    cinematic = false;
-    fleetOverviewCamera = !fleetOverviewCamera;
-    if (fleetOverviewCamera) {
-      az = 0.65;
-      el = 0.62;
+function isAnyModalOpen(): boolean {
+  return (
+    scenarioBriefingLocked ||
+    modalManager.hasAnyOpen() ||
+    sandbox.style.display !== "none" ||
+    resultPanel.style.display !== "none" ||
+    !restartConfirmModal.hidden ||
+    Boolean(document.querySelector(".scenario-import-preview"))
+  );
+}
+
+function isBlockingModalOpen(): boolean {
+  return (
+    scenarioBriefingLocked ||
+    modalManager.isOpen("aar") ||
+    modalManager.isOpen("restart-confirm") ||
+    modalManager.isOpen("import-preview") ||
+    resultPanel.style.display !== "none" ||
+    !restartConfirmModal.hidden ||
+    Boolean(document.querySelector(".scenario-import-preview"))
+  );
+}
+
+function collectPickCandidates(): PickCandidate[] {
+  const candidates: PickCandidate[] = [
+    { object: defender, entity: { kind: "ship", shipId: activeShip.id }, worldRadius: 12 },
+  ];
+  if (fleetIntegration) {
+    for (const ship of fleetIntegration.force.ships.values()) {
+      if (!ship.alive || ship.id === fleetIntegration.flagshipId) continue;
+      candidates.push({ object: ship.model, entity: { kind: "ship", shipId: ship.id }, worldRadius: 10 });
     }
   }
-  if (e.key.toLowerCase() === "l" && fleetIntegration) {
-    const recent = fleetIntegration.recentPhysicalLaunches(12);
-    fleetLaunchCameraShipId = recent.at(-1)?.shipId ?? null;
-    fleetOverviewCamera = false;
-    cinematic = false;
+  if (enemyPlatform && !enemyPlatform.destroyed) {
+    candidates.push({ object: enemyPlatform.model, entity: { kind: "enemy-platform" }, worldRadius: 12 });
   }
-  if (e.key.toLowerCase() === "c") cinematic = !cinematic;
+  for (const aircraft of airCombat.aircraft) {
+    if (!aircraft.alive) continue;
+    candidates.push({
+      object: aircraft.model,
+      entity: { kind: "aircraft", aircraftId: aircraft.id, side: aircraft.side },
+      worldRadius: 4.5,
+    });
+  }
+  missiles.forEach((m, idx) => {
+    if (m.phase !== "destroyed" && m.mesh.visible) {
+      candidates.push({ object: m.mesh, entity: { kind: "missile", targetId: idx + 1 }, worldRadius: 3.5 });
+    }
+  });
+  return candidates;
+}
+
+function handleViewportPick(entity: PickEntity) {
+  if (entity.kind === "missile") {
+    selectRadarTrackById(String(entity.targetId));
+    return;
+  }
+  if (entity.kind === "aircraft") {
+    selectedAircraftId = entity.aircraftId;
+    cameraController.setMode({
+      kind: "aircraft-chase",
+      aircraftId: entity.aircraftId,
+      side: entity.side,
+    });
+    return;
+  }
+  if (entity.kind === "enemy-platform") {
+    cameraController.setMode({ kind: "enemy-platform" });
+    return;
+  }
+  if (entity.kind === "ship") {
+    const isFlagship = entity.shipId === activeShip.id || entity.shipId === fleetIntegration?.flagshipId;
+    cameraController.setMode({
+      kind: "ship-orbit",
+      shipId: isFlagship ? "defender" : entity.shipId,
+    });
+  }
+}
+
+createActionMap({
+  canvas,
+  cameraController,
+  isScenarioBriefingLocked: () => scenarioBriefingLocked,
+  isBlockingModalOpen,
+  isAnyModalOpen,
+  onEscape: () => {
+    if (placementMode) {
+      placementMode = false;
+      pickShip.textContent = "SET SHIP ON RADAR";
+      pickPlacement.textContent = "SET CENTER ON RADAR";
+      return true;
+    }
+    if (activePopover !== "none") {
+      commandBus.dispatch({ type: "hud/toggle-popover", popover: "none" });
+      return true;
+    }
+    if (activeMobileDrawer !== "none") {
+      commandBus.dispatch({ type: "hud/set-mobile-drawer", drawer: "none" });
+      return true;
+    }
+    return false;
+  },
+  onTogglePause: () => commandBus.dispatch({ type: "sim/toggle-pause" }),
+  onRequestRestart: () => commandBus.dispatch({ type: "sim/request-restart" }),
+  onCameraKey: (key) => {
+    const keyLower = key.toLowerCase();
+    if (key === "1") cameraController.setMode({ kind: "ship-orbit", shipId: "defender" });
+    else if (key === "2") cameraController.setMode({ kind: "tactical-standoff" });
+    else if (key === "3") cameraController.setMode({ kind: "tactical-midpoint" });
+    else if (key === "4") cameraController.setMode({ kind: "missile-chase", targetId: selectedTargetId });
+    else if (key === "5" && enemyPlatform) cameraController.setMode({ kind: "enemy-platform" });
+    else if (key === "6") {
+      selectedAircraftId = cycleAircraft(selectedAircraftId);
+      cameraController.setMode({ kind: "aircraft-chase", aircraftId: selectedAircraftId });
+    } else if (key === "7") {
+      selectedAircraftId = cycleAircraft(selectedAircraftId, "blue");
+      cameraController.setMode({ kind: "aircraft-chase", aircraftId: selectedAircraftId, side: "blue" });
+    } else if (key === "8") {
+      selectedAircraftId = cycleAircraft(selectedAircraftId, "red");
+      cameraController.setMode({ kind: "aircraft-chase", aircraftId: selectedAircraftId, side: "red" });
+    } else if (key === "9") {
+      selectedAircraftId = null;
+      cameraController.setMode({ kind: "air-overview" });
+    } else if (key === "0" && fleetIntegration) {
+      cameraController.toggleFleetOverview(true);
+    } else if (keyLower === "l" && fleetIntegration) {
+      const recent = fleetIntegration.recentPhysicalLaunches(12);
+      const launchShipId = recent.at(-1)?.shipId ?? null;
+      if (launchShipId) {
+        cameraController.setMode({ kind: "ship-orbit", shipId: launchShipId });
+      }
+    } else if (keyLower === "c") {
+      cameraController.toggleAutoOrbit();
+    } else if (keyLower === "t") {
+      cameraController.setMode({ kind: "top-down-tactical" });
+    } else if (keyLower === "f") {
+      const selected = missiles[selectedTargetId - 1];
+      const selectedAircraft = airCombat.aircraft.find((a) => a.id === selectedAircraftId && a.alive);
+      cameraController.focusSelected({
+        selectedAircraftId,
+        selectedAircraftSide: selectedAircraft?.side,
+        selectedTargetId,
+        hasVisibleSelectedMissile: Boolean(selected && selected.phase !== "destroyed" && selected.mesh.visible),
+        hasSelectedTrack: Boolean(combatPicture.trackForTarget(selectedTargetId)),
+      });
+    }
+  },
+  onCycleNetwork: () => {
+    // Handled by tactical-network-runtime window listener
+  },
+  onCycleTarget: () => commandBus.dispatch({ type: "combat/cycle-target" }),
+  onLaunchSam: () => commandBus.dispatch({ type: "combat/launch-sam" }),
+  onPick: (clientX, clientY) => {
+    const picked = viewportPicker.pick(clientX, clientY, canvas, camera, collectPickCandidates());
+    if (picked) handleViewportPick(picked);
+  },
 });

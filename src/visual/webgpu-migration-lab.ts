@@ -486,7 +486,12 @@ status.textContent = `WEBGPU NATIVE\nFFT OCEAN + BRUNETON SKY\nSTORAGE PARTICLES
     console.error("WebGPU lab initialization error:", error);
     canvas.dataset.backend = "ERROR";
     status.textContent = `WEBGPU LAB ERROR\n${message}`;
+    const { showWebGpuFallbackCard } = await import("./asset-viewer");
+    showWebGpuFallbackCard(message);
   }
 }
 
+void import("./asset-viewer").then(({ mountViewerShell }) => {
+  mountViewerShell({ activePage: "webgpu" });
+});
 void startWebGpuLab();

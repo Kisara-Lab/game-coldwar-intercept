@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { buildLongBeach } from "../models/long-beach.js";
 import { buildTiconderoga } from "../models/ticonderoga.js";
 import { MOSKVA } from "../platforms/models/moskva.js";
+import { mountViewerShell } from "../visual/asset-viewer.js";
 
 type GalleryPlatformId = "cgn-9" | "cg-57" | "project-1164";
 type GalleryQuality = "ultra" | "high" | "standard";
@@ -40,6 +41,19 @@ const requestedPlatform = params.get("platform") as GalleryPlatformId | null;
 const platformId = requestedPlatform && platforms[requestedPlatform]
   ? requestedPlatform
   : "cgn-9";
+mountViewerShell({
+  activePage: "surface",
+  items: (Object.keys(platforms) as GalleryPlatformId[]).map((id) => ({
+    id,
+    label: platforms[id].name,
+  })),
+  selectedId: platformId,
+  onSelect: (nextId) => {
+    const nextParams = new URLSearchParams(location.search);
+    nextParams.set("platform", nextId);
+    location.search = nextParams.toString();
+  },
+});
 const requestedQuality = params.get("quality") as GalleryQuality | null;
 const quality: GalleryQuality = requestedQuality === "high" || requestedQuality === "standard"
   ? requestedQuality

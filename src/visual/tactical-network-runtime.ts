@@ -5,20 +5,26 @@ import type { SovietC2Observation, SovietC2NodeView } from "../soviet-c2/observa
 import type { FleetObservation } from "../fleet/observability.js";
 import { fleetVisualCommands } from "../fleet/visuals.js";
 
+import type { NetworkViewMode } from "../ui/contracts.js";
+
 export interface TacticalNetworkRuntime {
   readonly visible:boolean;
+  readonly mode:NetworkViewMode;
+  setMode(mode:NetworkViewMode):void;
+  toggle():void;
+  cycleFilter():void;
   update(time:number):void;
   writeDiagnostics(canvas:HTMLCanvasElement):void;
   dispose():void;
 }
-interface Options {scene:THREE.Scene;parent:HTMLElement;observation:()=>TacticalNetworkObservation;sovietObservation?:()=>SovietC2Observation;fleetObservation?:()=>FleetObservation|undefined;}
-type ViewMode="off"|"all"|"link11"|"link16"|"soviet";
+interface Options {scene:THREE.Scene;parent:HTMLElement;observation:()=>TacticalNetworkObservation;sovietObservation?:()=>SovietC2Observation;fleetObservation?:()=>FleetObservation|undefined;onVisibilityChange?:(visible:boolean,mode:NetworkViewMode)=>void;}
+type ViewMode=NetworkViewMode;
 const COLORS={link11:0xe4aa54,link16:0x42d7e8,soviet:0xe85f4c,sovietArea:0xffa34f,gci:0xd85cff},clamp=THREE.MathUtils.clamp;
 
 export function createTacticalNetworkRuntime(options:Options):TacticalNetworkRuntime {
   const group=new THREE.Group();group.name="tactical-network-observer";group.renderOrder=900;options.scene.add(group);
   const panel=document.createElement("aside");panel.className="network-observer";
-  panel.innerHTML='<header><b>TACTICAL NETWORK</b><span>N TOGGLE / SHIFT+N FILTER</span></header><div class="network-summary"></div><div class="network-events"></div>';
+  panel.innerHTML='<header><b>TACTICAL NETWORK</b><span>N TOGGLE / SHIFT+N FILTER</span></header><div class="network-filter-pills" role="group" aria-label="Network filter"><button type="button" data-network-mode="all" aria-pressed="false">ALL</button><button type="button" data-network-mode="link11" aria-pressed="false">L11</button><button type="button" data-network-mode="link16" aria-pressed="false">L16</button><button type="button" data-network-mode="cec" aria-pressed="false">CEC</button><button type="button" data-network-mode="soviet" aria-pressed="false">SOVIET</button></div><div class="network-summary"></div><div class="network-events"></div>';
   options.parent.append(panel);
   let mode:ViewMode="off",lastMode:Exclude<ViewMode,"off">="all",lastBuild=-Infinity,lastObservation=options.observation(),lastSovietObservation=options.sovietObservation?.(),lastFleetObservation=options.fleetObservation?.();
 
@@ -50,7 +56,7 @@ export function createTacticalNetworkRuntime(options:Options):TacticalNetworkRun
       }
     }
   }
-  function rebuild(time:number){clearGroup();const observation=lastObservation,accepts=(network:string)=>mode==="all"||mode===network;
+  function rebuild(time:number){clearGroup();const observation=lastObservation,accepts=(network:string)=>mode==="all"||mode==="cec"||mode===network;
     const visibleNodes=observation.nodes.filter(node=>accepts(node.network)),nodes=new Map(visibleNodes.map(node=>[`${node.network}:${node.id}`,node]));
     for(const node of visibleNodes)nodeMarker(node);
     const activities=observation.activities.filter(event=>accepts(event.network));
@@ -84,10 +90,14 @@ export function createTacticalNetworkRuntime(options:Options):TacticalNetworkRun
       ? (lastSovietObservation?.events.slice(-6).reverse().map(event=>`<p><time>${event.time.toFixed(1)}</time><b>SOVIET ${escapeHtml(event.layer.toUpperCase())}</b> ${escapeHtml(event.text)}</p>`).join("")||"<p>NO SOVIET C2 TRAFFIC</p>")
       : (o.activities.slice(-6).reverse().map(event=>`<p><time>${event.time.toFixed(1)}</time><b>${escapeHtml(event.network.toUpperCase())}</b> ${escapeHtml(event.kind.toUpperCase())} ${escapeHtml(event.senderId)}${event.recipientId?` -> ${escapeHtml(event.recipientId)}`:""}${event.trackId?` / ${escapeHtml(event.trackId)}`:""}</p>`).join("")||"<p>NO NETWORK TRAFFIC</p>")+
         (lastFleetObservation?.assignments.slice(0,4).map(task=>`<p class="fleet-task"><time>${task.weaponsAway}</time><b>${escapeHtml(task.shooterId)}</b> ${escapeHtml(task.weapon)} / ${escapeHtml(task.targetId)} / ${escapeHtml(task.status.toUpperCase())}</p>`).join("")||"");}
-  function applyMode(next:ViewMode){mode=next;if(next!=="off")lastMode=next;group.visible=next!=="off";panel.classList.toggle("visible",next!=="off");lastBuild=-Infinity;}
-  const onKey=(event:KeyboardEvent)=>{if(isTypingTarget(event)||event.key.toLowerCase()!=="n"||event.repeat)return;if(event.shiftKey){const modes:ViewMode[]=["link11","link16","soviet","all","off"];applyMode(modes[(modes.indexOf(mode)+1)%modes.length]);}else applyMode(mode==="off"?lastMode:"off");};
+  function syncFilterButtons(){panel.querySelectorAll<HTMLButtonElement>("[data-network-mode]").forEach(btn=>{btn.setAttribute("aria-pressed",String(btn.dataset.networkMode===mode));});}
+  function applyMode(next:ViewMode){mode=next;if(next!=="off")lastMode=next;group.visible=next!=="off";panel.classList.toggle("visible",next!=="off");syncFilterButtons();lastBuild=-Infinity;options.onVisibilityChange?.(next!=="off",next);}
+  function toggle(){applyMode(mode==="off"?lastMode:"off");}
+  function cycleFilter(){const modes:ViewMode[]=["link11","link16","soviet","all","off"];applyMode(modes[(modes.indexOf(mode)+1)%modes.length]);}
+  panel.querySelectorAll<HTMLButtonElement>("[data-network-mode]").forEach(btn=>btn.addEventListener("click",()=>{const next=btn.dataset.networkMode as ViewMode|undefined;if(next)applyMode(next);}));
+  const onKey=(event:KeyboardEvent)=>{if(isTypingTarget(event)||event.key.toLowerCase()!=="n"||event.repeat)return;if(event.shiftKey)cycleFilter();else toggle();};
   addEventListener("keydown",onKey);
-  return {get visible(){return mode!=="off";},update(time){lastObservation=options.observation();lastSovietObservation=options.sovietObservation?.();lastFleetObservation=options.fleetObservation?.();if(time-lastBuild>=.12){lastBuild=time;rebuild(time);updatePanel();}},
+  return {get visible(){return mode!=="off";},get mode(){return mode;},setMode(next){applyMode(next);},toggle,cycleFilter,update(time){lastObservation=options.observation();lastSovietObservation=options.sovietObservation?.();lastFleetObservation=options.fleetObservation?.();if(time-lastBuild>=.12){lastBuild=time;rebuild(time);updatePanel();}},
     writeDiagnostics(canvas){canvas.dataset.networkObserver=String(mode!=="off");canvas.dataset.networkObserverMode=mode;canvas.dataset.networkObserverNodes=String(lastObservation.nodes.length);canvas.dataset.networkObserverTracks=String(lastObservation.tracks.length);canvas.dataset.networkObserverActivities=String(lastObservation.activities.length);canvas.dataset.networkObserverSovietNodes=String(lastSovietObservation?.nodes.length??0);canvas.dataset.networkObserverSovietCommands=String(lastSovietObservation?.gciCommands.length??0);canvas.dataset.networkObserverSovietAreas=String(lastSovietObservation?.maritimeAreas.length??0);canvas.dataset.networkObserverSovietOrders=String(lastSovietObservation?.fleetOrders.length??0);canvas.dataset.networkObserverSovietSalvos=String(lastSovietObservation?.salvoAssignments.length??0);canvas.dataset.networkObserverFleetShips=String(lastFleetObservation?.members.length??0);canvas.dataset.networkObserverFleetAssignments=String(lastFleetObservation?.assignments.length??0);canvas.dataset.networkObserverFleetWeaponsAway=String(lastFleetObservation?.assignments.reduce((sum,task)=>sum+task.weaponsAway,0)??0);canvas.dataset.networkObserverObjects=String(group.children.length);},
     dispose(){removeEventListener("keydown",onKey);clearGroup();options.scene.remove(group);panel.remove();}};
 }

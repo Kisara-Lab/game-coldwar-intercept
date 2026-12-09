@@ -9,6 +9,7 @@ const formatTime = (seconds: number) => `${Math.floor(seconds / 60).toString().p
 
 export interface ScenarioGuidanceUiOptions {
   parent?: HTMLElement;
+  hudParent?: HTMLElement;
   onModeChange?: (mode: ScenarioGuidanceMode) => void;
   onFocus?: (focus: GuidanceFocus) => void;
   onDismissCue?: () => void;
@@ -38,6 +39,8 @@ export class ScenarioGuidanceUi {
   private renderedCueKey = "";
   private activeFocus: GuidanceFocus | undefined;
   private previousFocus: HTMLElement | null = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  private readonly abortController = new AbortController();
+  private disposed = false;
   private readonly onKeyDown = (event: KeyboardEvent) => {
     if (!this.briefingOpen) return;
     if (event.key === "Escape") {
@@ -92,8 +95,9 @@ export class ScenarioGuidanceUi {
     this.hudContact = this.hud.querySelector("[data-contact]")!;
     this.hudMode = this.hud.querySelector("[data-runtime-mode]")!;
     this.hudMode.value = this.mode;
-    this.hudMode.addEventListener("change", () => this.setMode(this.hudMode.value as ScenarioGuidanceMode));
-    this.hud.querySelector<HTMLElement>("[data-runtime-score]")?.addEventListener("click", () => this.toggleScore());
+    const { signal } = this.abortController;
+    this.hudMode.addEventListener("change", () => this.setMode(this.hudMode.value as ScenarioGuidanceMode), { signal });
+    this.hud.querySelector<HTMLElement>("[data-runtime-score]")?.addEventListener("click", () => this.toggleScore(), { signal });
     this.cue.addEventListener("click", (event) => {
       const target = event.target as HTMLElement;
       if (target.closest("[data-focus]") && this.activeFocus) this.options.onFocus?.(this.activeFocus);
@@ -102,10 +106,13 @@ export class ScenarioGuidanceUi {
         this.renderedCueKey = "";
         this.options.onDismissCue?.();
       }
-    });
+    }, { signal });
     (options.parent ?? document.body).append(this.root);
+    if (options.hudParent) {
+      options.hudParent.append(this.hud);
+    }
     this.renderBriefing();
-    document.addEventListener("keydown", this.onKeyDown);
+    document.addEventListener("keydown", this.onKeyDown, { signal });
     this.options.onModalLockChange?.(true);
     (this.briefing.querySelector<HTMLElement>("[data-begin]") ?? this.briefing).focus();
   }
@@ -120,15 +127,18 @@ export class ScenarioGuidanceUi {
   getMode() { return this.mode; }
 
   setMode(mode: ScenarioGuidanceMode) {
+    if (this.disposed) return;
     this.mode = mode;
     this.hudMode.value = mode;
+    const briefingMode = this.briefing.querySelector<HTMLSelectElement>("[data-mode]");
+    if (briefingMode && briefingMode.value !== mode) briefingMode.value = mode;
     try { localStorage.setItem(STORAGE_KEY, mode); } catch { /* storage can be unavailable */ }
     this.options.onModeChange?.(mode);
-    this.renderBriefing();
     if (mode === "off") this.cue.classList.remove("visible");
   }
 
   update(snapshot: ScenarioGuidanceSnapshot, phaseLabel: string, platformTask = "OBSERVE JOINT OPERATIONS") {
+    if (this.disposed) return;
     const window = this.scenario.guidance.estimatedContactWindow;
     const contact = window
       ? snapshot.scenarioTime < window[0] ? `CONTACT ${formatTime(window[0])}-${formatTime(window[1])}`
@@ -197,10 +207,23 @@ export class ScenarioGuidanceUi {
   }
 
   destroy() {
-    document.removeEventListener("keydown", this.onKeyDown);
-    if (this.briefingOpen) this.options.onModalLockChange?.(false);
+    if (this.disposed) return;
+    this.disposed = true;
+    const wasBriefingOpen = this.briefingOpen;
     this.briefingOpen = false;
+    this.dossierOpen = false;
+    this.activeFocus = undefined;
+    this.abortController.abort();
+    if (wasBriefingOpen) {
+      this.options.onModalLockChange?.(false);
+      if (this.previousFocus?.isConnected) this.previousFocus.focus();
+    }
+    this.hud.remove();
     this.root.remove();
+  }
+
+  dispose(): void {
+    this.destroy();
   }
 
   private renderBriefing() {
@@ -212,20 +235,21 @@ export class ScenarioGuidanceUi {
     const theme = this.scenario.guidance.soundtrack?.theme;
     const themeButton = theme ? `<button type="button" data-theme-toggle class="${this.themePlaying ? "playing" : ""}" aria-pressed="${this.themePlaying}"><b>${this.themePlaying ? "PAUSE THEME" : "PLAY THEME"}</b><small>${this.escape(theme.title)} / ${formatTime(theme.durationSeconds)}</small></button>` : "";
     this.briefing.innerHTML = `<header><div><small>${this.escape(this.scenario.metadata.region)} / ${this.scenario.metadata.year}</small><h2 id="scenario-briefing-title">${this.escape(this.scenario.metadata.title)}</h2><p>${this.escape(this.scenario.metadata.subtitle ?? this.scenario.metadata.description)}</p></div><span class="scenario-source ${this.scenario.metadata.builtIn ? "built-in" : "imported"}">${sourceBadge}</span></header><div class="scenario-briefing-layout"><main>${this.renderTheaterMap()}<div class="scenario-briefing-grid">${section("STRATEGIC BACKGROUND", briefing.strategicBackground)}${section("SCENARIO FEATURES", briefing.features)}${section("CONTROLS", briefing.controls)}</div></main><aside>${this.renderMissionCards()}${this.renderForceEstimate()}${this.renderTimeline()}${section("INTELLIGENCE NOTES", briefing.intelligenceEstimate)}</aside></div><footer><div class="scenario-seed"><small>SCENARIO SEED</small><b>${this.scenario.simulation.seed}</b><span>DETERMINISTIC / REPLAYABLE</span></div>${dossierButton}${themeButton}${scoreButton}<button type="button" data-regenerate>GENERATE NEW SITUATION</button><label>GUIDANCE <select data-mode>${MODES.map((mode) => `<option value="${mode}"${mode === this.mode ? " selected" : ""}>${modeLabel(mode)}</option>`).join("")}</select></label><button type="button" data-begin>BEGIN OBSERVATION</button></footer>${this.renderDossier()}`;
-    this.briefing.querySelector<HTMLSelectElement>("[data-mode]")?.addEventListener("change", (event) => this.setMode((event.currentTarget as HTMLSelectElement).value as ScenarioGuidanceMode));
-    this.briefing.querySelector<HTMLElement>("[data-begin]")?.addEventListener("click", () => this.closeBriefing());
-    this.briefing.querySelector<HTMLElement>("[data-dossier-open]")?.addEventListener("click", () => this.setDossierOpen(true));
-    this.briefing.querySelector<HTMLElement>("[data-dossier-close]")?.addEventListener("click", () => this.setDossierOpen(false));
-    this.briefing.querySelector<HTMLElement>("[data-score-toggle]")?.addEventListener("click", () => this.toggleScore());
-    this.briefing.querySelector<HTMLElement>("[data-theme-toggle]")?.addEventListener("click", () => void this.toggleTheme());
+    const { signal } = this.abortController;
+    this.briefing.querySelector<HTMLSelectElement>("[data-mode]")?.addEventListener("change", (event) => this.setMode((event.currentTarget as HTMLSelectElement).value as ScenarioGuidanceMode), { signal });
+    this.briefing.querySelector<HTMLElement>("[data-begin]")?.addEventListener("click", () => this.closeBriefing(), { signal });
+    this.briefing.querySelector<HTMLElement>("[data-dossier-open]")?.addEventListener("click", () => this.setDossierOpen(true), { signal });
+    this.briefing.querySelector<HTMLElement>("[data-dossier-close]")?.addEventListener("click", () => this.setDossierOpen(false), { signal });
+    this.briefing.querySelector<HTMLElement>("[data-score-toggle]")?.addEventListener("click", () => this.toggleScore(), { signal });
+    this.briefing.querySelector<HTMLElement>("[data-theme-toggle]")?.addEventListener("click", () => void this.toggleTheme(), { signal });
     this.briefing.querySelector<HTMLElement>(".scenario-dossier")?.addEventListener("click", (event) => {
       if (event.target === event.currentTarget) this.setDossierOpen(false);
-    });
+    }, { signal });
     this.briefing.querySelector<HTMLElement>("[data-regenerate]")?.addEventListener("click", () => {
       const values = new Uint32Array(1);
       crypto.getRandomValues(values);
       this.options.onRegenerateScenario?.(values[0] || this.scenario.simulation.seed + 1);
-    });
+    }, { signal });
     if (!this.briefingOpen) this.briefing.classList.add("closed");
   }
 

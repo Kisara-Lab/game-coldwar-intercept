@@ -14,6 +14,7 @@ import {
   applyDeclaredWingSweep,
   declaredWingSweepRange,
 } from "./variable-geometry.js";
+import { mountViewerShell } from "../visual/asset-viewer.js";
 
 type GalleryAircraftId = "F-14A" | "A-6E" | "MIG-29A" | "TU-16K" | "E-2C" | "TU-126";
 type GalleryView = "front" | "right" | "top" | "bottom" | "rear-quarter";
@@ -30,6 +31,19 @@ const factories: Record<GalleryAircraftId, () => THREE.Group> = {
 const params = new URLSearchParams(location.search);
 const requestedType = params.get("type") as GalleryAircraftId | null;
 const type = requestedType && factories[requestedType] ? requestedType : "F-14A";
+mountViewerShell({
+  activePage: "aircraft",
+  items: (Object.keys(factories) as GalleryAircraftId[]).map((id) => ({
+    id,
+    label: id,
+  })),
+  selectedId: type,
+  onSelect: (nextId) => {
+    const nextParams = new URLSearchParams(location.search);
+    nextParams.set("type", nextId);
+    location.search = nextParams.toString();
+  },
+});
 const quality = (params.get("quality") ?? "ultra") as AssetDetailQuality;
 const view = (params.get("view") ?? "rear-quarter") as GalleryView;
 const requestedSweepParam = params.get("sweep");

@@ -1,0 +1,118 @@
+/* Shared Standalone Gallery & WebGPU Lab Shell */
+
+.viewer-nav {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: rgba(6, 17, 22, 0.92);
+  border-bottom: 1px solid rgba(74, 192, 184, 0.42);
+  color: #d5edf0;
+  font: 600 12px/1.3 "Consolas", "SFMono-Regular", monospace;
+  letter-spacing: 0.06em;
+  backdrop-filter: blur(8px);
+}
+
+.viewer-nav-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.viewer-nav a {
+  color: #98b8bd;
+  text-decoration: none;
+  padding: 5px 10px;
+  border: 1px solid rgba(74, 192, 184, 0.25);
+  background: rgba(11, 40, 48, 0.65);
+}
+
+.viewer-nav a:hover,
+.viewer-nav a.active {
+  color: #e6fffe;
+  border-color: #4ac0b8;
+  background: rgba(20, 74, 84, 0.8);
+}
+
+.viewer-nav a.return-sim {
+  color: #66e2d5;
+  border-color: rgba(102, 226, 213, 0.6);
+}
+
+.viewer-toolbar {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 260px);
+  padding: 8px 12px;
+  background: rgba(6, 17, 22, 0.88);
+  border: 1px solid rgba(74, 192, 184, 0.42);
+  color: #d5edf0;
+  font: 600 12px/1.3 "Consolas", monospace;
+}
+
+.viewer-toolbar select,
+.viewer-toolbar input {
+  background: #0a252d;
+  border: 1px solid #315f63;
+  color: #d5edf0;
+  padding: 5px 8px;
+  font: inherit;
+}
+
+.viewer-has-shell #info,
+.viewer-has-shell #status {
+  top: 56px;
+}
+
+.webgpu-fallback-card {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(520px, calc(100vw - 32px));
+  height: fit-content;
+  z-index: 50;
+  padding: 22px 24px;
+  background: rgba(7, 22, 29, 0.96);
+  border: 1px solid #ef6454;
+  color: #e2f3f5;
+  font: 13px/1.5 "Consolas", monospace;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+}
+
+.webgpu-fallback-card h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  color: #fca5a5;
+  letter-spacing: 0.08em;
+}
+
+.webgpu-fallback-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.webgpu-fallback-actions a,
+.webgpu-fallback-actions button {
+  padding: 8px 14px;
+  border: 1px solid #4ac0b8;
+  background: #0b2830;
+  color: #d5edf0;
+  font: 700 12px/1.2 "Consolas", monospace;
+  text-decoration: none;
+  cursor: pointer;
+}

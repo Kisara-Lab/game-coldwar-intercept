@@ -20,6 +20,7 @@ export function normalizeScenarioDocument(input: unknown): ScenarioDocument {
     routes: ordered(clone.routes), zones: ordered(clone.zones),
     timeline: [...clone.timeline].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id)),
     objectives: ordered(clone.objectives),
+    triggers: ordered(clone.triggers ?? []),
     guidance: { ...clone.guidance, cues: ordered(clone.guidance.cues) },
   });
 }

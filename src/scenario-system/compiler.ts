@@ -50,6 +50,7 @@ export interface CompiledThreatWave {
   origin: THREE.Vector3;
   altitude: number;
   spread: number;
+  deferred?: boolean;
 }
 
 export interface CompiledScenarioRoute {

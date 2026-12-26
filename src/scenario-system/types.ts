@@ -21,6 +21,8 @@ export interface ScenarioSimulationConfig {
   sovietCommandEra: string;
   advancedAirAi: boolean;
   autoFire: boolean;
+  /** Deterministic random failure rate in [0, 1]. Defaults to 0 (off). */
+  failureRate?: number;
 }
 
 export interface ScenarioEnvironmentConfig {
@@ -116,6 +118,7 @@ export interface ScenarioThreatWaveDefinition {
   origin: ScenarioVec3;
   altitude: number;
   spread: number;
+  deferred?: boolean;
 }
 
 export type ScenarioForceDefinition = ScenarioShipDefinition | ScenarioAirFormationDefinition;
@@ -233,6 +236,41 @@ export interface ScenarioGuidanceDefinition {
   cues: readonly ScenarioGuidanceCue[];
 }
 
+export type ScenarioTriggerKind = "mission-start" | "once" | "repetitive";
+
+export type ScenarioTriggerCondition =
+  | GuidanceTrigger
+  | { type: "unit-in-zone"; unitId: string; zoneId: string; mode: "inside" | "outside" }
+  | { type: "flag"; flag: string; op: "equals" | "gte" | "lte" | "truthy" | "falsy"; value?: number };
+
+export type ScenarioTriggerAction =
+  | { type: "flag"; flag: string; op: "set" | "inc" | "clear"; value?: number }
+  | {
+      type: "guidance-cue";
+      title: string;
+      message: string;
+      level?: GuidanceLevel;
+      category?: ScenarioGuidanceCue["category"];
+      focus?: GuidanceFocus;
+      expiresAfter?: number;
+    }
+  | { type: "objective-state"; objectiveId: string; state: "active" | "complete" | "failed" }
+  | { type: "command-message"; commandMessageId: string }
+  | { type: "space-weather-phase"; phase: string }
+  | { type: "comms-window"; strength: number; durationSeconds: number }
+  | { type: "unit-state"; unitId: string; radarState?: "active" | "silent"; ecmEnabled?: boolean }
+  | { type: "activate-threat-wave"; waveId: string };
+
+export interface ScenarioTriggerDefinition {
+  id: string;
+  name?: string;
+  kind: ScenarioTriggerKind;
+  enabled?: boolean;
+  cooldownSeconds?: number;
+  conditions: readonly ScenarioTriggerCondition[];
+  actions: readonly ScenarioTriggerAction[];
+}
+
 export interface ScenarioDocument {
   schemaVersion: 1;
   id: string;
@@ -247,6 +285,7 @@ export interface ScenarioDocument {
   zones: readonly ScenarioZoneDefinition[];
   timeline: readonly ScenarioTimelineEvent[];
   objectives: readonly ScenarioObjectiveDefinition[];
+  triggers?: readonly ScenarioTriggerDefinition[];
   guidance: ScenarioGuidanceDefinition;
 }
 

@@ -18,6 +18,7 @@ export default defineConfig({
         aircraftGallery: fileURLToPath(new URL("./aircraft-gallery.html", import.meta.url)),
         surfaceGallery: fileURLToPath(new URL("./surface-gallery.html", import.meta.url)),
         webgpuLab: fileURLToPath(new URL("./webgpu-lab.html", import.meta.url)),
+        scenarioEditor: fileURLToPath(new URL("./scenario-editor.html", import.meta.url)),
       },
     },
   },

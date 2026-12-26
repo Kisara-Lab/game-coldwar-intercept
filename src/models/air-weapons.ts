@@ -23,6 +23,8 @@ const PROFILES: Record<AirWeaponId, WeaponVisualProfile> = {
   "AIM-54A": { length: 2.65, radius: .19, noseLength: .56, foreFinSpan: .54, aftFinSpan: .72, wingChord: .48, bodyColor: 0xe6e1d3, bandColor: 0xd4a735, planform: "long-chord", mountedScale:.757 },
   "AIM-54X-CEC": { length: 2.7, radius: .19, noseLength: .56, foreFinSpan: .54, aftFinSpan: .72, wingChord: .48, bodyColor: 0xcfd8e6, bandColor: 0x4c83c3, planform: "long-chord", mountedScale:.757 },
   "AIM-7F": { length: 2.12, radius: .135, noseLength: .48, foreFinSpan: .42, aftFinSpan: .56, wingChord: .38, bodyColor: 0xe9e6da, bandColor: 0x8b5a2b, planform: "cruciform", mountedScale:.863 },
+  "AIM-9B": { length: 1.48, radius: .082, noseLength: .26, foreFinSpan: .21, aftFinSpan: .38, wingChord: .23, bodyColor: 0xe6e6e0, bandColor: 0xb8860b, planform: "cruciform", mountedScale:.92 },
+  "AIM-9E": { length: 1.51, radius: .085, noseLength: .29, foreFinSpan: .23, aftFinSpan: .40, wingChord: .24, bodyColor: 0xdeded6, bandColor: 0x6b6b5c, planform: "cruciform", mountedScale:.922 },
   "AIM-9L": { length: 1.55, radius: .09, noseLength: .31, foreFinSpan: .25, aftFinSpan: .42, wingChord: .26, bodyColor: 0xd7d8d1, bandColor: 0x4f4b3f, planform: "cruciform", mountedScale:.926 },
   "R-27R": { length: 2.35, radius: .16, noseLength: .5, foreFinSpan: .58, aftFinSpan: .68, wingChord: .52, bodyColor: 0xe7e7df, bandColor: 0xa74232, planform: "long-chord", mountedScale:.868 },
   "R-73": { length: 1.58, radius: .105, noseLength: .3, foreFinSpan: .28, aftFinSpan: .44, wingChord: .28, bodyColor: 0xe2e2d8, bandColor: 0x6d4935, planform: "cruciform", mountedScale:.918 },

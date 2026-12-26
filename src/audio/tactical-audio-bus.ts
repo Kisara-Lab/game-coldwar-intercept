@@ -7,6 +7,8 @@ export type TacticalSfxKind =
   | "chaff"
   | "intercept"
   | "impact"
+  | "ciws-burst"
+  | "thunder"
   | "ui-click";
 
 const SFX_COOLDOWN_MS: Record<TacticalSfxKind, number> = {
@@ -16,6 +18,8 @@ const SFX_COOLDOWN_MS: Record<TacticalSfxKind, number> = {
   chaff: 250,
   intercept: 220,
   impact: 220,
+  "ciws-burst": 320,
+  thunder: 4200,
   "ui-click": 60,
 };
 
@@ -227,6 +231,28 @@ export class TacticalAudioBus {
         osc.start(t);
         osc.stop(t + 0.39);
         break;
+      case "ciws-burst": {
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(78, t);
+        osc.frequency.setValueAtTime(86, t + 0.08);
+        osc.frequency.setValueAtTime(74, t + 0.16);
+        gain.gain.setValueAtTime(0.11, t);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+        osc.start(t);
+        osc.stop(t + 0.25);
+        break;
+      }
+      case "thunder": {
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(62, t);
+        osc.frequency.exponentialRampToValueAtTime(28, t + 1.35);
+        gain.gain.setValueAtTime(0.01, t);
+        gain.gain.linearRampToValueAtTime(0.14, t + 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 1.45);
+        osc.start(t);
+        osc.stop(t + 1.5);
+        break;
+      }
     }
   }
 

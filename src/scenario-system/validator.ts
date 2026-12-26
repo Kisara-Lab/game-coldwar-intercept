@@ -92,6 +92,7 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (!text(document.simulation.sovietCommandEra) || !(document.simulation.sovietCommandEra in SOVIET_COMMAND_ERAS)) fail("simulation.sovietCommandEra", "Unknown Soviet command era");
     if (typeof document.simulation.advancedAirAi !== "boolean") fail("simulation.advancedAirAi", "advancedAirAi must be boolean");
     if (typeof document.simulation.autoFire !== "boolean") fail("simulation.autoFire", "autoFire must be boolean");
+    if (document.simulation.failureRate !== undefined && (!finite(document.simulation.failureRate) || Number(document.simulation.failureRate) < 0 || Number(document.simulation.failureRate) > 1)) fail("simulation.failureRate", "failureRate must be finite and in 0..1");
   }
 
   if (!record(document.environment)) fail("environment", "Environment config is required");
@@ -286,6 +287,7 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (!finiteVec3(wave.origin)) fail(`${path}.origin`, "Origin must be a finite three-number tuple");
     if (!finite(wave.altitude) || wave.altitude < 0) fail(`${path}.altitude`, "Altitude must be non-negative");
     if (!finite(wave.spread) || wave.spread < 0) fail(`${path}.spread`, "Spread must be non-negative");
+    if (wave.deferred !== undefined && typeof wave.deferred !== "boolean") fail(`${path}.deferred`, "deferred must be boolean");
   });
   forces.forEach((force, index) => {
     if (record(force) && force.protectedFormationId !== undefined && (!text(force.protectedFormationId) || !entityIds.has(force.protectedFormationId))) fail(`forces[${index}].protectedFormationId`, `Unknown protected formation ${String(force.protectedFormationId)}`);
@@ -380,6 +382,95 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     .sort((left, right) => Number(left.at) - Number(right.at));
   for (let index = 1; index < windows.length; index++)
     if (Number(windows[index].at) < Number(windows[index - 1].at) + Number(windows[index - 1].duration)) fail("timeline", "Communication windows must not overlap");
+
+  const triggers = document.triggers === undefined ? [] : (Array.isArray(document.triggers) ? document.triggers : []);
+  if (document.triggers !== undefined && !Array.isArray(document.triggers)) fail("triggers", "Triggers must be an array");
+  const triggerIds = new Set<string>();
+  const TRIGGER_KINDS = new Set(["mission-start", "once", "repetitive"]);
+  const FLAG_OPS = new Set(["equals", "gte", "lte", "truthy", "falsy"]);
+  const FLAG_ACTION_OPS = new Set(["set", "inc", "clear"]);
+  const EXTENDED_COND_TYPES = new Set([...TRIGGER_TYPES, "unit-in-zone", "flag"]);
+  const ACTION_TYPES = new Set(["flag", "guidance-cue", "objective-state", "command-message", "space-weather-phase", "comms-window", "unit-state", "activate-threat-wave"]);
+  triggers.forEach((trigger, index) => {
+    const path = `triggers[${index}]`;
+    if (!record(trigger)) return fail(path, "Trigger must be an object");
+    if (!text(trigger.id)) fail(`${path}.id`, "Trigger id is required");
+    else if (triggerIds.has(trigger.id)) fail(`${path}.id`, `Duplicate trigger id ${trigger.id}`);
+    else triggerIds.add(trigger.id);
+    if (!TRIGGER_KINDS.has(String(trigger.kind))) fail(`${path}.kind`, "Unknown trigger kind");
+    if (trigger.enabled !== undefined && typeof trigger.enabled !== "boolean") fail(`${path}.enabled`, "enabled must be boolean");
+    if (trigger.cooldownSeconds !== undefined && (!finite(trigger.cooldownSeconds) || Number(trigger.cooldownSeconds) < 0)) fail(`${path}.cooldownSeconds`, "cooldownSeconds must be non-negative");
+    if (!Array.isArray(trigger.conditions)) fail(`${path}.conditions`, "Conditions must be an array");
+    else {
+      if (trigger.kind !== "mission-start" && trigger.conditions.length === 0) fail(`${path}.conditions`, "Non-mission-start trigger requires at least one condition");
+      trigger.conditions.forEach((cond, cIdx) => {
+        const cp = `${path}.conditions[${cIdx}]`;
+        if (!record(cond) || !EXTENDED_COND_TYPES.has(String(cond.type))) return fail(cp, "Unknown trigger condition type");
+        if (cond.type === "time" && (!finite(cond.at) || cond.at < 0)) fail(`${cp}.at`, "Trigger time must be non-negative");
+        if (cond.type === "space-weather-phase" && !WEATHER_PHASES.has(String(cond.phase))) fail(`${cp}.phase`, "Unknown weather phase");
+        if (cond.type === "network-state") {
+          if (!SIDES.has(String(cond.side))) fail(`${cp}.side`, "Unknown network-state side");
+          if (!["degraded", "disconnected", "recovering"].includes(String(cond.state))) fail(`${cp}.state`, "Unknown network-state value");
+        }
+        if (cond.type === "platform-lost-comms" && (!text(cond.platformId) || !entityIds.has(cond.platformId))) fail(`${cp}.platformId`, "Unknown platform");
+        if (cond.type === "confirmed-track") {
+          if (!SIDES.has(String(cond.side))) fail(`${cp}.side`, "Unknown confirmed-track side");
+          if (!["aircraft", "ship", "missile"].includes(String(cond.classification))) fail(`${cp}.classification`, "Unknown confirmed-track classification");
+        }
+        if (cond.type === "weapon-launch") {
+          if (cond.side !== undefined && !SIDES.has(String(cond.side))) fail(`${cp}.side`, "Unknown weapon-launch side");
+          if (cond.platformId !== undefined && (!text(cond.platformId) || !entityIds.has(cond.platformId))) fail(`${cp}.platformId`, "Unknown weapon-launch platform");
+        }
+        if (cond.type === "objective-state") {
+          if (!text(cond.objectiveId) || !objectiveIds.has(cond.objectiveId)) fail(`${cp}.objectiveId`, "Unknown objective");
+          if (!["active", "complete", "failed"].includes(String(cond.state))) fail(`${cp}.state`, "Unknown objective state");
+        }
+        if (cond.type === "inactivity" && (!finite(cond.seconds) || cond.seconds <= 0)) fail(`${cp}.seconds`, "Inactivity must be positive");
+        if (cond.type === "unit-in-zone") {
+          if (!text(cond.unitId) || !entityIds.has(cond.unitId)) fail(`${cp}.unitId`, "Unknown unit");
+          if (!text(cond.zoneId) || !zoneIds.has(cond.zoneId)) fail(`${cp}.zoneId`, "Unknown zone");
+          if (cond.mode !== "inside" && cond.mode !== "outside") fail(`${cp}.mode`, "mode must be inside or outside");
+        }
+        if (cond.type === "flag") {
+          if (!text(cond.flag)) fail(`${cp}.flag`, "Flag name is required");
+          if (!FLAG_OPS.has(String(cond.op))) fail(`${cp}.op`, "Unknown flag operator");
+          if (["equals", "gte", "lte"].includes(String(cond.op)) && cond.value !== undefined && !finite(cond.value)) fail(`${cp}.value`, "Flag value must be finite");
+        }
+      });
+    }
+    if (!Array.isArray(trigger.actions) || trigger.actions.length === 0) fail(`${path}.actions`, "Trigger requires at least one action");
+    else trigger.actions.forEach((act, aIdx) => {
+      const ap = `${path}.actions[${aIdx}]`;
+      if (!record(act) || !ACTION_TYPES.has(String(act.type))) return fail(ap, "Unknown trigger action type");
+      if (act.type === "flag") {
+        if (!text(act.flag)) fail(`${ap}.flag`, "Flag name is required");
+        if (!FLAG_ACTION_OPS.has(String(act.op))) fail(`${ap}.op`, "Unknown flag action op");
+        if (act.value !== undefined && !finite(act.value)) fail(`${ap}.value`, "Flag value must be finite");
+      }
+      if (act.type === "guidance-cue") {
+        if (!text(act.title) || !text(act.message)) fail(ap, "Cue action requires title and message");
+        if (act.level !== undefined && !GUIDANCE_LEVELS.has(String(act.level))) fail(`${ap}.level`, "Unknown guidance level");
+        if (act.category !== undefined && !GUIDANCE_CATEGORIES.has(String(act.category))) fail(`${ap}.category`, "Unknown cue category");
+        if (act.expiresAfter !== undefined && (!finite(act.expiresAfter) || Number(act.expiresAfter) <= 0)) fail(`${ap}.expiresAfter`, "expiresAfter must be positive");
+      }
+      if (act.type === "objective-state") {
+        if (!text(act.objectiveId) || !objectiveIds.has(act.objectiveId)) fail(`${ap}.objectiveId`, "Unknown objective");
+        if (!["active", "complete", "failed"].includes(String(act.state))) fail(`${ap}.state`, "Unknown objective state");
+      }
+      if (act.type === "command-message" && (!text(act.commandMessageId) || !commandIds.has(act.commandMessageId))) fail(`${ap}.commandMessageId`, "Unknown command message");
+      if (act.type === "space-weather-phase" && !WEATHER_PHASES.has(String(act.phase))) fail(`${ap}.phase`, "Unknown weather phase");
+      if (act.type === "comms-window") {
+        if (!finite(act.strength) || Number(act.strength) <= 0 || Number(act.strength) > 1) fail(`${ap}.strength`, "Comms window strength must be in (0, 1]");
+        if (!finite(act.durationSeconds) || Number(act.durationSeconds) <= 0) fail(`${ap}.durationSeconds`, "Comms window duration must be positive");
+      }
+      if (act.type === "unit-state") {
+        if (!text(act.unitId) || !entityIds.has(act.unitId)) fail(`${ap}.unitId`, "Unknown unit");
+        if (act.radarState !== undefined && act.radarState !== "active" && act.radarState !== "silent") fail(`${ap}.radarState`, "radarState must be active or silent");
+        if (act.ecmEnabled !== undefined && typeof act.ecmEnabled !== "boolean") fail(`${ap}.ecmEnabled`, "ecmEnabled must be boolean");
+      }
+      if (act.type === "activate-threat-wave" && (!text(act.waveId) || !waveIds.has(act.waveId))) fail(`${ap}.waveId`, "Unknown threat wave");
+    });
+  });
 
   if (!record(document.guidance)) fail("guidance", "Guidance definition is required");
   else {

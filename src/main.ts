@@ -180,8 +180,11 @@ import {
 import { BUILT_IN_SCENARIOS, copyBuiltInScenario, getBuiltInScenario } from "./scenario-system/catalog";
 import { compileScenario, type CompiledScenario } from "./scenario-system/compiler";
 import { ScenarioRuntime } from "./scenario-system/runtime";
+import { ScenarioTriggerRuntime } from "./scenario-system/trigger-runtime";
 import { ScenarioGuidanceRuntime, type ScenarioGuidanceObservation } from "./scenario-system/guidance-runtime";
 import { importScenarioJson, exportScenarioJson } from "./scenario-system/import-export";
+import { normalizeScenarioDocument } from "./scenario-system/normalizer";
+import { loadValidatedDraft } from "./editor/storage";
 import type { GuidanceFocus, ScenarioDocument } from "./scenario-system/types";
 import { ScenarioSession } from "./scenario-system/session";
 import { ScenarioObjectiveRuntime } from "./scenario-system/objective-runtime";
@@ -219,7 +222,9 @@ import {
   resolveShot,
   threatScore,
 } from "./ship-defense/engagement-runtime";
-import { createCiwsTracer } from "./ship-defense/defense-visuals";
+import { createCiwsAirburst, createCiwsTracer } from "./ship-defense/defense-visuals";
+import { ThunderstormRuntime } from "./environment/thunderstorm-runtime";
+import { ScenarioFailureRuntime, resolveFailureRate } from "./scenario-system/failure-runtime";
 import {
   resolveEngagement,
   type EngagementRecord,
@@ -1248,6 +1253,12 @@ function launchInterceptor(
   launchShip?: ShipCombatantInstance,
   launchTrack?: ShipTrackEstimate,
 ) {
+  const misfire = failureRuntime.rollInstantFailure(
+    launchShip?.id ?? activeShip.hullNumber,
+    "misfire",
+    elapsed,
+    `${launcherLabel} ${weapon}`,
+  );
   const er = weapon === "SM-2ER",
     sm2 = weapon === "SM-2MR" || er,
     g = createShipInterceptorModel(weapon);
@@ -1345,6 +1356,16 @@ function launchInterceptor(
   g.userData.launcherLabel = launcherLabel;
   g.userData.launchPoint = launchPoint;
   interceptors.push(interceptor);
+  if (misfire) {
+    flame.visible = false;
+    g.userData.misfired = true;
+    interceptor.datalinkValid = false;
+    interceptor.velocity.multiplyScalar(0.15);
+    interceptor.age = 999;
+    log(`FAILURE / ${misfire.detail}`);
+    aarEvents.push({ time: elapsed, category: "fire", text: `FAILURE / ${misfire.detail}` });
+    return interceptor;
+  }
   const launchRange =
     target.mesh.position.distanceTo(launchShip?.position ?? defender.position) / worldUnitsPerKm;
   log(
@@ -2429,6 +2450,13 @@ let fleetModeEnabled = false;
 let activeScenarioDocument: ScenarioDocument | null = null;
 let activeCompiledScenario: CompiledScenario | null = null;
 let activeScenarioRuntime: ScenarioRuntime | null = null;
+let activeTriggerRuntime: ScenarioTriggerRuntime | null = null;
+const activatedDeferredWaveIds = new Set<string>();
+const spawnedScenarioWaveIds = new Set<string>();
+let triggerWeatherPhaseOverride: { phase: import("./space-weather/types").SpaceWeatherPhase; setAt: number } | null = null;
+let triggerCommsWindowOverride: { endTime: number; strength: number } | null = null;
+let activeEditorDraftSlot: string | null = null;
+let pendingEditorDraftAutoStart = false;
 let activeSpaceWeather: SpaceWeatherTimelineRuntime | null = null;
 let activeSpaceWeatherSnapshot: SpaceWeatherSnapshot | null = null;
 let activeGuidanceRuntime: ScenarioGuidanceRuntime | null = null;
@@ -2448,6 +2476,12 @@ const hudCenterEl = document.querySelector("#hudCenter") as HTMLElement;
 const alertManager = new AlertManager(hudCenterEl);
 let activeAarPrecomputed: PrecomputedAarData | null = null;
 const lostCommsRuntime = new LostCommsRuntime();
+const thunderstormRuntime = new ThunderstormRuntime(scene);
+const failureRuntime = new ScenarioFailureRuntime();
+failureRuntime.configure(
+  resolveFailureRate(userSettings.failureRatePreset, userSettings.failureRateCustomPercent),
+  198601,
+);
 let lastGuidanceWeatherPhase = "";
 let lastGuidanceNetworkState = "";
 let lastScenarioCommsWindowOpen = false;
@@ -2565,7 +2599,10 @@ function rebuildFleetIntegration() {
       pkPenalty: incomingProfiles[target.threatType].ciwsPenalty,
       pkCap: incomingProfiles[target.threatType].ciwsPkCap,
     }),
-    createCiwsTracer: (target, origin) => createCiwsTracer(scene, target, origin),
+    createCiwsTracer: (target, origin) => {
+      createCiwsTracer(scene, target, origin, 150, { color: 0xffd27a, streaks: 6, spread: 1.5 });
+      tacticalAudioBus.playSfx("ciws-burst");
+    },
     log,
   });
   fleetIntegration.setPropagationZones(scenarioPropagationZones());
@@ -3645,7 +3682,7 @@ sandbox.insertBefore(scenarioField, sandbox.firstElementChild?.nextSibling ?? sa
 const scenarioInput = scenarioField.querySelector("select") as HTMLSelectElement;
 const scenarioIo = document.createElement("div");
 scenarioIo.className = "scenario-io-controls";
-scenarioIo.innerHTML = '<button type="button" data-import>IMPORT SCENARIO JSON</button><button type="button" data-copy>COPY BUILT-IN</button><button type="button" data-export>EXPORT SCENARIO JSON</button><input type="file" accept="application/json,.json" hidden>';
+scenarioIo.innerHTML = '<button type="button" data-import>IMPORT SCENARIO JSON</button><button type="button" data-copy>COPY BUILT-IN</button><button type="button" data-export>EXPORT SCENARIO JSON</button><button type="button" data-editor>SCENARIO EDITOR</button><input type="file" accept="application/json,.json" hidden>';
 sandbox.insertBefore(scenarioIo, scenarioField.nextSibling);
 const scenarioFileInput = scenarioIo.querySelector("input") as HTMLInputElement;
 
@@ -3710,8 +3747,27 @@ function applyScenarioToSandbox(compiled: CompiledScenario | null) {
   activeCompiledScenario = compiled;
   activeScenarioSession = compiled ? new ScenarioSession(compiled) : null;
   activeScenarioDocument = compiled?.document ?? null;
+  const brandEl = document.querySelector<HTMLElement>(".masthead .brand");
+  if (brandEl) {
+    if (compiled) {
+      const title = compiled.document.metadata.title.toUpperCase();
+      const region = compiled.document.metadata.region.toUpperCase();
+      brandEl.innerHTML = "";
+      brandEl.append(document.createTextNode(`${title} `));
+      const sep = document.createElement("span");
+      sep.textContent = "//";
+      brandEl.append(sep, document.createTextNode(` ${region}`));
+    } else {
+      brandEl.innerHTML = "FLEETEX 83-4 <span>//</span> NORTH ATLANTIC";
+    }
+  }
   if (!compiled) {
     activeScenarioRuntime = null;
+    activeTriggerRuntime = null;
+    activatedDeferredWaveIds.clear();
+    spawnedScenarioWaveIds.clear();
+    triggerWeatherPhaseOverride = null;
+    triggerCommsWindowOverride = null;
     activeSpaceWeather = null;
     activeSpaceWeatherSnapshot = null;
     activeGuidanceRuntime = null;
@@ -3749,7 +3805,7 @@ function applyScenarioToSandbox(compiled: CompiledScenario | null) {
     // surface ship whose physical slots do not accept the in-flight wave type.
     syncPlatformThreatOptions();
     (sandbox.querySelector("#sbType") as HTMLSelectElement).value = initialWave.threatId;
-    setNumberInput("#sbCount", initialWave.count);
+    setNumberInput("#sbCount", initialWave.deferred ? 0 : initialWave.count);
     setNumberInput("#sbInterval", initialWave.intervalSeconds);
     setNumberInput("#sbAltitude", initialWave.altitude);
     setNumberInput("#sbX", initialWave.origin.x);
@@ -3832,6 +3888,27 @@ scenarioIo.querySelector<HTMLElement>("[data-export]")!.onclick = () => {
   }
   downloadTextFile(exportScenarioJson(activeScenarioDocument), `${activeScenarioDocument.id}.scenario.json`);
 };
+scenarioIo.querySelector<HTMLElement>("[data-editor]")!.onclick = () => {
+  window.location.href = "./scenario-editor.html";
+};
+{
+  const editorDraftSlot = new URLSearchParams(window.location.search).get("scenarioDraft");
+  if (editorDraftSlot) {
+    const loaded = loadValidatedDraft(editorDraftSlot);
+    if ("error" in loaded) {
+      log(`EDITOR DRAFT REJECTED / ${loaded.error}`);
+    } else {
+      activeEditorDraftSlot = editorDraftSlot;
+      pendingEditorDraftAutoStart = true;
+      const normalized = normalizeScenarioDocument({ ...loaded.document, metadata: { ...loaded.document.metadata, builtIn: false } });
+      applyScenarioToSandbox(compileSelectedScenario(normalized));
+      selectUserScenario(normalized);
+      const kicker = sandbox.querySelector(".sandbox-kicker");
+      if (kicker) kicker.textContent = `EDITOR DRAFT // ${normalized.metadata.title.toUpperCase()}`;
+      log(`EDITOR DRAFT LOADED / ${normalized.id} / ${normalized.forces.length} FORCES / ${(normalized.threatWaves ?? []).length} WAVES / ${(normalized.triggers ?? []).length} TRIGGERS`);
+    }
+  }
+}
 
 function handleScenarioGuidanceFocus(focus: GuidanceFocus) {
   if (focus.kind === "network") {
@@ -3894,6 +3971,11 @@ function initializeActiveScenarioSystems() {
   activeGuidanceUi?.destroy();
   activeGuidanceUi = null;
   activeScenarioRuntime = activeScenarioDocument ? new ScenarioRuntime(activeScenarioDocument) : null;
+  activeTriggerRuntime = activeScenarioDocument ? new ScenarioTriggerRuntime(activeScenarioDocument) : null;
+  activatedDeferredWaveIds.clear();
+  spawnedScenarioWaveIds.clear();
+  triggerWeatherPhaseOverride = null;
+  triggerCommsWindowOverride = null;
   dynamicScore.configure(activeScenarioDocument?.guidance.soundtrack?.id);
   themeTrack.configure(activeScenarioDocument?.guidance.soundtrack?.theme?.file);
   activeObjectiveRuntime = activeScenarioDocument ? new ScenarioObjectiveRuntime(activeScenarioDocument.objectives) : null;
@@ -3913,6 +3995,12 @@ function initializeActiveScenarioSystems() {
     ? new ScenarioGuidanceRuntime(activeScenarioDocument.guidance, ScenarioGuidanceUi.loadMode())
     : null;
   lostCommsRuntime.reset();
+  failureRuntime.reset();
+  const effectiveFailureRate =
+    activeScenarioDocument?.simulation.failureRate !== undefined
+      ? activeScenarioDocument.simulation.failureRate
+      : resolveFailureRate(userSettings.failureRatePreset, userSettings.failureRateCustomPercent);
+  failureRuntime.configure(effectiveFailureRate, activeScenarioDocument?.simulation.seed ?? 198601);
   for (const force of activeScenarioDocument?.forces ?? []) {
     if (force.lostCommsDoctrineId)
       lostCommsRuntime.register(force.id, force.lostCommsDoctrineId as LostCommsDoctrineId, 0);
@@ -3937,6 +4025,10 @@ function initializeActiveScenarioSystems() {
     hudParent: hudRailLeft,
     scoreEnabled: dynamicScore.isEnabled(),
     themePlaying: themeTrack.isPlaying(),
+    onEditScenario: activeEditorDraftSlot
+      ? () => { window.location.href = `./scenario-editor.html?slot=${encodeURIComponent(activeEditorDraftSlot!)}`; }
+      : undefined,
+    editScenarioLabel: "← EDIT SCENARIO",
     onThemeToggle: async () => {
       const playing = await themeTrack.toggle();
       dynamicScore.setPreviewMuted(playing);
@@ -3983,6 +4075,7 @@ function initializeActiveScenarioSystems() {
 
 function observeScenarioGuidance(event: ScenarioGuidanceObservation) {
   activeGuidanceRuntime?.observe(event, elapsed);
+  activeTriggerRuntime?.observe(event, elapsed);
 }
 
 function scenarioTargetAlive(targetId: string) {
@@ -4003,11 +4096,210 @@ function finalizeScenarioObjectives() {
   finishMission(hullIntegrity > 0, "SCENARIO TIME COMPLETE / OBJECTIVES ASSESSED");
 }
 
+const TRIGGER_WEATHER_PROFILES: Readonly<Record<string, { intensity: number; hf: number; vhf: number; sat: number; gnss: number; noise: number; scint: number; mag: number }>> = {
+  quiet:            { intensity: 0.05, hf: 0.98, vhf: 0.99, sat: 0.98, gnss: 0.99, noise: 0.03, scint: 0.04, mag: 0.04 },
+  warning:          { intensity: 0.30, hf: 0.62, vhf: 0.82, sat: 0.72, gnss: 0.79, noise: 0.12, scint: 0.32, mag: 0.35 },
+  "solar-flare":    { intensity: 0.76, hf: 0.16, vhf: 0.38, sat: 0.18, gnss: 0.36, noise: 0.25, scint: 0.78, mag: 0.82 },
+  degrading:        { intensity: 0.91, hf: 0.06, vhf: 0.18, sat: 0.07, gnss: 0.19, noise: 0.34, scint: 0.91, mag: 0.95 },
+  "total-blackout": { intensity: 1.00, hf: 0.02, vhf: 0.07, sat: 0.03, gnss: 0.10, noise: 0.40, scint: 0.98, mag: 1.00 },
+  intermittent:     { intensity: 0.82, hf: 0.18, vhf: 0.31, sat: 0.16, gnss: 0.32, noise: 0.29, scint: 0.78, mag: 0.84 },
+  recovery:         { intensity: 0.25, hf: 0.76, vhf: 0.88, sat: 0.80, gnss: 0.86, noise: 0.09, scint: 0.24, mag: 0.26 },
+};
+
+function spawnScenarioThreatWave(wave: CompiledScenario["threatWaves"][number], baseTime: number): number {
+  if (spawnedScenarioWaveIds.has(wave.id)) return 0;
+  spawnedScenarioWaveIds.add(wave.id);
+  const kind = wave.threatId as EnemyType;
+  let launched = 0;
+  if (wave.source === "surface-platform" && enemyPlatform) {
+    const reservations = reservePlatformLaunches(enemyPlatform, kind, wave.count, baseTime, Math.max(0.2, wave.intervalSeconds));
+    for (const reservation of reservations) {
+      addMissile(reservationOrigin(reservation), kind, reservation.launchAt, reservation);
+      launched++;
+    }
+  } else {
+    for (let i = 0; i < wave.count; i++) {
+      const offset = wave.count === 1 ? 0 : (i / (wave.count - 1) - 0.5) * wave.spread;
+      const alt = incomingProfiles[kind]?.trajectory === "high-altitude"
+        ? Math.max(45, wave.altitude)
+        : Math.max(4, wave.altitude);
+      addMissile(new THREE.Vector3(wave.origin.x + offset, alt, wave.origin.z), kind, baseTime + i * wave.intervalSeconds);
+      launched++;
+    }
+  }
+  const msg = `SCENARIO WAVE SPAWNED / ${wave.id} / ${launched} x ${wave.threatId} / T+${baseTime.toFixed(1)}s`;
+  log(msg);
+  aarEvents.push({ time: elapsed, category: "system", text: msg });
+  return launched;
+}
+
+function applyTriggerWeatherOverrides(base: SpaceWeatherSnapshot | null, now: number): SpaceWeatherSnapshot | null {
+  let snap = base;
+  if (triggerWeatherPhaseOverride) {
+    const p = TRIGGER_WEATHER_PROFILES[triggerWeatherPhaseOverride.phase] ?? TRIGGER_WEATHER_PROFILES.quiet;
+    snap = {
+      presetId: base?.presetId ?? "scenario-quiet",
+      nextTransitionAt: base?.nextTransitionAt ?? null,
+      time: now,
+      phase: triggerWeatherPhaseOverride.phase,
+      intensity: p.intensity,
+      hfAvailability: p.hf,
+      vhfUhfReliability: p.vhf,
+      satelliteReliability: p.sat,
+      gnssQuality: p.gnss,
+      radarNoise: p.noise,
+      ionosphericScintillation: p.scint,
+      magneticDisturbance: p.mag,
+      communicationWindowOpen: false,
+      communicationWindowStrength: 0,
+    };
+  }
+  if (triggerCommsWindowOverride && now < triggerCommsWindowOverride.endTime) {
+    const s = triggerCommsWindowOverride.strength;
+    const prev = snap ?? {
+      presetId: "scenario-quiet" as const,
+      nextTransitionAt: null,
+      time: now,
+      phase: "quiet" as const,
+      intensity: 0.05,
+      hfAvailability: 0.98,
+      vhfUhfReliability: 0.99,
+      satelliteReliability: 0.98,
+      gnssQuality: 0.99,
+      radarNoise: 0.03,
+      ionosphericScintillation: 0.04,
+      magneticDisturbance: 0.04,
+      communicationWindowOpen: false,
+      communicationWindowStrength: 0,
+    };
+    snap = {
+      ...prev,
+      hfAvailability: Math.max(prev.hfAvailability, s),
+      vhfUhfReliability: Math.max(prev.vhfUhfReliability, s),
+      communicationWindowOpen: true,
+      communicationWindowStrength: s,
+    };
+  }
+  return snap;
+}
+
+function executeScenarioCommandMessage(message: ScenarioDocument["commandMessages"] extends readonly (infer T)[] | undefined ? T : never) {
+  if (message.action === "reassess-defense") {
+    const changed = fleetIntegration?.reassessCommand(elapsed) ?? false;
+    return { outcome:"acted" as const, reason:changed ? "defense-sector-recalculated" : "defense-sector-confirmed" };
+  }
+  const recipient = message.recipientIds[0];
+  const result = airCombat.applyScenarioCommand(recipient, message.action, elapsed);
+  return result.acted
+    ? { outcome:"acted" as const, reason:result.reason }
+    : { outcome:result.reason === "insufficient-track-quality" ? "insufficient-quality" as const : "rejected" as const, reason:result.reason };
+}
+
 function updateActiveScenarioSystems() {
   if (!activeScenarioRuntime || !activeGuidanceRuntime || !activeScenarioDocument) return;
   if (elapsed < nextScenarioSystemsUpdate && elapsed < activeScenarioDocument.simulation.durationSeconds) return;
   nextScenarioSystemsUpdate = elapsed + .25;
   activeScenarioRuntime.update(elapsed);
+  if (activeTriggerRuntime && (activeScenarioDocument.triggers?.length ?? 0) > 0) {
+    const unitPositions = new Map<string, readonly [number, number, number]>();
+    if (fleetIntegration) {
+      for (const [id, ship] of fleetIntegration.force.ships.entries()) {
+        if (ship.alive) unitPositions.set(id, [ship.position.x, ship.position.y, ship.position.z]);
+      }
+    }
+    for (const aircraft of airCombat.aircraft) {
+      if (aircraft.alive && !unitPositions.has(aircraft.formationId)) {
+        unitPositions.set(aircraft.formationId, [aircraft.position.x, aircraft.position.y, aircraft.position.z]);
+      }
+      if (aircraft.alive) {
+        unitPositions.set(aircraft.id, [aircraft.position.x, aircraft.position.y, aircraft.position.z]);
+      }
+    }
+    const zones = new Map(activeScenarioDocument.zones.map((z) => [z.id, z]));
+    const objectiveStates = new Map(
+      activeScenarioRuntime.snapshot().objectives.map((o) => [o.definition.id, o.state]),
+    );
+    const dispatches = activeTriggerRuntime.update({
+      time: elapsed,
+      spaceWeatherPhase: activeSpaceWeatherSnapshot?.phase ?? activeScenarioRuntime.snapshot().phase,
+      unitPositions,
+      zones,
+      objectiveStates,
+    });
+    for (const dispatch of dispatches) {
+      const act = dispatch.action;
+      if (act.type === "objective-state") {
+        if (activeScenarioDocument.objectives.some((o) => o.id === act.objectiveId)) {
+          activeScenarioRuntime.setObjective(act.objectiveId, act.state);
+          observeScenarioGuidance({ type: "objective-state", objectiveId: act.objectiveId, state: act.state });
+        }
+        const text = `TRIGGER [${dispatch.triggerId}] / OBJECTIVE ${act.objectiveId} -> ${act.state.toUpperCase()}`;
+        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+      } else if (act.type === "guidance-cue") {
+        const text = `TRIGGER [${dispatch.triggerId}] / ${act.title}: ${act.message}`;
+        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+        alertManager.pushToast(
+          `${act.title}: ${act.message}`,
+          act.level === "critical" ? "warning" : "info",
+          `trg-${dispatch.triggerId}-${act.title}`,
+          Math.max(2000, (act.expiresAfter ?? 6) * 1000),
+        );
+      } else if (act.type === "activate-threat-wave") {
+        activatedDeferredWaveIds.add(act.waveId);
+        const wave = activeCompiledScenario?.threatWaves.find((w) => w.id === act.waveId);
+        const launched = wave ? spawnScenarioThreatWave(wave, elapsed) : 0;
+        const text = `TRIGGER [${dispatch.triggerId}] / ACTIVATE THREAT WAVE ${act.waveId} (${launched} LAUNCHED)`;
+        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+      } else if (act.type === "unit-state") {
+        const force = activeScenarioDocument.forces.find((f) => f.id === act.unitId);
+        if (act.ecmEnabled !== undefined) {
+          if (force?.side === "red") {
+            ecmEnabled = act.ecmEnabled;
+            ecmButton.textContent = `OPFOR ECM: ${ecmEnabled ? "ON" : "OFF"}`;
+          } else {
+            shipEcmEnabled = act.ecmEnabled;
+            shipEcmButton.textContent = `SHIP ECM: ${shipEcmEnabled ? "AUTO" : "HOLD"}`;
+            fleetIntegration?.setElectronicWarfareEnabled(shipEcmEnabled);
+          }
+        }
+        if (act.radarState !== undefined) {
+          if (force?.kind === "ship") {
+            if (act.unitId === fleetIntegration?.flagshipId) {
+              searchWidth = act.radarState === "silent" ? 0 : 360;
+              searchButton.textContent = act.radarState === "silent" ? "SEARCH: SILENT" : "SEARCH: 360 DEG";
+            }
+            fleetIntegration?.setShipLostComms(act.unitId, act.radarState === "active", act.radarState === "silent" ? "emcon-silent" : undefined, elapsed);
+          } else if (force?.kind === "air-formation") {
+            airCombat.setFormationLostComms(act.unitId, act.radarState === "silent" ? "hold" : null, elapsed);
+          }
+        }
+        const text = `TRIGGER [${dispatch.triggerId}] / UNIT STATE ${act.unitId}${act.radarState ? ` RADAR=${act.radarState}` : ""}${act.ecmEnabled !== undefined ? ` ECM=${act.ecmEnabled}` : ""}`;
+        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+      } else if (act.type === "space-weather-phase") {
+        triggerWeatherPhaseOverride = {
+          phase: act.phase as import("./space-weather/types").SpaceWeatherPhase,
+          setAt: elapsed,
+        };
+        const text = `TRIGGER [${dispatch.triggerId}] / SPACE WEATHER -> ${act.phase.toUpperCase()}`;
+        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+      } else if (act.type === "comms-window") {
+        triggerCommsWindowOverride = {
+          endTime: elapsed + act.durationSeconds,
+          strength: act.strength,
+        };
+        const text = `TRIGGER [${dispatch.triggerId}] / COMMS WINDOW ${act.strength} FOR ${act.durationSeconds}s`;
+        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+      } else if (act.type === "command-message") {
+        const msgDef = activeScenarioDocument.commandMessages?.find((m) => m.id === act.commandMessageId);
+        const result = msgDef ? executeScenarioCommandMessage(msgDef) : { outcome: "rejected" as const, reason: "message-not-found" };
+        const text = `TRIGGER [${dispatch.triggerId}] / COMMAND MESSAGE ${act.commandMessageId} / ${result.outcome.toUpperCase()} / ${result.reason}`;
+        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+      } else if (act.type === "flag") {
+        const text = `TRIGGER [${dispatch.triggerId}] / FLAG ${act.flag} ${act.op.toUpperCase()}${act.value !== undefined ? ` ${act.value}` : ""}`;
+        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+      }
+    }
+  }
   const commandUpdates = activeCommandMessageRuntime?.update(elapsed, (message) => {
     if (message.action === "reassess-defense") {
       const changed = fleetIntegration?.reassessCommand(elapsed) ?? false;
@@ -4044,7 +4336,34 @@ function updateActiveScenarioSystems() {
   }
   const weatherFrontSnapshots = activeCompiledScenario?.weatherFronts.snapshotsAt(elapsed) ?? [];
   highQualityEnvironment.setWeatherFronts(weatherFrontSnapshots);
-  activeSpaceWeatherSnapshot = activeSpaceWeather?.snapshotAt(elapsed) ?? null;
+  let maxStormTurb = 0;
+  for (const front of activeScenarioDocument.zones) {
+    if (front.kind === "weather-front" && front.weather) {
+      maxStormTurb = Math.max(maxStormTurb, front.weather.turbulence);
+    }
+  }
+  const stormState = thunderstormRuntime.update(
+    0.25,
+    elapsed,
+    maxStormTurb,
+    defender.position,
+    () => {
+      tacticalAudioBus.playSfx("thunder");
+      log(`THUNDERSTORM / LIGHTNING STRIKE / CLUTTER SPIKE`);
+    },
+  );
+  if (stormState.struckThisFrame) {
+    aarEvents.push({ time: elapsed, category: "system", text: "THUNDERSTORM LIGHTNING STRIKE / RADAR CLUTTER SPIKE" });
+  }
+  const failureEvents = failureRuntime.update(elapsed, activeScenarioDocument.forces.map((f) => f.id));
+  for (const fe of failureEvents) {
+    log(`FAILURE / ${fe.detail}`);
+    aarEvents.push({ time: elapsed, category: "system", text: `FAILURE / ${fe.detail}` });
+    if (fe.kind === "radar-dropout") {
+      fleetIntegration?.setShipLostComms(fe.entityId, fe.recovered, fe.recovered ? undefined : "emcon-silent", elapsed);
+    }
+  }
+  activeSpaceWeatherSnapshot = applyTriggerWeatherOverrides(activeSpaceWeather?.snapshotAt(elapsed) ?? null, elapsed);
   const weather = activeSpaceWeatherSnapshot;
   airCombat.setSpaceWeather(weather);
   fleetIntegration?.setSpaceWeather(weather);
@@ -4564,6 +4883,16 @@ async function startExercise() {
   modalManager.close("sandbox");
   sandbox.style.display = "none";
   initializeActiveScenarioSystems();
+  if (activeCompiledScenario) {
+    for (let i = 1; i < activeCompiledScenario.threatWaves.length; i++) {
+      const wave = activeCompiledScenario.threatWaves[i];
+      if (!wave.deferred) {
+        spawnScenarioThreatWave(wave, wave.firstLaunchAt);
+      } else {
+        log(`SCENARIO WAVE DEFERRED / ${wave.id} / ${wave.count} x ${wave.threatId} (AWAITING TRIGGER)`);
+      }
+    }
+  }
   const validationScenarioOffset = Number(new URLSearchParams(location.search).get("validationScenarioOffset"));
   if (activeScenarioDocument && Number.isFinite(validationScenarioOffset) && validationScenarioOffset >= 0
       && validationScenarioOffset < activeScenarioDocument.simulation.durationSeconds)
@@ -4576,6 +4905,12 @@ async function startExercise() {
 }
 (sandbox.querySelector("#sbStart") as HTMLButtonElement).onclick = () =>
   void startExercise();
+if (pendingEditorDraftAutoStart) {
+  pendingEditorDraftAutoStart = false;
+  modalManager.close("sandbox");
+  sandbox.style.display = "none";
+  queueMicrotask(() => { void startExercise(); });
+}
 function classifyAarEvent(text: string): AarCategory {
   if (/GCI COMMAND|AEW COMMAND|TARGET AREA RECEIVED|FLEET STRIKE ORDER|SALVO ASSIGNMENT|SOVIET C2|SPACE WEATHER|LOST COMMS|COMMS WINDOW|PROPAGATION ZONE/.test(text))
     return "network";
@@ -5397,6 +5732,14 @@ controlButton(
   () => commandBus.dispatch({ type: "sim/open-setup" }),
   mastheadFlow,
 );
+if (activeEditorDraftSlot) {
+  const backBtn = controlButton(
+    "EDIT SCENARIO",
+    () => { window.location.href = `./scenario-editor.html?slot=${encodeURIComponent(activeEditorDraftSlot!)}`; },
+    mastheadFlow,
+  );
+  backBtn.id = "flowEditScenario";
+}
 controlButton(
   "END EXERCISE / AAR",
   () => commandBus.dispatch({ type: "sim/end-exercise" }),
@@ -5432,6 +5775,16 @@ settingsModal.innerHTML = `<div class="restart-confirm-card settings-card">
         <option value="zh-CN">简体中文 (zh-CN)</option>
       </select>
     </label>
+    <label>FAILURE RATE
+      <select id="cfgFailurePreset">
+        <option value="off">OFF (0%)</option>
+        <option value="low">LOW (1%)</option>
+        <option value="realistic">REALISTIC (3%)</option>
+        <option value="high">HIGH (8%)</option>
+        <option value="custom">CUSTOM %</option>
+      </select>
+    </label>
+    <label>CUSTOM FAILURE % <input id="cfgFailureCustom" type="number" min="0" max="100" step="0.5" value="0"></label>
   </div>
   <div class="restart-confirm-actions">
     <button type="button" class="hud-btn" id="cfgResetBtn">${t("settings.reset")}</button>
@@ -5506,6 +5859,8 @@ const cfgMusicVol = settingsModal.querySelector("#cfgMusicVol") as HTMLInputElem
 const cfgSfxVol = settingsModal.querySelector("#cfgSfxVol") as HTMLInputElement;
 const cfgMute = settingsModal.querySelector("#cfgMute") as HTMLInputElement;
 const cfgLanguage = settingsModal.querySelector("#cfgLanguage") as HTMLSelectElement;
+const cfgFailurePreset = settingsModal.querySelector("#cfgFailurePreset") as HTMLSelectElement;
+const cfgFailureCustom = settingsModal.querySelector("#cfgFailureCustom") as HTMLInputElement;
 
 function syncSettingsUiFromState() {
   cfgGraphicsTier.value = userSettings.graphicsTier;
@@ -5519,9 +5874,31 @@ function syncSettingsUiFromState() {
   (settingsModal.querySelector("#cfgSfxVal") as HTMLElement).textContent = `${cfgSfxVol.value}%`;
   cfgMute.checked = userSettings.muted;
   cfgLanguage.value = userSettings.language;
+  cfgFailurePreset.value = userSettings.failureRatePreset;
+  cfgFailureCustom.value = String(userSettings.failureRateCustomPercent);
+  cfgFailureCustom.disabled = userSettings.failureRatePreset !== "custom";
   tacviewAutoExportInput.checked = userSettings.tacviewAutoExport;
 }
 syncSettingsUiFromState();
+
+cfgFailurePreset.addEventListener("change", () => {
+  userSettings.failureRatePreset = cfgFailurePreset.value as UserSettings["failureRatePreset"];
+  cfgFailureCustom.disabled = userSettings.failureRatePreset !== "custom";
+  saveUserSettings(userSettings);
+  failureRuntime.configure(
+    resolveFailureRate(userSettings.failureRatePreset, userSettings.failureRateCustomPercent),
+    activeScenarioDocument?.simulation.seed ?? 198601,
+  );
+  log(`FAILURE RATE / ${userSettings.failureRatePreset.toUpperCase()} (${(failureRuntime.getRate() * 100).toFixed(1)}%)`);
+});
+cfgFailureCustom.addEventListener("change", () => {
+  userSettings.failureRateCustomPercent = Math.max(0, Math.min(100, Number(cfgFailureCustom.value) || 0));
+  saveUserSettings(userSettings);
+  failureRuntime.configure(
+    resolveFailureRate(userSettings.failureRatePreset, userSettings.failureRateCustomPercent),
+    activeScenarioDocument?.simulation.seed ?? 198601,
+  );
+});
 
 cfgGraphicsTier.addEventListener("change", () => {
   userSettings.graphicsTier = cfgGraphicsTier.value as GraphicsTier;
@@ -7206,7 +7583,8 @@ function updateCiws() {
   const mountOrigin = new THREE.Vector3();
   target.mount.model!.getWorldPosition(mountOrigin);
   mountOrigin.y += 1.2;
-  createCiwsTracer(scene, target.m.mesh.position, mountOrigin);
+  createCiwsTracer(scene, target.m.mesh.position, mountOrigin, 160, { streaks: 7, color: 0xffe48a, spread: 1.4, muzzleFx: true, waterSplash: true });
+  tacticalAudioBus.playSfx("ciws-burst");
   const saturation = Math.max(1, candidates.length),
     basePk =
       (Math.max(0.08, 0.46 / saturation) -
@@ -7227,6 +7605,7 @@ function updateCiws() {
     `CIWS WINDOW / ${target.m.threatType} / ${tti.toFixed(1)}s / ${bursts} BURSTS / PK ${Math.round(pk * 100)}% / ${target.mount.name}`,
   );
   if (roll < pk) {
+    createCiwsAirburst(scene, target.m.mesh.position.clone());
     const destroyed = resolveAirDefenseHit(target.m, 42);
     if (destroyed) {
       target.m.phase = "destroyed";

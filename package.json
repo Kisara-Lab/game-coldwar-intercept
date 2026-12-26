@@ -8,6 +8,8 @@
     "verify:weather-front": "npm run build:test-scenario --silent && node scripts/verify-weather-front.mjs",
     "verify:scenario-system": "tsc src/scenario-system/validator.ts src/scenario-system/import-export.ts --rootDir src --outDir dist-test-scenario --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && node scripts/verify-scenario-system.mjs && node scripts/verify-scenario-runtime.mjs",
     "verify:scenario-objectives": "tsc src/scenario-system/objective-runtime.ts --rootDir src --outDir dist-test-scenario --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && node scripts/verify-scenario-objectives.mjs",
+    "verify:scenario-triggers": "tsc src/scenario-system/trigger-runtime.ts src/scenario-system/validator.ts src/scenario-system/import-export.ts --rootDir src --outDir dist-test-scenario --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && node scripts/verify-scenario-triggers.mjs",
+    "verify:mechanics": "tsc src/air/guidance.ts src/scenario-system/failure-runtime.ts src/scenario-system/validator.ts --rootDir src --outDir dist-test-mech --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && node scripts/verify-mechanics-upgrade.mjs",
     "dev": "vite",
     "build": "tsc && vite build",
     "postbuild": "npm run verify:seo:built",

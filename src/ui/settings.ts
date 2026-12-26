@@ -1,5 +1,6 @@
 export type GraphicsTier = "standard" | "high-quality" | "webgpu-ultra";
 export type UiLanguage = "en" | "zh-CN";
+export type FailureRateSettingPreset = "off" | "low" | "realistic" | "high" | "custom";
 
 export interface UserSettings {
   graphicsTier: GraphicsTier;
@@ -11,6 +12,8 @@ export interface UserSettings {
   muted: boolean;
   language: UiLanguage;
   ftueCompleted: boolean;
+  failureRatePreset: FailureRateSettingPreset;
+  failureRateCustomPercent: number;
 }
 
 export const SETTINGS_STORAGE_KEY = "cwi.settings.v1";
@@ -25,6 +28,8 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   muted: false,
   language: "en",
   ftueCompleted: false,
+  failureRatePreset: "off",
+  failureRateCustomPercent: 0,
 };
 
 function clamp01(value: unknown, fallback: number): number {
@@ -43,6 +48,14 @@ export function loadUserSettings(): UserSettings {
         ? parsed.graphicsTier
         : "standard";
     const language: UiLanguage = parsed.language === "zh-CN" ? "zh-CN" : "en";
+    const failureRatePreset: FailureRateSettingPreset =
+      parsed.failureRatePreset === "low" ||
+      parsed.failureRatePreset === "realistic" ||
+      parsed.failureRatePreset === "high" ||
+      parsed.failureRatePreset === "custom"
+        ? parsed.failureRatePreset
+        : "off";
+    const customPct = Number(parsed.failureRateCustomPercent);
     return {
       graphicsTier: tier,
       auroraEnabled:
@@ -56,6 +69,8 @@ export function loadUserSettings(): UserSettings {
       muted: Boolean(parsed.muted),
       language,
       ftueCompleted: Boolean(parsed.ftueCompleted),
+      failureRatePreset,
+      failureRateCustomPercent: Number.isFinite(customPct) ? Math.max(0, Math.min(100, customPct)) : 0,
     };
   } catch {
     return { ...DEFAULT_USER_SETTINGS };

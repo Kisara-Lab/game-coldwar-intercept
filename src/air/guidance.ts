@@ -46,6 +46,32 @@ export function radarSeekerCaptureProbability(input: {
   );
 }
 
+export function evaluateIrSunGlint(input: {
+  seekerDirection: { x: number; y: number; z: number };
+  sunDirection: { x: number; y: number; z: number };
+  sunGlintHalfAngleDeg: number;
+  cloudAttenuation?: number;
+}): { sunAngleDeg: number; seized: boolean; penalty: number } {
+  const sLen = Math.hypot(input.seekerDirection.x, input.seekerDirection.y, input.seekerDirection.z) || 1;
+  const sunLen = Math.hypot(input.sunDirection.x, input.sunDirection.y, input.sunDirection.z) || 1;
+  const dot = Math.max(-1, Math.min(1,
+    (input.seekerDirection.x * input.sunDirection.x +
+     input.seekerDirection.y * input.sunDirection.y +
+     input.seekerDirection.z * input.sunDirection.z) / (sLen * sunLen),
+  ));
+  const sunAngleDeg = (Math.acos(dot) * 180) / Math.PI;
+  const cloudFactor = 1 - Math.max(0, Math.min(0.85, input.cloudAttenuation ?? 0));
+  const effectiveHalfAngle = input.sunGlintHalfAngleDeg * cloudFactor;
+  if (effectiveHalfAngle <= 0 || sunAngleDeg > effectiveHalfAngle) {
+    return { sunAngleDeg, seized: false, penalty: 1 };
+  }
+  const proximity = 1 - sunAngleDeg / effectiveHalfAngle;
+  // Early uncooled/wide-band seekers get completely pulled off toward the sun.
+  const seized = input.sunGlintHalfAngleDeg >= 12 && proximity >= 0.25;
+  const penalty = seized ? 0 : Math.max(0.25, 1 - proximity * 0.72);
+  return { sunAngleDeg, seized, penalty };
+}
+
 export function infraredSeekerCaptureProbability(input: {
   range: number;
   seekerRange: number;
@@ -55,18 +81,27 @@ export function infraredSeekerCaptureProbability(input: {
   rearAspect: number;
   targetAltitude: number;
   flareSignal?: number;
+  rearAspectOnly?: boolean;
+  weatherAttenuation?: number;
+  sunPenalty?: number;
 }) {
   if (!seekerFieldOfViewEligible(input)) return 0;
-  const ratio = input.range / Math.max(1, input.seekerRange);
+  // Early Sidewinders (AIM-9B/E) cannot lock head-on/beam targets cleanly.
+  if (input.rearAspectOnly && input.rearAspect < 0.42) return 0;
+  const weatherFactor = Math.max(0.25, 1 - Math.max(0, Math.min(0.75, input.weatherAttenuation ?? 0)));
+  const effectiveRange = Math.max(1, input.seekerRange * weatherFactor);
+  if (input.range > effectiveRange) return 0;
+  const ratio = input.range / effectiveRange;
   const aspectFactor = 0.48 + Math.max(0, Math.min(1, input.rearAspect)) * 0.52;
   const backgroundFactor = input.targetAltitude < 4 ? 0.72 : 1;
-  const targetSignal = Math.max(0.05, input.infraredSignature) * aspectFactor * backgroundFactor;
+  const targetSignal = Math.max(0.05, input.infraredSignature) * aspectFactor * backgroundFactor * weatherFactor;
   const flareCompetition = input.flareSignal
     ? targetSignal / (targetSignal + input.flareSignal)
     : 1;
+  const sunFactor = input.sunPenalty === undefined ? 1 : Math.max(0, Math.min(1, input.sunPenalty));
   return Math.max(
-    0.03,
-    Math.min(0.95, (0.92 - ratio * ratio * 0.62) * targetSignal * flareCompetition),
+    0.0,
+    Math.min(0.95, (0.92 - ratio * ratio * 0.62) * targetSignal * flareCompetition * sunFactor),
   );
 }
 

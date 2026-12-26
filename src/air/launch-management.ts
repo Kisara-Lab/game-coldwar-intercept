@@ -95,7 +95,7 @@ export function chooseAirWeapon(input: {
           if (phoenixRemaining <= 2 && !priorityLongRangeTarget) return false;
         }
         if (weapon.id === "AIM-7F" && (input.range < 120 || input.range > 550)) return false;
-        if (weapon.id === "AIM-9L" && (input.range < 15 || input.range > 180)) return false;
+        if ((weapon.id === "AIM-9L" || weapon.id === "AIM-9E" || weapon.id === "AIM-9B") && (input.range < 15 || input.range > 180)) return false;
       }
       const rangeAllowed = input.advancedAi && input.track
         ? dynamicShotAllowed({
@@ -127,12 +127,13 @@ export function chooseAirWeapon(input: {
           return rightCloseWeapon - leftCloseWeapon;
       }
       if (isTomcat && input.classification === "aircraft") {
+        const isIr = (id: string) => id === "AIM-9L" || id === "AIM-9E" || id === "AIM-9B";
         const rank = (weapon: AirWeaponDefinition) =>
           input.range >= 500 && input.range <= 1500
             ? ((weapon.id === "AIM-54A" || weapon.id === "AIM-54X-CEC") ? 3 : weapon.id === "AIM-7F" ? 2 : 1)
             : input.range >= 120
-              ? (weapon.id === "AIM-7F" ? 3 : weapon.id === "AIM-9L" ? 2 : 1)
-              : (weapon.id === "AIM-9L" ? 3 : weapon.id === "AIM-7F" ? 2 : 1);
+              ? (weapon.id === "AIM-7F" ? 3 : isIr(weapon.id) ? 2 : 1)
+              : (weapon.id === "AIM-9L" ? 4 : isIr(weapon.id) ? 3 : weapon.id === "AIM-7F" ? 2 : 1);
         const difference = rank(right) - rank(left);
         if (difference) return difference;
       }

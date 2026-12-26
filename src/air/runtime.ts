@@ -15,11 +15,13 @@ import { ArmEmitterRuntime, emitterActivityChanged } from "../arm/emitter-runtim
 import { ARM_EMITTERS } from "../arm/catalog.js";
 import { airRadarFactors, missileWarningProbability } from "./sensors";
 import {
+  evaluateIrSunGlint,
   infraredSeekerCaptureProbability,
   radarSeekerCaptureProbability,
   seekerMeasurementPoint,
   semiActiveIlluminationValid,
 } from "./guidance";
+import { AFTERNOON_SUN_DIRECTION } from "../visual/sunlight.js";
 import { consumeFuel, stepFlightDynamics } from "./flight-dynamics";
 import { stepFlightDirector } from "./ai/flight-director.js";
 import { initialAdvancedFlightState } from "./flight/aircraft-performance.js";
@@ -3269,6 +3271,15 @@ export class AirCombatSystem {
         -1.15,
         1.15,
       );
+      const stormWx = context.localWeatherAt?.(a.position);
+      if (stormWx && stormWx.turbulence >= 0.55) {
+        const gust = (stormWx.turbulence - 0.5) * 0.22;
+        const n = Math.sin(time * 7.3 + a.position.x * 0.03) * gust;
+        const m = Math.cos(time * 5.9 + a.position.z * 0.03) * gust * 0.45;
+        a.desiredDirection.x += n;
+        a.desiredDirection.y += m;
+        a.desiredDirection.normalize();
+      }
       const flightStep = stepFlightDynamics({
         speed,
         currentBank: THREE.MathUtils.radToDeg(a.bank),
@@ -3843,8 +3854,13 @@ export class AirCombatSystem {
     if (!this.maintainMissileIllumination(missile, target, shooter, time))
       return;
     let aim = this.missileAimPoint(missile, target, decoy, range, dt, time);
+    if (missile.sunLocked) {
+      aim = missile.position.clone().addScaledVector(AFTERNOON_SUN_DIRECTION, 500);
+    } else if (missile.seekerFailed) {
+      aim = missile.position.clone().addScaledVector(missile.velocity.lengthSq() > 0.01 ? missile.velocity.clone().normalize() : new THREE.Vector3(0, 0, -1), 500);
+    }
     const flight = missile.definition.airToAirFlight;
-    if (flight && !missile.seekerAcquired)
+    if (flight && !missile.seekerAcquired && !missile.sunLocked && !missile.seekerFailed)
       aim = airToAirMidcourseAimPoint({
         commandPoint: aim,
         missilePosition: missile.position,

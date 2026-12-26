@@ -51,7 +51,7 @@ export type AirPlatformId =
   | "F-14A" | "TU-16K" | "A-6E" | "MIG-29A" | "MIG-29A-SEAD"
   | "E-2C" | "TU-126";
 export type AirWeaponId =
-  | "AIM-54A" | "AIM-54X-CEC" | "AIM-7F" | "AIM-9L"
+  | "AIM-54A" | "AIM-54X-CEC" | "AIM-7F" | "AIM-9B" | "AIM-9E" | "AIM-9L"
   | "R-27R" | "R-73" | "AGM-45A" | "AGM-88A" | "Kh-31P-C"
   | "KSR-5" | "AGM-84A";
 export type AirSubsystem =
@@ -76,6 +76,10 @@ export interface AirWeaponDefinition {
   /** Historical Phoenix guidance remains launch-platform bound. */
   midcourseSupport?: "launch-platform-only" | "cec-network-native";
   cecMidcourseUpdates?: boolean;
+  /** Half-angle cone (deg) within which direct sunlight blinds or pulls an IR seeker. */
+  sunGlintHalfAngleDeg?: number;
+  /** Early rear-aspect-only IR seekers require target tail presentation to lock. */
+  rearAspectOnly?: boolean;
   minRange: number;
   maxRange: number;
   speed: number;
@@ -304,6 +308,8 @@ export interface AirMissileInstance extends TargetableEntity {
   commandPoint: THREE.Vector3;
   nextDatalink: number;
   seekerAcquired: boolean;
+  sunLocked?: boolean;
+  seekerFailed?: boolean;
   illuminationLostAt: number | null;
   softKillResolved?: boolean;
   countermeasureRequested?: boolean;

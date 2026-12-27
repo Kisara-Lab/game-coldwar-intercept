@@ -61,6 +61,10 @@ class WebGpuTslOcean implements OceanSurface {
   private readonly uTime = uniform(0);
   private readonly uSunDir = uniform(AFTERNOON_SUN_DIRECTION.clone());
   private readonly uSunColor = uniform(new THREE.Color(0xffd09a));
+  private readonly uSunStrength = uniform(1.0);
+  private readonly uMoonDir = uniform(new THREE.Vector3(0.4, 0.5, 0.7).normalize());
+  private readonly uMoonColor = uniform(new THREE.Color(0xbcd8f5));
+  private readonly uMoonStrength = uniform(0.0);
   private readonly uDeepColor = uniform(new THREE.Color(0x071f2d));
   private readonly uShallowColor = uniform(new THREE.Color(0x176477));
   private readonly uSkyColor = uniform(new THREE.Color(0x88b7d2));
@@ -208,8 +212,11 @@ class WebGpuTslOcean implements OceanSurface {
       const ndv = max(dot(n, viewDir), 0);
       const fresnel = float(0.02).add(pow(float(1.0).sub(ndv), 5.0).mul(0.98));
       const halfVec = normalize(viewDir.add(this.uSunDir));
-      const glitter = pow(max(dot(n, halfVec), 0), 680.0).mul(3.6);
-      const broad = pow(max(dot(n, halfVec), 0), 92.0).mul(0.24);
+      const glitter = pow(max(dot(n, halfVec), 0), 680.0).mul(3.6).mul(this.uSunStrength);
+      const broad = pow(max(dot(n, halfVec), 0), 92.0).mul(0.24).mul(this.uSunStrength);
+      const moonHalf = normalize(viewDir.add(this.uMoonDir));
+      const moonGlitter = pow(max(dot(n, moonHalf), 0), 420.0).mul(2.1).mul(this.uMoonStrength);
+      const moonBroad = pow(max(dot(n, moonHalf), 0), 64.0).mul(0.22).mul(this.uMoonStrength);
       const depthFacing = smoothstep(0.05, 0.82, ndv);
 
       const cloudUv = vec2(
@@ -261,6 +268,7 @@ class WebGpuTslOcean implements OceanSurface {
       );
       let col = mix(water, reflected, fresnel.mul(0.64))
         .add(this.uSunColor.mul(glitterAtt.add(broad)))
+        .add(this.uMoonColor.mul(moonGlitter.add(moonBroad)))
         .add(vec3(0.72, 0.84, 0.86).mul(foam.mul(0.5)));
       col = col.mul(mix(float(1.0), cloudShadow, this.uCloudMix.mul(0.62)));
       col = col.add(this.uSkyColor.mul(float(1.0).sub(cloudShadow)).mul(0.022).mul(this.uCloudMix));
@@ -311,6 +319,10 @@ class WebGpuTslOcean implements OceanSurface {
   setLightingEnvironment(preset: LightingEnvironmentPreset) {
     this.uSunDir.value.copy(preset.sunDirection);
     this.uSunColor.value.setHex(preset.sunColor);
+    this.uSunStrength.value = THREE.MathUtils.clamp((preset.sunAltitudeDeg + 4) / 14, 0, 1);
+    if (preset.moonDirection) this.uMoonDir.value.copy(preset.moonDirection);
+    if (preset.moonColor !== undefined) this.uMoonColor.value.setHex(preset.moonColor);
+    this.uMoonStrength.value = (preset.moonIntensity ?? 0) * preset.nightMix;
     this.uDeepColor.value.setHex(preset.oceanDeepColor);
     this.uShallowColor.value.setHex(preset.oceanShallowColor);
     this.uSkyColor.value.setHex(preset.oceanSkyColor);

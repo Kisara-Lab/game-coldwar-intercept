@@ -24,13 +24,14 @@ export interface WebGpuFroxelVolume {
     timeSeconds: number,
     sunDirection?: Vector3,
     passTimer?: GpuTimestampPassHook | null,
+    atmosphere?: { sunColorHex?: number; ambientColorHex?: number; mistScale?: number; nightMix?: number },
   ): void;
   readCenter(): Promise<Float32Array>;
   dispose(): void;
 }
 
 const MAX_LIGHTS = 24;
-const PARAM_FLOATS = 48;
+const PARAM_FLOATS = 56;
 const LIGHT_FLOATS = 8;
 const worldPosition = new Vector3();
 
@@ -74,6 +75,8 @@ export async function createWebGpuFroxelVolume(
       cameraPositionTime: vec4<f32>,
       clipSunXSunY: vec4<f32>,
       sunZLightCount: vec4<f32>,
+      sunColorMist: vec4<f32>,
+      ambientColorNight: vec4<f32>,
     };
     struct Light {
       positionRange: vec4<f32>,
@@ -117,7 +120,8 @@ export async function createWebGpuFroxelVolume(
       let windPosition = world * vec3<f32>(0.055, 0.11, 0.055) + vec3<f32>(params.cameraPositionTime.w * 0.012, 0.0, params.cameraPositionTime.w * 0.006);
       let cloudNoise = hash31(floor(windPosition)) * 0.52 + hash31(floor(windPosition * 2.07)) * 0.31 + hash31(floor(windPosition * 4.13)) * 0.17;
       let cloudDensity = cloudBase * smoothstep(0.48, 0.76, cloudNoise) * 0.00070;
-      var density = seaFog + marineLayer + cloudDensity;
+      let mistScale = max(0.35, params.sunColorMist.w);
+      var density = (seaFog + marineLayer) * mistScale + cloudDensity;
 
       let lightCount = min(u32(params.sunZLightCount.y), ${MAX_LIGHTS}u);
       for (var smokeIndex = 0u; smokeIndex < lightCount; smokeIndex++) {
@@ -132,39 +136,44 @@ export async function createWebGpuFroxelVolume(
 
       let sunDirection = normalize(vec3<f32>(params.clipSunXSunY.zw, params.sunZLightCount.x));
       let viewToCamera = -rayWorld;
+      let nightBoost = 1.0 + params.ambientColorNight.w * 0.25;
+      let sunTint = params.sunColorMist.rgb;
+      let ambTint = params.ambientColorNight.rgb;
       ${usesF16 ? `
       let sunPhase = f16(hgPhase(dot(viewToCamera, sunDirection), 0.62));
       let d16 = f16(density);
-      var inscattering = d16 * (vec3<f16>(0.11h, 0.16h, 0.22h) + vec3<f16>(1.0h, 0.63h, 0.32h) * sunPhase * 5.2h);
+      var inscattering = d16 * (vec3<f16>(ambTint) * 0.62h + vec3<f16>(sunTint) * sunPhase * f16(2.8 * (1.0 - params.ambientColorNight.w * 0.82)));
 
       for (var lightIndex = 0u; lightIndex < lightCount; lightIndex++) {
         let light = lights[lightIndex];
         let offset = light.positionRange.xyz - world;
         let distanceToLight = length(offset);
-        let range = max(light.positionRange.w * 1.65, 0.001);
+        let range = max(light.positionRange.w * 1.4, 0.001);
         let attenuation = f16(pow(max(0.0, 1.0 - distanceToLight / range), 2.0));
         let lightDirection = offset / max(distanceToLight, 0.001);
         let phase = f16(hgPhase(dot(viewToCamera, lightDirection), 0.35));
-        inscattering += d16 * vec3<f16>(light.colorIntensity.rgb) * f16(light.colorIntensity.a) * attenuation * phase * 6.5h;
+        let cappedInt = f16(min(light.colorIntensity.a, 3.0));
+        inscattering += d16 * vec3<f16>(light.colorIntensity.rgb) * cappedInt * attenuation * phase * f16(0.95 * nightBoost);
       }
 
-      textureStore(volume, vec3<i32>(id), vec4<f32>(vec3<f32>(inscattering), density));
+      textureStore(volume, vec3<i32>(id), vec4<f32>(min(vec3<f32>(inscattering), vec3<f32>(0.65)), density));
       ` : `
       let sunPhase = hgPhase(dot(viewToCamera, sunDirection), 0.62);
-      var inscattering = density * (vec3<f32>(0.11, 0.16, 0.22) + vec3<f32>(1.0, 0.63, 0.32) * sunPhase * 5.2);
+      var inscattering = density * (ambTint * 0.62 + sunTint * sunPhase * 2.8 * (1.0 - params.ambientColorNight.w * 0.82));
 
       for (var lightIndex = 0u; lightIndex < lightCount; lightIndex++) {
         let light = lights[lightIndex];
         let offset = light.positionRange.xyz - world;
         let distanceToLight = length(offset);
-        let range = max(light.positionRange.w * 1.65, 0.001);
+        let range = max(light.positionRange.w * 1.4, 0.001);
         let attenuation = pow(max(0.0, 1.0 - distanceToLight / range), 2.0);
         let lightDirection = offset / max(distanceToLight, 0.001);
         let phase = hgPhase(dot(viewToCamera, lightDirection), 0.35);
-        inscattering += density * light.colorIntensity.rgb * light.colorIntensity.a * attenuation * phase * 6.5;
+        let cappedInt = min(light.colorIntensity.a, 3.0);
+        inscattering += density * light.colorIntensity.rgb * cappedInt * attenuation * phase * 0.95 * nightBoost;
       }
 
-      textureStore(volume, vec3<i32>(id), vec4<f32>(inscattering, density));
+      textureStore(volume, vec3<i32>(id), vec4<f32>(min(inscattering, vec3<f32>(0.65)), density));
       `}
     }`,
     });
@@ -196,7 +205,7 @@ export async function createWebGpuFroxelVolume(
       depth,
       slices: depth,
       usesF16,
-      update(camera, lights, timeSeconds, sunDirection, passTimer) {
+      update(camera, lights, timeSeconds, sunDirection, passTimer, atmosphere) {
         camera.updateMatrixWorld();
         inverseProjection.copy(camera.projectionMatrix).invert();
         params.set(inverseProjection.elements, 0);
@@ -208,6 +217,16 @@ export async function createWebGpuFroxelVolume(
         const sz = (sunDirection ? sunDirection.z : 18) / sunLength;
         params.set([camera.near, camera.far, sx, sy], 36);
         params.set([sz, Math.min(lights.length, MAX_LIGHTS), 0, 0], 40);
+        const sunHex = atmosphere?.sunColorHex ?? 0xffa052;
+        const ambHex = atmosphere?.ambientColorHex ?? 0x1c2938;
+        const sr = ((sunHex >> 16) & 0xff) / 255;
+        const sg = ((sunHex >> 8) & 0xff) / 255;
+        const sb = (sunHex & 0xff) / 255;
+        const ar = ((ambHex >> 16) & 0xff) / 255 * 0.42;
+        const ag = ((ambHex >> 8) & 0xff) / 255 * 0.42;
+        const ab = (ambHex & 0xff) / 255 * 0.42;
+        params.set([sr, sg, sb, atmosphere?.mistScale ?? 1.0], 44);
+        params.set([ar, ag, ab, atmosphere?.nightMix ?? 0.0], 48);
         lightData.fill(0);
         lights.slice(0, MAX_LIGHTS).forEach((light, index) => {
           light.getWorldPosition(worldPosition);

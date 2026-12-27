@@ -14,6 +14,7 @@ import { createNativeWebGpuAtmosphereLuts, type NativeWebGpuAtmosphereLuts } fro
 import { createWebGpuFroxelVolume, type WebGpuFroxelVolume } from "./webgpu-froxel-volume";
 import { createWebGpuHiZRuntime, type WebGpuHiZRuntime } from "./webgpu-hiz";
 import { createNativeWebGpuParticleRuntime, type NativeWebGpuParticleRuntime } from "./webgpu-particles";
+import { createNativeWebGpuDynamicSky, type NativeWebGpuDynamicSky } from "./webgpu-dynamic-sky";
 import { resolveWebGpuComputeFeatures, type WebGpuComputeFeatures } from "./webgpu-features";
 
 const DETAIL_SIZE = 128;
@@ -27,6 +28,7 @@ export interface NativeWebGpuUltraResources {
   readonly volumeTexture: Storage3DTexture;
   readonly oceanSpectrum: NativeWebGpuOceanSpectrum;
   readonly atmosphere: NativeWebGpuAtmosphereLuts;
+  readonly dynamicSky: NativeWebGpuDynamicSky;
   readonly froxel: WebGpuFroxelVolume;
   readonly particles: NativeWebGpuParticleRuntime;
   hiz: WebGpuHiZRuntime;
@@ -176,9 +178,10 @@ export async function initializeNativeWebGpuUltra(
   volumePass.end();
   device.queue.submit([encoder.finish()]);
 
-  const [oceanSpectrum, atmosphere, froxel, hiz] = await Promise.all([
+  const [oceanSpectrum, atmosphere, dynamicSky, froxel, hiz] = await Promise.all([
     createNativeWebGpuOceanSpectrum(renderer, { enableF16: features.shaderF16Enabled }),
     createNativeWebGpuAtmosphereLuts(renderer),
+    createNativeWebGpuDynamicSky(renderer),
     createWebGpuFroxelVolume(renderer, 120, 68, 48, { enableF16: features.shaderF16Enabled }),
     createWebGpuHiZRuntime(renderer, Math.max(1, width), Math.max(1, height), camera.near, camera.far, {
       enableSubgroups: features.subgroupsEnabled,
@@ -195,6 +198,7 @@ export async function initializeNativeWebGpuUltra(
     volumeTexture,
     oceanSpectrum,
     atmosphere,
+    dynamicSky,
     froxel,
     particles,
     get hiz() {
@@ -217,6 +221,7 @@ export async function initializeNativeWebGpuUltra(
       volumeTexture.dispose();
       oceanSpectrum.dispose();
       atmosphere.dispose();
+      dynamicSky.dispose();
       froxel.dispose();
       particles.dispose();
       currentHiZ.dispose();

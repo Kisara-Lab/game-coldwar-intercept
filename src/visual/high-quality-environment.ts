@@ -8,6 +8,9 @@ import {
   abs,
   clamp,
   dot,
+  asin,
+  atan,
+  cos,
   exp,
   float,
   floor,
@@ -40,6 +43,7 @@ export interface HighQualityEnvironment {
   setEnabled(enabled: boolean): void;
   setUltraDetail(texture: THREE.Texture | null, volumeTexture?: THREE.Data3DTexture | THREE.Texture | null): void;
   setAtmosphereLuts(transmittance: THREE.Texture | null, singleScattering: THREE.Texture | null, multipleScattering: THREE.Texture | null): void;
+  setDynamicSkyViewLut(texture: THREE.Texture | null): void;
   setAuroraMode(enabled: boolean, intensity?: number): void;
   setLightingEnvironment(preset: LightingEnvironmentPreset): void;
   setWeatherFronts(fronts: readonly { center: THREE.Vector3; radius: number; intensity: number; cloudBase: number; cloudTop: number }[]): void;
@@ -60,12 +64,20 @@ function buildTslSkyMaterial(
   const uHorizonColor = uniform(new THREE.Color(0x7899ac));
   const uSunColor = uniform(new THREE.Color(0xffd6a0));
   const uSunDir = uniform(sunDirection.clone());
+  const uMoonDir = uniform(new THREE.Vector3(0.4, 0.5, 0.7).normalize());
+  const uMoonColor = uniform(new THREE.Color(0xbcd8f5));
+  const uMoonIntensity = uniform(0);
+  const uStarIntensity = uniform(0);
+  const uStarRotation = uniform(0);
+  const uAuroraAuto = uniform(0);
   const uLutMix = uniform(0);
+  const uSkyViewMix = uniform(0);
   const uNightMix = uniform(0);
   const uAuroraMode = uniform(0);
   const transNode = texture(neutralDetail);
   const singleNode = texture(neutralDetail);
   const multiNode = texture(neutralDetail);
+  const skyViewNode = texture(neutralDetail);
 
   const evalSky = Fn(() => {
     const viewDir = normalize(positionLocal);
@@ -79,8 +91,9 @@ function buildTslSkyMaterial(
     const zenith = mix(uHorizonColor, uTopColor, smoothstep(0.08, 0.78, altitude));
     const rayleigh = vec3(0.18, 0.38, 0.72).mul(rayleighPhase).mul(float(0.18).add(opticalDepth.mul(0.56)));
     const mie = uSunColor.mul(miePhase).mul(float(0.12).add(opticalDepth.mul(0.7)));
-    const disk = smoothstep(0.99972, 0.99991, mu);
-    const halo = pow(mu, 72.0).mul(0.72);
+    const sunVis = smoothstep(-0.04, 0.04, uSunDir.y);
+    const disk = smoothstep(0.99972, 0.99991, mu).mul(sunVis);
+    const halo = pow(mu, 72.0).mul(0.72).mul(sunVis);
     let col = zenith.add(rayleigh.mul(0.72)).add(mie.mul(0.62)).add(uSunColor.mul(disk.mul(4.8).add(halo.mul(0.7))));
     col = col.add(vec3(0.22, 0.3, 0.36).mul(pow(float(1.0).sub(altitude), 5.0)));
 
@@ -98,11 +111,41 @@ function buildTslSkyMaterial(
     physSky = physSky.add(vec3(0.34, 0.16, 0.055).mul(sunsetBand.mul(0.22)));
     col = mix(col, physSky, uLutMix);
 
-    let night = mix(vec3(0.008, 0.014, 0.045), vec3(0.025, 0.075, 0.105), pow(float(1.0).sub(abs(viewDir.y)), 3.0));
-    const starHash = fract(sin(dot(floor(viewDir.xz.mul(1800.0)), vec2(12.9898, 78.233))).mul(43758.5453));
-    const star = step(float(0.9945), starHash).mul(smoothstep(0.035, 0.3, viewDir.y));
-    night = night.add(vec3(0.62, 0.78, 1.0).mul(star).mul(float(0.65).add(fract(viewDir.x.mul(913.0)).mul(1.1))));
-    col = mix(col, night, max(uNightMix, uAuroraMode));
+    // Live WebGPU Compute Sky-View LUT (Rayleigh + Mie + Ozone Chappuis + lunar scattering + subtle aurora)
+    const svAz = atan(viewDir.x, viewDir.z);
+    const svU = fract(svAz.div(6.2831853).add(0.5));
+    const svElev = asin(clamp(viewDir.y, -1.0, 1.0)).div(1.5707963);
+    const svSign = svElev.greaterThanEqual(0).select(float(1.0), float(-1.0));
+    const svV = clamp(svSign.mul(pow(max(abs(svElev), 0.0001), 0.5)).mul(0.5).add(0.5), 0.002, 0.998);
+    const skyViewCol = skyViewNode.sample(vec2(svU, svV)).rgb.add(uSunColor.mul(disk.mul(2.4).add(halo.mul(0.18))));
+    col = mix(col, skyViewCol, uSkyViewMix);
+
+    // Crisp lunar disk + silver halo
+    const moonMu = max(dot(viewDir, uMoonDir), 0);
+    const moonVis = smoothstep(-0.03, 0.06, uMoonDir.y).mul(uMoonIntensity);
+    const moonDisk = smoothstep(0.99955, 0.99982, moonMu).mul(moonVis);
+    const moonHalo = pow(moonMu, 48.0).mul(0.45).mul(moonVis);
+    col = col.add(uMoonColor.mul(moonDisk.mul(2.8).add(moonHalo)));
+
+    // Rotating sidereal starfield + faint diagonal Milky Way glow at twilight/night
+    const cosR = cos(uStarRotation);
+    const sinR = sin(uStarRotation);
+    const rotX = viewDir.x.mul(cosR).sub(viewDir.z.mul(sinR));
+    const rotZ = viewDir.x.mul(sinR).add(viewDir.z.mul(cosR));
+    const starGrid = vec2(rotX, rotZ).div(max(float(0.18), viewDir.y.add(0.12)));
+    const starHash = fract(sin(dot(floor(starGrid.mul(160.0)), vec2(12.9898, 78.233))).mul(43758.5453));
+    const starTwinkle = float(0.72).add(fract(viewDir.x.mul(913.0).add(viewDir.z.mul(417.0))).mul(0.95));
+    const star = step(float(0.9942), starHash).mul(smoothstep(0.035, 0.24, viewDir.y)).mul(starTwinkle);
+    const milkyBand = exp(pow(rotX.mul(0.75).add(rotZ.mul(0.45)).sub(viewDir.y.mul(0.35)), 2.0).negate().mul(16.0))
+      .mul(smoothstep(0.04, 0.42, viewDir.y)).mul(0.065);
+    const starWeight = max(uStarIntensity, max(uNightMix.mul(0.9), uAuroraMode));
+    col = col.add(vec3(0.74, 0.85, 1.0).mul(star.mul(1.15).add(milkyBand)).mul(starWeight));
+
+    // Legacy fallback dark night blend only when Sky-View LUT is inactive
+    const legacyNight = mix(vec3(0.008, 0.014, 0.045), vec3(0.025, 0.075, 0.105), pow(float(1.0).sub(abs(viewDir.y)), 3.0))
+      .add(vec3(0.62, 0.78, 1.0).mul(star));
+    const legacyBlend = max(uNightMix, uAuroraMode).mul(float(1.0).sub(uSkyViewMix));
+    col = mix(col, legacyNight, legacyBlend);
     return vec4(col, 1.0);
   })();
 
@@ -118,12 +161,20 @@ function buildTslSkyMaterial(
     uHorizonColor,
     uSunColor,
     uSunDir,
+    uMoonDir,
+    uMoonColor,
+    uMoonIntensity,
+    uStarIntensity,
+    uStarRotation,
+    uAuroraAuto,
     uLutMix,
+    uSkyViewMix,
     uNightMix,
     uAuroraMode,
     transNode,
     singleNode,
     multiNode,
+    skyViewNode,
   };
 }
 
@@ -139,6 +190,8 @@ function buildTslCloudMaterial(
   const uProximityFade = uniform(1);
   const uNightMix = uniform(0);
   const uSunDir = uniform(sunDirection.clone());
+  const uCloudLitColor = uniform(new THREE.Color(0xfff0d0));
+  const uCloudDarkColor = uniform(new THREE.Color(0x3b4e63));
   const uUltraMix = uniform(0);
   const detailNode = texture(neutralDetail);
   const volumeNode = texture3D(neutralVolume);
@@ -224,8 +277,8 @@ function buildTslCloudMaterial(
           const powder = float(1.0).sub(exp(d.negate().mul(2.8))).mul(exp(lightD.negate().mul(0.8)));
           const forwardSilver = pow(max(dot(ray, sunN.negate()), 0), 7.0).mul(float(1.0).sub(trans));
           const alpha = float(1.0).sub(exp(d.negate().mul(stepSize).mul(2.55)));
-          const daylight = mix(vec3(0.18, 0.28, 0.38), vec3(1.04, 0.95, 0.79), clamp(light.add(powder.mul(0.16)).add(forwardSilver.mul(0.24)), 0, 1));
-          const twilight = mix(vec3(0.035, 0.065, 0.11), vec3(0.24, 0.31, 0.4), clamp(light.mul(0.72).add(powder.mul(0.08)), 0, 1));
+          const daylight = mix(uCloudDarkColor, uCloudLitColor, clamp(light.add(powder.mul(0.16)).add(forwardSilver.mul(0.24)), 0, 1));
+          const twilight = mix(uCloudDarkColor.mul(0.55), uCloudLitColor.mul(0.72), clamp(light.mul(0.72).add(powder.mul(0.08)), 0, 1));
           const cloudCol = mix(daylight, twilight, uNightMix);
           color.addAssign(trans.mul(alpha).mul(cloudCol));
           trans.mulAssign(float(1.0).sub(alpha));
@@ -253,6 +306,8 @@ function buildTslCloudMaterial(
     uProximityFade,
     uNightMix,
     uSunDir,
+    uCloudLitColor,
+    uCloudDarkColor,
     uUltraMix,
     detailNode,
     volumeNode,
@@ -423,6 +478,12 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
         tslSky.uLutMix.value = transmittance && singleScattering && multipleScattering ? 1 : 0;
       }
     },
+    setDynamicSkyViewLut: (tex) => {
+      if (tslSky) {
+        tslSky.skyViewNode.value = tex ?? neutralDetail;
+        tslSky.uSkyViewMix.value = tex ? 1 : 0;
+      }
+    },
     setAuroraMode: (enabled, intensity = 1) => {
       const val = enabled ? THREE.MathUtils.clamp(0.18 + intensity * 0.28, 0.18, 0.5) : 0;
       if (glSkyMaterial) glSkyMaterial.uniforms.auroraMode.value = val;
@@ -443,11 +504,19 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
         tslSky.uHorizonColor.value.setHex(preset.skyHorizonColor);
         tslSky.uSunColor.value.setHex(preset.sunColor);
         tslSky.uNightMix.value = preset.nightMix;
+        if (preset.moonDirection) tslSky.uMoonDir.value.copy(preset.moonDirection);
+        if (preset.moonColor !== undefined) tslSky.uMoonColor.value.setHex(preset.moonColor);
+        tslSky.uMoonIntensity.value = preset.moonIntensity ?? 0;
+        tslSky.uStarIntensity.value = preset.starIntensity ?? preset.nightMix;
+        tslSky.uStarRotation.value = ((preset.hourOfDay ?? 16) / 24) * Math.PI * 2;
+        tslSky.uAuroraAuto.value = preset.auroraAutoIntensity ?? 0;
       }
       glCloudMaterials.forEach((material) => { material.uniforms.nightMix.value = preset.nightMix; });
       tslClouds.forEach((c) => {
         c.uNightMix.value = preset.nightMix;
         c.uSunDir.value.copy(preset.sunDirection);
+        if (preset.cloudLitColor !== undefined) c.uCloudLitColor.value.setHex(preset.cloudLitColor);
+        if (preset.cloudDarkColor !== undefined) c.uCloudDarkColor.value.setHex(preset.cloudDarkColor);
       });
     },
     setWeatherFronts: (fronts) => { weatherFronts = fronts; },

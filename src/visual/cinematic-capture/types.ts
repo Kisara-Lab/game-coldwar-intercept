@@ -3,9 +3,14 @@ export type CaptureFormat = "png" | "webp";
 export type CaptureToneMapping = "agx" | "aces";
 export type CaptureBackend = "bvh-pathtracer" | "webgpu-compute" | "webgl2-fallback";
 export type CaptureViewMode = "final" | "pt-raw" | "composite";
+export type CaptureSkyMood = "auto" | "golden-afternoon" | "dusk" | "dawn" | "god-rays";
 
 export type CaptureLookPresetId =
   | "original"
+  | "golden-afternoon"
+  | "dusk"
+  | "dawn"
+  | "god-rays"
   | "cold-war-35mm"
   | "storm-drama"
   | "golden-intercept"
@@ -13,6 +18,7 @@ export type CaptureLookPresetId =
 
 export interface CaptureSettings {
   presetId: CaptureLookPresetId;
+  skyMood: CaptureSkyMood;
   resolution: CaptureResolutionPreset;
   format: CaptureFormat;
   toneMapping: CaptureToneMapping;
@@ -23,6 +29,8 @@ export interface CaptureSettings {
   sunElevationDeg: number;
   sunAzimuthDeg: number;
   sunIntensity: number;
+  godRaysIntensity: number;
+  cloudDensity: number;
   exposure: number;
   bloomIntensity: number;
   dofEnabled: boolean;

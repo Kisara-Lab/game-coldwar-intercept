@@ -283,8 +283,11 @@ type SubsystemState = {
 };
 const initialSettings: UserSettings = loadUserSettings();
 const initialCanvas = document.querySelector("#scene") as HTMLCanvasElement;
-const bootedRenderer = await bootstrapRenderer(initialCanvas, initialSettings.graphicsTier);
+const bootedRenderer = await bootstrapRenderer(initialCanvas, initialSettings.graphicsTier, {
+  epicRiskAccepted: initialSettings.epicRiskAccepted,
+});
 const isNativeWebGpu = bootedRenderer.mode === "webgpu";
+const isEpicObservatory = isNativeWebGpu && bootedRenderer.activeTier === "webgpu-epic";
 const canvas = bootedRenderer.canvas;
 const renderer: any = bootedRenderer.renderer;
 setThreatParticleBackend(isNativeWebGpu ? "webgpu" : "webgl2");
@@ -381,9 +384,9 @@ const atmosphericFill = new THREE.DirectionalLight(0x83b8dc, 0);
 atmosphericFill.position.set(140, 180, -180);
 scene.add(atmosphericFill);
 const nightSubjectFill = createNightSubjectFill(scene);
-const ocean = createOceanSurface({ nativeWebGpu: isNativeWebGpu });
+const ocean = createOceanSurface({ nativeWebGpu: isNativeWebGpu, epic: isEpicObservatory });
 scene.add(ocean.object);
-const highQualityEnvironment = createHighQualityEnvironment({ nativeWebGpu: isNativeWebGpu });
+const highQualityEnvironment = createHighQualityEnvironment({ nativeWebGpu: isNativeWebGpu, epic: isEpicObservatory });
 scene.add(highQualityEnvironment.object);
 let activeLightingPreset = environmentPresetFor();
 const arcticCoastBackdrop = createArcticCoastBackdrop();
@@ -422,6 +425,7 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
       Math.max(1, Math.round(innerHeight * displayPixelRatio)),
       camera,
       bootedRenderer.adapterInfo,
+      { preset: isEpicObservatory ? "epic" : "ultra", forceOverride: bootedRenderer.epicRiskAccepted },
     );
     webGpuProfiler = createWebGpuProfiler(bootedRenderer.webgpuRenderer, webGpuUltraResult.features);
     highQualityEnvironment.setUltraDetail(webGpuUltraResult.detailTexture, webGpuUltraResult.volumeTexture);
@@ -455,7 +459,15 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
         supported: webGpuUltraResult.features.ssgiSupported,
       },
     );
-    tileShadowController = createWebGpuTileShadowController(sun, scene, activeTileShadowEnabled);
+    const maxArrayLayers = Number(
+      (bootedRenderer.webgpuRenderer.backend as unknown as { device?: { limits?: { maxTextureArrayLayers?: number } } })
+        ?.device?.limits?.maxTextureArrayLayers ?? 256,
+    );
+    tileShadowController = createWebGpuTileShadowController(sun, scene, activeTileShadowEnabled, {
+      grid: isEpicObservatory ? 4 : 2,
+      maxTextureArrayLayers: maxArrayLayers,
+      forceOverride: bootedRenderer.epicRiskAccepted,
+    });
   } catch (error) {
     console.error("Failed to initialize native WebGPU Ultra compute resources:", error);
     webGpuUltraStatus = "failed";
@@ -493,9 +505,10 @@ const applyTileShadowEnabled = (enabled: boolean) => {
 };
 const applyWaterReflEnabled = (enabled: boolean) => {
   ocean.setPlanarReflectionsEnabled(enabled);
+  const reflLabel = isEpicObservatory ? "PLANAR_0.75X_5TAP_SKY_LUT" : "PLANAR_0.5X_SKY_LUT";
   telemetryBridge.set(
     "webGpuUltraWaterRefl",
-    isNativeWebGpu ? (ocean.getPlanarReflectionsEnabled() ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY") : "OFF",
+    isNativeWebGpu ? (ocean.getPlanarReflectionsEnabled() ? reflLabel : "SKY_LUT_ONLY") : "OFF",
   );
   updateWebGpuUltraStatus();
 };
@@ -3495,6 +3508,69 @@ ultraQualityField.innerHTML =
 sandbox.insertBefore(ultraQualityField, sandbox.querySelector("#sbStart"));
 const webGpuUltraInput = ultraQualityField.querySelector("input") as HTMLInputElement;
 const webGpuUltraStatusElement = ultraQualityField.querySelector("span") as HTMLSpanElement;
+const epicQualityField = document.createElement("label");
+epicQualityField.className = "sandbox-toggle";
+epicQualityField.innerHTML =
+  '<input id="sbWebGpuEpic" type="checkbox"> EPIC • NORTH ATLANTIC OBSERVATORY (4K SKY / 8K SHADOW / 128² FFT — HIGH-END GPU) <span id="sbWebGpuEpicStatus">IDLE</span>';
+sandbox.insertBefore(epicQualityField, sandbox.querySelector("#sbStart"));
+const webGpuEpicInput = epicQualityField.querySelector("input") as HTMLInputElement;
+const webGpuEpicStatusElement = epicQualityField.querySelector("span") as HTMLSpanElement;
+
+function getEpicRiskCopy(isZh: boolean, warnings: readonly string[]) {
+  const warnText = warnings.length
+    ? (isZh ? `检测到风险项：${warnings.join(" / ")}。` : `Detected limits/warnings: ${warnings.join(" / ")}.`)
+    : "";
+  return {
+    title: isZh ? "EPIC 极端画质风险提醒（允许强开）" : "EPIC EXTREME GPU RISK WARNING (FORCE OVERRIDE)",
+    body: isZh
+      ? `EPIC 将同时拉满 4K HDR 银河天穹、8K 4×4 阴影、128² 三级联 FFT 海面、0.75× 4×16 SSGI+SSR+平面水反、24×40 体积云、160×90×64 Froxel 与 262K 粒子，可能导致帧率骤降、显存耗尽或 GPU 驱动重置。${warnText ? " " + warnText : ""}`
+      : `EPIC enables 4K HDR sky, 8K 4×4 shadows, 128² 3-cascade FFT ocean, 0.75× 4×16 SSGI+SSR+planar reflections, 24×40 volumetric clouds, 160×90×64 Froxel, and 262K particles simultaneously. Non-enthusiast GPUs may suffer severe FPS drops, VRAM exhaustion, or driver resets.${warnText ? " " + warnText : ""}`,
+    checkbox: isZh
+      ? "我已了解并接受上述风险，仍要强制运行 EPIC"
+      : "I understand and accept the risks — force-run EPIC anyway",
+    confirmBtn: isZh ? "接受提醒并强制启动 EPIC（重载）" : "FORCE LAUNCH EPIC (RELOAD)",
+    cancelBtn: isZh ? "保持 ULTRA 画质" : "STAY IN ULTRA",
+  };
+}
+
+const sbEpicRiskBox = document.createElement("div");
+sbEpicRiskBox.id = "sbWebGpuEpicRiskBox";
+sbEpicRiskBox.style.cssText = [
+  "margin:4px 0 8px",
+  "padding:8px 10px",
+  "border:1px solid rgba(255,210,122,0.58)",
+  "background:rgba(38,26,8,0.68)",
+  "color:#ffe6b3",
+  "font:11px/1.45 'IBM Plex Mono',monospace",
+].join(";");
+sbEpicRiskBox.hidden = !(isEpicObservatory || bootedRenderer.epicRiskGatePending);
+sbEpicRiskBox.innerHTML = `<div id="sbWebGpuEpicRiskText" style="margin-bottom:6px"></div><label class="sandbox-toggle" style="margin:0;color:#fff2d1"><input id="sbWebGpuEpicAcceptRisk" type="checkbox"> <span id="sbWebGpuEpicAcceptLabel"></span></label>`;
+sandbox.insertBefore(sbEpicRiskBox, sandbox.querySelector("#sbStart"));
+const sbEpicRiskText = sbEpicRiskBox.querySelector("#sbWebGpuEpicRiskText") as HTMLDivElement;
+const sbEpicAcceptRiskInput = sbEpicRiskBox.querySelector("#sbWebGpuEpicAcceptRisk") as HTMLInputElement;
+const sbEpicAcceptLabel = sbEpicRiskBox.querySelector("#sbWebGpuEpicAcceptLabel") as HTMLSpanElement;
+
+let cfgEpicRiskBox: HTMLDivElement | null = null;
+let cfgEpicRiskText: HTMLDivElement | null = null;
+let cfgEpicAcceptRiskInput: HTMLInputElement | null = null;
+let cfgEpicAcceptLabel: HTMLSpanElement | null = null;
+let epicGateRiskTitle: HTMLElement | null = null;
+let epicGateRiskText: HTMLElement | null = null;
+let epicGateAcceptLabel: HTMLElement | null = null;
+
+function refreshEpicRiskCopy() {
+  const isZh = userSettings.language === "zh-CN";
+  const copy = getEpicRiskCopy(isZh, bootedRenderer.epicCapabilityWarnings);
+  sbEpicRiskText.textContent = copy.body;
+  sbEpicAcceptLabel.textContent = copy.checkbox;
+  if (cfgEpicRiskText) cfgEpicRiskText.textContent = copy.body;
+  if (cfgEpicAcceptLabel) cfgEpicAcceptLabel.textContent = copy.checkbox;
+  if (epicGateRiskTitle) epicGateRiskTitle.textContent = copy.title;
+  if (epicGateRiskText) epicGateRiskText.textContent = copy.body;
+  if (epicGateAcceptLabel) epicGateAcceptLabel.textContent = copy.checkbox;
+}
+refreshEpicRiskCopy();
+
 const auroraRuntime = createAuroraRuntime({
   scene,
   renderer,
@@ -3512,25 +3588,54 @@ const auroraRuntime = createAuroraRuntime({
 
 highQualityEnvironmentInput.checked = bootedRenderer.activeTier !== "standard";
 webGpuUltraInput.checked = isNativeWebGpu;
+webGpuEpicInput.checked = isEpicObservatory || bootedRenderer.epicRiskGatePending;
+sbEpicAcceptRiskInput.checked = userSettings.epicRiskAccepted || bootedRenderer.epicRiskAccepted;
 
 function updateWebGpuUltraStatus() {
+  const isZh = userSettings.language === "zh-CN";
   webGpuUltraStatusElement.textContent = webGpuUltraStatus === "failed" ? "FAILED / CLICK TO RETRY" : webGpuUltraStatus.toUpperCase();
   webGpuUltraStatusElement.dataset.status = webGpuUltraStatus;
+  if (isEpicObservatory) {
+    webGpuEpicStatusElement.textContent = webGpuUltraStatus.toUpperCase();
+    webGpuEpicStatusElement.dataset.status = webGpuUltraStatus;
+  } else if (webGpuEpicInput.checked && !userSettings.epicRiskAccepted) {
+    webGpuEpicStatusElement.textContent = isZh ? "需勾选确认" : "CONFIRM RISK";
+    webGpuEpicStatusElement.dataset.status = "confirm";
+  } else {
+    webGpuEpicStatusElement.textContent = "OFF";
+    webGpuEpicStatusElement.dataset.status = "idle";
+  }
   ultraQualityField.title = webGpuUltraError || webGpuUltraAdapter || "Native WebGPU Ultra requires a page reload when switching backends";
   const nativeActive = isNativeWebGpu && webGpuUltraStatus === "active";
-  telemetryBridge.set("webGpuUltraRequested", String(bootedRenderer.requestedTier === "webgpu-ultra" || webGpuUltraInput.checked));
+  const epicActive = nativeActive && isEpicObservatory;
+  const tileLabel = nativeActive && tileShadowController
+    ? tileShadowController.enabled
+      ? (tileShadowController.tilesLabel === "4x4" ? "TILE_4X4_8192_FOLLOW" : "TILE_2X2_4096_FOLLOW")
+      : "SINGLE_2048"
+    : "OFF";
+  const reflModeLabel = nativeActive
+    ? (ocean.getPlanarReflectionsEnabled()
+      ? (epicActive ? "PLANAR_0.75X_5TAP_SKY_LUT" : "PLANAR_0.5X_SKY_LUT")
+      : "SKY_LUT_ONLY")
+    : "OFF";
+  telemetryBridge.set("graphicsTier", bootedRenderer.activeTier);
+  telemetryBridge.set("webGpuEpicObservatory", epicActive ? "active" : "off");
+  telemetryBridge.set("webGpuEpicRiskAccepted", String(userSettings.epicRiskAccepted || bootedRenderer.epicRiskAccepted));
+  telemetryBridge.set("webGpuEpicRiskGate", bootedRenderer.epicRiskGatePending ? "pending" : "clear");
+  telemetryBridge.set("webGpuEpicWarnings", bootedRenderer.epicCapabilityWarnings.join(",") || "none");
+  telemetryBridge.set("webGpuUltraRequested", String(bootedRenderer.requestedTier === "webgpu-ultra" || bootedRenderer.requestedTier === "webgpu-epic" || webGpuUltraInput.checked || webGpuEpicInput.checked));
   telemetryBridge.set("webGpuUltraStatus", webGpuUltraStatus);
   telemetryBridge.set("webGpuUltraBackend", nativeActive ? "WEBGPU_NATIVE" : "WEBGL2");
   telemetryBridge.set("webGpuUltraAdapter", webGpuUltraAdapter);
   telemetryBridge.set("webGpuUltraError", webGpuUltraError);
-  telemetryBridge.set("webGpuUltraCloudDetail", nativeActive ? "STORAGE_FBM_128_ZERO_READBACK" : "OFF");
-  telemetryBridge.set("webGpuUltraCloudVolume", nativeActive ? "STORAGE3D_64X32X64_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraCloudDetail", nativeActive ? (epicActive ? "STORAGE_FBM_256_ZERO_READBACK" : "STORAGE_FBM_128_ZERO_READBACK") : "OFF");
+  telemetryBridge.set("webGpuUltraCloudVolume", nativeActive ? (epicActive ? "STORAGE3D_128X48X128_ZERO_READBACK" : "STORAGE3D_64X32X64_ZERO_READBACK") : "OFF");
   telemetryBridge.set("webGpuUltraDepth", nativeActive ? "OPAQUE_LAYER_DEPTH_NATIVE" : "OFF");
   telemetryBridge.set("webGpuUltraTemporal", nativeActive && nativePostPipeline ? `NATIVE_${nativePostPipeline.upscalerMode.toUpperCase()}_${nativePostPipeline.internalScale.toFixed(2)}X` : "OFF");
   telemetryBridge.set("webGpuUpscaler", nativeActive && nativePostPipeline ? nativePostPipeline.upscalerMode : "off");
   telemetryBridge.set("webGpuUltraInternalScale", nativeActive && nativePostPipeline ? nativePostPipeline.internalScale.toFixed(2) : "1.00");
-  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? "SSGI_RECURRENT_0.5X" : "GTAO_FALLBACK") : "OFF");
-  telemetryBridge.set("webGpuUltraTileShadow", nativeActive && tileShadowController ? (tileShadowController.enabled ? "TILE_2X2_4096_FOLLOW" : "SINGLE_2048") : "OFF");
+  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? (epicActive ? "SSGI_RECURRENT_0.75X_4X16_SSR" : "SSGI_RECURRENT_0.5X") : "GTAO_FALLBACK") : "OFF");
+  telemetryBridge.set("webGpuUltraTileShadow", tileLabel);
   telemetryBridge.set("webGpuUltraShadowRes", nativeActive && tileShadowController ? tileShadowController.effectiveResolution : "2048x2048");
   telemetryBridge.set("webGpuF16", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.shaderF16Enabled) : "false");
   telemetryBridge.set("webGpuSubgroups", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.subgroupsEnabled) : "false");
@@ -3545,26 +3650,36 @@ function updateWebGpuUltraStatus() {
     telemetryBridge.set("gpuFps", webGpuProfiler.snapshot.fps.toFixed(1));
   }
   telemetryBridge.set("webGpuUltraCloudShadows", nativeActive ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
-  telemetryBridge.set("webGpuUltraFroxel", nativeActive && nativePostPipeline?.froxelEnabled ? "STORAGE3D_120X68X48_24_LIGHT" : "OFF");
+  telemetryBridge.set("webGpuUltraFroxel", nativeActive && nativePostPipeline?.froxelEnabled ? (epicActive ? "STORAGE3D_160X90X64_32_LIGHT" : "STORAGE3D_120X68X48_24_LIGHT") : "OFF");
   telemetryBridge.set("webGpuUltraFroxelSpace", nativeActive ? "WORLD_LOG_STORAGE3D_ZERO_READBACK" : "OFF");
   telemetryBridge.set("webGpuUltraLighting", nativeActive ? "NATIVE_CLUSTERED_LIGHTING" : "WEBGL2_FORWARD");
   telemetryBridge.set("webGpuUltraClustered", nativeActive ? "NATIVE_CLUSTERED_1024_32_24_64" : "OFF");
   telemetryBridge.set("webGpuUltraAtmosphere", nativeActive && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphere.backend ?? "OFF" : "OFF");
   telemetryBridge.set("webGpuUltraCelestialSky", nativeActive && webGpuUltraResult ? webGpuUltraResult.celestialSky.backend : "OFF");
-  telemetryBridge.set("webGpuUltraOcean", nativeActive && ultraOceanFftEnabled ? "FFT_16X64_TSL_ZERO_READBACK" : "GERSTNER");
+  telemetryBridge.set("webGpuUltraOcean", nativeActive && ultraOceanFftEnabled ? (epicActive ? "FFT_16X128_3CASCADE_TSL_ZERO_READBACK" : "FFT_16X64_TSL_ZERO_READBACK") : "GERSTNER");
   telemetryBridge.set("webGpuUltraOceanCompute", nativeActive && ultraOceanFftEnabled ? "COMPUTE_RADIX2_ZERO_READBACK" : "OFF");
-  telemetryBridge.set("webGpuUltraWaterRefl", nativeActive ? (ocean.getPlanarReflectionsEnabled() ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY") : "OFF");
+  telemetryBridge.set("webGpuUltraWaterRefl", reflModeLabel);
   telemetryBridge.set("webGpuUltraHiZ", nativeActive ? "MIN_MAX_DEPTH_STORAGE_ZERO_READBACK" : "OFF");
   telemetryBridge.set("webGpuUltraHiZLevels", nativeActive ? String(webGpuUltraResult?.hiz.levels ?? 0) : "0");
   telemetryBridge.set("webGpuUltraHiZConsumers", nativeActive ? String(nativePostPipeline?.hizConsumersCount ?? 0) : "0");
   telemetryBridge.flush(performance.now(), true);
 }
 
-async function configureWebGpuUltra(requested: boolean) {
-  const targetTier: GraphicsTier = requested ? "webgpu-ultra" : highQualityEnvironmentInput.checked ? "high-quality" : "standard";
+async function configureWebGpuUltra(requested: boolean, epic = false) {
+  const targetTier: GraphicsTier = requested
+    ? (epic ? "webgpu-epic" : "webgpu-ultra")
+    : highQualityEnvironmentInput.checked
+      ? "high-quality"
+      : "standard";
+  if (targetTier === "webgpu-epic" && !userSettings.epicRiskAccepted) {
+    sbEpicRiskBox.hidden = false;
+    updateWebGpuUltraStatus();
+    sbEpicAcceptRiskInput.focus();
+    return;
+  }
   userSettings.graphicsTier = targetTier;
   saveUserSettings(userSettings);
-  if (requested !== isNativeWebGpu) {
+  if (requested !== isNativeWebGpu || (requested && targetTier !== bootedRenderer.activeTier)) {
     showRendererReloadPrompt(targetTier, userSettings.language === "zh-CN");
     updateWebGpuUltraStatus();
     return;
@@ -3573,7 +3688,46 @@ async function configureWebGpuUltra(requested: boolean) {
 }
 
 webGpuUltraInput.addEventListener("change", () => {
-  void configureWebGpuUltra(webGpuUltraInput.checked);
+  if (webGpuUltraInput.checked && webGpuEpicInput.checked) {
+    webGpuEpicInput.checked = false;
+    sbEpicRiskBox.hidden = true;
+  }
+  void configureWebGpuUltra(webGpuUltraInput.checked, false);
+});
+webGpuEpicInput.addEventListener("change", () => {
+  if (webGpuEpicInput.checked) {
+    webGpuUltraInput.checked = true;
+    sbEpicRiskBox.hidden = false;
+    if (!userSettings.epicRiskAccepted) {
+      updateWebGpuUltraStatus();
+      sbEpicAcceptRiskInput.focus();
+      return;
+    }
+  } else {
+    sbEpicRiskBox.hidden = true;
+  }
+  void configureWebGpuUltra(webGpuEpicInput.checked || webGpuUltraInput.checked, webGpuEpicInput.checked);
+});
+sbEpicAcceptRiskInput.addEventListener("change", () => {
+  const accepted = sbEpicAcceptRiskInput.checked;
+  userSettings.epicRiskAccepted = accepted;
+  if (cfgEpicAcceptRiskInput) cfgEpicAcceptRiskInput.checked = accepted;
+  saveUserSettings(userSettings);
+  if (accepted) {
+    webGpuUltraInput.checked = true;
+    webGpuEpicInput.checked = true;
+    void configureWebGpuUltra(true, true);
+  } else if (webGpuEpicInput.checked) {
+    webGpuEpicInput.checked = false;
+    sbEpicRiskBox.hidden = true;
+    if (cfgEpicRiskBox) cfgEpicRiskBox.hidden = true;
+    const fallbackTier: GraphicsTier = isNativeWebGpu ? "webgpu-ultra" : (highQualityEnvironmentInput.checked ? "high-quality" : "standard");
+    userSettings.graphicsTier = fallbackTier;
+    saveUserSettings(userSettings);
+    updateWebGpuUltraStatus();
+  } else {
+    updateWebGpuUltraStatus();
+  }
 });
 webGpuUltraStatusElement.addEventListener("click", (event) => {
   if (webGpuUltraStatus !== "failed") return;
@@ -3582,6 +3736,56 @@ webGpuUltraStatusElement.addEventListener("click", (event) => {
   saveUserSettings(userSettings);
   location.reload();
 });
+
+if (bootedRenderer.epicRiskGatePending) {
+  const epicGateModal = document.createElement("div");
+  epicGateModal.className = "restart-confirm-modal";
+  epicGateModal.id = "epicRiskGateModal";
+  epicGateModal.setAttribute("role", "alertdialog");
+  epicGateModal.setAttribute("aria-modal", "true");
+  epicGateModal.setAttribute("aria-labelledby", "epicGateRiskTitle");
+  epicGateModal.style.zIndex = "12500";
+  const copy = getEpicRiskCopy(userSettings.language === "zh-CN", bootedRenderer.epicCapabilityWarnings);
+  epicGateModal.innerHTML = `<div class="restart-confirm-card" style="max-width:560px;border:1px solid rgba(255,210,122,0.75);background:rgba(18,13,6,0.96);color:#ffe8b8">
+    <h2 id="epicGateRiskTitle" style="color:#ffd88a;margin-top:0">${copy.title}</h2>
+    <p id="epicGateRiskText" style="font:12px/1.55 'IBM Plex Mono',monospace;color:#f4dfb2;margin:0 0 12px">${copy.body}</p>
+    <label class="sandbox-toggle" style="margin:0 0 14px;color:#fff2d1"><input id="epicGateAcceptRisk" type="checkbox"> <span id="epicGateAcceptLabel">${copy.checkbox}</span></label>
+    <div class="restart-confirm-actions">
+      <button type="button" class="hud-btn" id="epicGateCancelBtn">${copy.cancelBtn}</button>
+      <button type="button" class="hud-btn primary" id="epicGateConfirmBtn" disabled style="border-color:#ffd88a;background:#4a3510;color:#fff2d1">${copy.confirmBtn}</button>
+    </div>
+  </div>`;
+  document.body.appendChild(epicGateModal);
+  epicGateRiskTitle = epicGateModal.querySelector("#epicGateRiskTitle") as HTMLElement;
+  epicGateRiskText = epicGateModal.querySelector("#epicGateRiskText") as HTMLElement;
+  epicGateAcceptLabel = epicGateModal.querySelector("#epicGateAcceptLabel") as HTMLElement;
+  const gateCheck = epicGateModal.querySelector("#epicGateAcceptRisk") as HTMLInputElement;
+  const gateConfirm = epicGateModal.querySelector("#epicGateConfirmBtn") as HTMLButtonElement;
+  const gateCancel = epicGateModal.querySelector("#epicGateCancelBtn") as HTMLButtonElement;
+  gateCheck.addEventListener("change", () => {
+    gateConfirm.disabled = !gateCheck.checked;
+  });
+  gateConfirm.addEventListener("click", () => {
+    if (!gateCheck.checked) return;
+    userSettings.epicRiskAccepted = true;
+    userSettings.graphicsTier = "webgpu-epic";
+    saveUserSettings(userSettings);
+    sbEpicAcceptRiskInput.checked = true;
+    if (cfgEpicAcceptRiskInput) cfgEpicAcceptRiskInput.checked = true;
+    location.reload();
+  });
+  gateCancel.addEventListener("click", () => {
+    epicGateModal.remove();
+    if (userSettings.graphicsTier === "webgpu-epic") {
+      userSettings.graphicsTier = bootedRenderer.activeTier;
+      saveUserSettings(userSettings);
+    }
+    webGpuEpicInput.checked = false;
+    sbEpicRiskBox.hidden = true;
+    updateWebGpuUltraStatus();
+  });
+  gateCheck.focus();
+}
 updateWebGpuUltraStatus();
 const airPresetField = document.createElement("label");
 airPresetField.className = "sandbox-field";
@@ -6379,8 +6583,13 @@ settingsModal.innerHTML = `<div class="restart-confirm-card settings-card">
         <option value="standard">STANDARD (WEBGL2)</option>
         <option value="high-quality">HIGH QUALITY (SKY + CLOUDS)</option>
         <option value="webgpu-ultra">WEBGPU ULTRA (COMPUTE)</option>
+        <option value="webgpu-epic">EPIC • NORTH ATLANTIC OBSERVATORY (MAX)</option>
       </select>
     </label>
+    <div id="cfgEpicRiskBox" hidden style="grid-column:1 / -1;padding:8px 10px;border:1px solid rgba(255,210,122,0.58);background:rgba(38,26,8,0.68);color:#ffe6b3;font:11px/1.45 'IBM Plex Mono',monospace">
+      <div id="cfgEpicRiskText" style="margin-bottom:6px"></div>
+      <label class="sandbox-toggle" style="margin:0;color:#fff2d1"><input id="cfgEpicAcceptRisk" type="checkbox"> <span id="cfgEpicAcceptLabel"></span></label>
+    </div>
     <label>ULTRA UPSCALER
       <select id="cfgUpscaler">
         <option value="traa">TRAA (1.0x NATIVE)</option>
@@ -6479,6 +6688,11 @@ const closeHelpModal = () => {
 (helpModal.querySelector("#helpCloseBtn") as HTMLButtonElement).addEventListener("click", closeHelpModal);
 
 const cfgGraphicsTier = settingsModal.querySelector("#cfgGraphicsTier") as HTMLSelectElement;
+cfgEpicRiskBox = settingsModal.querySelector("#cfgEpicRiskBox") as HTMLDivElement;
+cfgEpicRiskText = settingsModal.querySelector("#cfgEpicRiskText") as HTMLDivElement;
+cfgEpicAcceptRiskInput = settingsModal.querySelector("#cfgEpicAcceptRisk") as HTMLInputElement;
+cfgEpicAcceptLabel = settingsModal.querySelector("#cfgEpicAcceptLabel") as HTMLSpanElement;
+refreshEpicRiskCopy();
 const cfgUpscaler = settingsModal.querySelector("#cfgUpscaler") as HTMLSelectElement;
 const cfgSsgi = settingsModal.querySelector("#cfgSsgi") as HTMLInputElement;
 const cfgTileShadow = settingsModal.querySelector("#cfgTileShadow") as HTMLInputElement;
@@ -6494,6 +6708,9 @@ const cfgFailureCustom = settingsModal.querySelector("#cfgFailureCustom") as HTM
 
 function syncSettingsUiFromState() {
   cfgGraphicsTier.value = userSettings.graphicsTier;
+  if (cfgEpicAcceptRiskInput) cfgEpicAcceptRiskInput.checked = userSettings.epicRiskAccepted || bootedRenderer.epicRiskAccepted;
+  if (cfgEpicRiskBox) cfgEpicRiskBox.hidden = cfgGraphicsTier.value !== "webgpu-epic";
+  refreshEpicRiskCopy();
   cfgUpscaler.value = activeUpscalerSelection.mode;
   cfgSsgi.checked = activeSsgiEnabled;
   cfgSsgi.disabled = !isNativeWebGpu || !(webGpuUltraResult?.features.ssgiSupported ?? false);
@@ -6537,12 +6754,63 @@ cfgFailureCustom.addEventListener("change", () => {
 
 cfgGraphicsTier.addEventListener("change", () => {
   const nextTier = cfgGraphicsTier.value as GraphicsTier;
+  if (nextTier === "webgpu-epic") {
+    if (cfgEpicRiskBox) cfgEpicRiskBox.hidden = false;
+    sbEpicRiskBox.hidden = false;
+    refreshEpicRiskCopy();
+    if (!userSettings.epicRiskAccepted) {
+      webGpuUltraInput.checked = true;
+      webGpuEpicInput.checked = true;
+      updateWebGpuUltraStatus();
+      cfgEpicAcceptRiskInput?.focus();
+      return;
+    }
+  } else if (cfgEpicRiskBox) {
+    cfgEpicRiskBox.hidden = true;
+    sbEpicRiskBox.hidden = true;
+  }
   userSettings.graphicsTier = nextTier;
   saveUserSettings(userSettings);
   highQualityEnvironmentInput.checked = nextTier !== "standard";
-  webGpuUltraInput.checked = nextTier === "webgpu-ultra";
-  if ((nextTier === "webgpu-ultra") !== isNativeWebGpu) {
+  webGpuUltraInput.checked = nextTier === "webgpu-ultra" || nextTier === "webgpu-epic";
+  webGpuEpicInput.checked = nextTier === "webgpu-epic";
+  updateWebGpuUltraStatus();
+  const wantsWebGpu = nextTier === "webgpu-ultra" || nextTier === "webgpu-epic";
+  if (wantsWebGpu !== isNativeWebGpu || (wantsWebGpu && nextTier !== bootedRenderer.activeTier)) {
     showRendererReloadPrompt(nextTier, userSettings.language === "zh-CN");
+  }
+});
+cfgEpicAcceptRiskInput?.addEventListener("change", () => {
+  const accepted = Boolean(cfgEpicAcceptRiskInput?.checked);
+  userSettings.epicRiskAccepted = accepted;
+  sbEpicAcceptRiskInput.checked = accepted;
+  saveUserSettings(userSettings);
+  if (accepted) {
+    if (cfgGraphicsTier.value === "webgpu-epic") {
+      userSettings.graphicsTier = "webgpu-epic";
+      saveUserSettings(userSettings);
+      highQualityEnvironmentInput.checked = true;
+      webGpuUltraInput.checked = true;
+      webGpuEpicInput.checked = true;
+      updateWebGpuUltraStatus();
+      if (!isNativeWebGpu || bootedRenderer.activeTier !== "webgpu-epic") {
+        showRendererReloadPrompt("webgpu-epic", userSettings.language === "zh-CN");
+      }
+    } else {
+      updateWebGpuUltraStatus();
+    }
+  } else if (cfgGraphicsTier.value === "webgpu-epic") {
+    const safeTier: GraphicsTier = bootedRenderer.activeTier === "webgpu-epic" ? "webgpu-ultra" : bootedRenderer.activeTier;
+    cfgGraphicsTier.value = safeTier;
+    userSettings.graphicsTier = safeTier;
+    saveUserSettings(userSettings);
+    if (cfgEpicRiskBox) cfgEpicRiskBox.hidden = true;
+    sbEpicRiskBox.hidden = true;
+    webGpuEpicInput.checked = false;
+    webGpuUltraInput.checked = safeTier === "webgpu-ultra";
+    updateWebGpuUltraStatus();
+  } else {
+    updateWebGpuUltraStatus();
   }
 });
 cfgUpscaler.addEventListener("change", () => {
@@ -6591,6 +6859,8 @@ cfgLanguage.addEventListener("change", () => {
   setLanguage(userSettings.language);
   saveUserSettings(userSettings);
   langToggleBtn.textContent = userSettings.language === "zh-CN" ? "中文" : "EN";
+  refreshEpicRiskCopy();
+  updateWebGpuUltraStatus();
 });
 (settingsModal.querySelector("#cfgResetBtn") as HTMLButtonElement).addEventListener("click", () => {
   Object.assign(userSettings, DEFAULT_USER_SETTINGS);
@@ -6600,7 +6870,11 @@ cfgLanguage.addEventListener("change", () => {
   tacticalAudioBus.setMusicVolume(userSettings.musicVolume);
   tacticalAudioBus.setSfxVolume(userSettings.sfxVolume);
   void tacticalAudioBus.setMuted(userSettings.muted);
+  sbEpicAcceptRiskInput.checked = false;
+  sbEpicRiskBox.hidden = true;
+  webGpuEpicInput.checked = false;
   syncSettingsUiFromState();
+  updateWebGpuUltraStatus();
   langToggleBtn.textContent = "EN";
 });
 
@@ -11693,25 +11967,41 @@ function tick(now: number) {
   telemetryBridge.set("environmentSunAltitudeDeg", activeLightingPreset.sunAltitudeDeg.toFixed(1));
   telemetryBridge.set("environmentTimeOfDay", activeLightingPreset.id);
   telemetryBridge.set("environmentExposure", renderer.toneMappingExposure.toFixed(2));
-  telemetryBridge.set("environmentShadowMode", isNativeWebGpu && tileShadowController?.enabled ? "TILE_PCF_4K_2X2" : (renderer.shadowMap.type === THREE.PCFSoftShadowMap || renderer.shadowMap.type === THREE.PCFShadowMap) ? "PCF_SOFT" : "OTHER");
-  telemetryBridge.set("environmentAoMode", isNativeWebGpu ? (nativePostPipeline?.ssgiEnabled ? "NATIVE_SSGI_RECURRENT_0.5X" : "NATIVE_GTAO_HALF_RES_16") : aoPass?.enabled ? (aoPass.aoMode === "gtao-denoised" ? "GTAO_DENOISED" : "SSAO") : "OFF");
+  telemetryBridge.set("environmentShadowMode", isNativeWebGpu && tileShadowController?.enabled ? (isEpicObservatory && tileShadowController.tilesLabel === "4x4" ? "TILE_PCF_8K_4X4" : "TILE_PCF_4K_2X2") : (renderer.shadowMap.type === THREE.PCFSoftShadowMap || renderer.shadowMap.type === THREE.PCFShadowMap) ? "PCF_SOFT" : "OTHER");
+  telemetryBridge.set("environmentAoMode", isNativeWebGpu ? (nativePostPipeline?.ssgiEnabled ? (isEpicObservatory ? "NATIVE_SSGI_RECURRENT_0.75X_4X16_SSR" : "NATIVE_SSGI_RECURRENT_0.5X") : "NATIVE_GTAO_HALF_RES_16") : aoPass?.enabled ? (aoPass.aoMode === "gtao-denoised" ? "GTAO_DENOISED" : "SSAO") : "OFF");
   telemetryBridge.set("environmentIndirectLighting", bouncedLightEnvironment && scene.environment === bouncedLightEnvironment ? "PMREM_MULTI_BOUNCE" : isNativeWebGpu ? "NATIVE_CLUSTERED_PBR" : "OFF");
   telemetryBridge.set("environmentGodRays", (isNativeWebGpu || cinematicAtmospherePass?.enabled) ? "RADIAL_COLOR_OCCLUSION_28" : "OFF");
   telemetryBridge.set("environmentColorGrade", (isNativeWebGpu || cinematicAtmospherePass?.enabled) ? "CINEMATIC_OCEAN_LUT_16" : "OFF");
   const nativeActive = isNativeWebGpu && webGpuUltraStatus === "active";
-  telemetryBridge.set("webGpuUltraRequested", String(bootedRenderer.requestedTier === "webgpu-ultra" || webGpuUltraInput.checked));
+  const epicActive = nativeActive && isEpicObservatory;
+  const tileLabel = nativeActive && tileShadowController
+    ? tileShadowController.enabled
+      ? (tileShadowController.tilesLabel === "4x4" ? "TILE_4X4_8192_FOLLOW" : "TILE_2X2_4096_FOLLOW")
+      : "SINGLE_2048"
+    : "OFF";
+  const reflModeLabel = nativeActive
+    ? (ocean.getPlanarReflectionsEnabled()
+      ? (epicActive ? "PLANAR_0.75X_5TAP_SKY_LUT" : "PLANAR_0.5X_SKY_LUT")
+      : "SKY_LUT_ONLY")
+    : "OFF";
+  telemetryBridge.set("graphicsTier", bootedRenderer.activeTier);
+  telemetryBridge.set("webGpuEpicObservatory", epicActive ? "active" : "off");
+  telemetryBridge.set("webGpuEpicRiskAccepted", String(userSettings.epicRiskAccepted || bootedRenderer.epicRiskAccepted));
+  telemetryBridge.set("webGpuEpicRiskGate", bootedRenderer.epicRiskGatePending ? "pending" : "clear");
+  telemetryBridge.set("webGpuEpicWarnings", bootedRenderer.epicCapabilityWarnings.join(",") || "none");
+  telemetryBridge.set("webGpuUltraRequested", String(bootedRenderer.requestedTier === "webgpu-ultra" || bootedRenderer.requestedTier === "webgpu-epic" || webGpuUltraInput.checked || webGpuEpicInput.checked));
   telemetryBridge.set("webGpuUltraStatus", webGpuUltraStatus);
   telemetryBridge.set("webGpuUltraBackend", nativeActive ? "WEBGPU_NATIVE" : "WEBGL2");
   telemetryBridge.set("webGpuUltraAdapter", webGpuUltraAdapter);
   telemetryBridge.set("webGpuUltraError", webGpuUltraError);
-  telemetryBridge.set("webGpuUltraCloudDetail", nativeActive ? "STORAGE_FBM_128_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraCloudDetail", nativeActive ? (epicActive ? "STORAGE_FBM_256_ZERO_READBACK" : "STORAGE_FBM_128_ZERO_READBACK") : "OFF");
   telemetryBridge.set("webGpuUltraDepth", nativeActive ? "OPAQUE_LAYER_DEPTH_NATIVE" : "OFF");
-  telemetryBridge.set("webGpuUltraCloudVolume", nativeActive ? "STORAGE3D_64X32X64_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraCloudVolume", nativeActive ? (epicActive ? "STORAGE3D_128X48X128_ZERO_READBACK" : "STORAGE3D_64X32X64_ZERO_READBACK") : "OFF");
   telemetryBridge.set("webGpuUltraTemporal", nativeActive && nativePostPipeline ? `NATIVE_${nativePostPipeline.upscalerMode.toUpperCase()}_${nativePostPipeline.internalScale.toFixed(2)}X` : "OFF");
   telemetryBridge.set("webGpuUpscaler", nativeActive && nativePostPipeline ? nativePostPipeline.upscalerMode : "off");
   telemetryBridge.set("webGpuUltraInternalScale", nativeActive && nativePostPipeline ? nativePostPipeline.internalScale.toFixed(2) : "1.00");
-  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? "SSGI_RECURRENT_0.5X" : "GTAO_FALLBACK") : "OFF");
-  telemetryBridge.set("webGpuUltraTileShadow", nativeActive && tileShadowController ? (tileShadowController.enabled ? "TILE_2X2_4096_FOLLOW" : "SINGLE_2048") : "OFF");
+  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? (epicActive ? "SSGI_RECURRENT_0.75X_4X16_SSR" : "SSGI_RECURRENT_0.5X") : "GTAO_FALLBACK") : "OFF");
+  telemetryBridge.set("webGpuUltraTileShadow", tileLabel);
   telemetryBridge.set("webGpuUltraShadowRes", nativeActive && tileShadowController ? tileShadowController.effectiveResolution : "2048x2048");
   telemetryBridge.set("webGpuF16", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.shaderF16Enabled) : "false");
   telemetryBridge.set("webGpuSubgroups", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.subgroupsEnabled) : "false");
@@ -11726,7 +12016,7 @@ function tick(now: number) {
     telemetryBridge.set("gpuFps", webGpuProfiler.snapshot.fps.toFixed(1));
   }
   telemetryBridge.set("webGpuUltraCloudShadows", nativeActive ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
-  telemetryBridge.set("webGpuUltraFroxel", nativeActive && nativePostPipeline?.froxelEnabled ? "STORAGE3D_120X68X48_24_LIGHT" : "OFF");
+  telemetryBridge.set("webGpuUltraFroxel", nativeActive && nativePostPipeline?.froxelEnabled ? (epicActive ? "STORAGE3D_160X90X64_32_LIGHT" : "STORAGE3D_120X68X48_24_LIGHT") : "OFF");
   telemetryBridge.set("webGpuUltraFroxelSpace", nativeActive ? "WORLD_LOG_STORAGE3D_ZERO_READBACK" : "OFF");
   telemetryBridge.set("webGpuUltraFroxelUpdates", String(froxelUpdateCount));
   telemetryBridge.set("webGpuUltraFroxelLights", String(froxelLightCount));
@@ -11734,9 +12024,9 @@ function tick(now: number) {
   telemetryBridge.set("webGpuUltraLighting", nativeActive ? "NATIVE_CLUSTERED_LIGHTING" : "WEBGL2_FORWARD");
   telemetryBridge.set("webGpuUltraClustered", nativeActive ? "NATIVE_CLUSTERED_1024_32_24_64" : "OFF");
   telemetryBridge.set("webGpuUltraClusteredLights", String(clusteredLightCount));
-  telemetryBridge.set("webGpuUltraOcean", nativeActive && ultraOceanFftEnabled ? "FFT_16X64_TSL_ZERO_READBACK" : "GERSTNER");
+  telemetryBridge.set("webGpuUltraOcean", nativeActive && ultraOceanFftEnabled ? (epicActive ? "FFT_16X128_3CASCADE_TSL_ZERO_READBACK" : "FFT_16X64_TSL_ZERO_READBACK") : "GERSTNER");
   telemetryBridge.set("webGpuUltraOceanCompute", nativeActive && ultraOceanFftEnabled ? "COMPUTE_RADIX2_ZERO_READBACK" : "OFF");
-  telemetryBridge.set("webGpuUltraWaterRefl", nativeActive ? (ocean.getPlanarReflectionsEnabled() ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY") : "OFF");
+  telemetryBridge.set("webGpuUltraWaterRefl", reflModeLabel);
   telemetryBridge.set("webGpuUltraAtmosphere", nativeActive && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphere.backend ?? "OFF" : "OFF");
   telemetryBridge.set("webGpuUltraCelestialSky", nativeActive && webGpuUltraResult ? webGpuUltraResult.celestialSky.backend : "OFF");
   telemetryBridge.set("webGpuUltraHiZ", nativeActive ? "MIN_MAX_DEPTH_STORAGE_ZERO_READBACK" : "OFF");
@@ -12243,7 +12533,7 @@ function tick(now: number) {
     : highQualityEnvironmentEnabled
       ? "high"
       : "low";
-  updateRegisteredAssetDetailLods(scene, camera.position, assetDetailQuality);
+  updateRegisteredAssetDetailLods(scene, camera.position, assetDetailQuality, isEpicObservatory ? 2.0 : 1.0);
   telemetryBridge.set("assetDetailQuality", assetDetailQuality);
   updateShipLights();
   defender.userData.smokePuffs?.forEach((puff: THREE.Mesh, index: number) => {
@@ -12380,8 +12670,14 @@ function tick(now: number) {
               ssgiSupported: nativePostPipeline!.ssgiSupported,
               tileShadowEnabled: Boolean(tileShadowController?.enabled),
               shadowResolution: tileShadowController?.effectiveResolution ?? "2048x2048",
+              shadowGridLabel: tileShadowController?.tilesLabel ?? "2x2",
+              tierLabel: isEpicObservatory ? "WEBGPU EPIC • OBSERVATORY" : "WEBGPU PROFILER",
+              froxelLabel: isEpicObservatory ? "160x90x64 (32L)" : "120x68x48",
+              ssgiLabel: isEpicObservatory ? "ON (0.75x 4x16) + SSR" : "ON (RECURRENT 0.5x)",
               waterReflEnabled: ocean.getPlanarReflectionsEnabled(),
-              waterReflMode: ocean.getPlanarReflectionsEnabled() ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY",
+              waterReflMode: ocean.getPlanarReflectionsEnabled()
+                ? (isEpicObservatory ? "PLANAR_0.75X_5TAP_SKY_LUT" : "PLANAR_0.5X_SKY_LUT")
+                : "SKY_LUT_ONLY",
               features: webGpuUltraResult.features,
               adapterName: webGpuUltraAdapter,
               indirectParticlesActive: webGpuUltraResult.particles.diagnostics().active,

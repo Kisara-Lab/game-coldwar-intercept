@@ -62,8 +62,10 @@ export interface OceanSurface {
 class WebGpuTslOcean implements OceanSurface {
   readonly backend = "webgpu-fft" as const;
   readonly object: THREE.Mesh;
-  private readonly geometry = new THREE.PlaneGeometry(2200, 2200, 256, 256);
+  private readonly objectGeo: THREE.PlaneGeometry;
+  private readonly geometry: THREE.PlaneGeometry;
   private readonly material: MeshBasicNodeMaterial;
+  private readonly isEpic: boolean;
   private readonly neutralCloudVolume = new THREE.Data3DTexture(new Uint8Array([0, 128, 255, 255]), 1, 1, 1);
   private readonly neutralCloudDetail = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, THREE.RGBAFormat);
   private readonly neutralSkyLut = new THREE.DataTexture(new Uint8Array([36, 72, 108, 255]), 1, 1, THREE.RGBAFormat);
@@ -99,7 +101,10 @@ class WebGpuTslOcean implements OceanSurface {
   private planarReflectionsEnabled = true;
   private currentTime = 0;
 
-  constructor() {
+  constructor(epic = false) {
+    this.isEpic = epic;
+    this.geometry = new THREE.PlaneGeometry(epic ? 2400 : 2200, epic ? 2400 : 2200, epic ? 384 : 256, epic ? 384 : 256);
+    this.objectGeo = this.geometry;
     this.neutralCloudVolume.format = THREE.RGBAFormat;
     this.neutralCloudVolume.needsUpdate = true;
     this.neutralCloudDetail.needsUpdate = true;
@@ -109,7 +114,7 @@ class WebGpuTslOcean implements OceanSurface {
     this.cloudVolTexNode = texture3D(this.neutralCloudVolume);
     this.cloudDetailTexNode = texture(this.neutralCloudDetail);
     this.skyViewLutNode = texture(this.neutralSkyLut);
-    this.planarReflector = reflector({ resolutionScale: 0.5, bounces: false });
+    this.planarReflector = reflector({ resolutionScale: epic ? 0.75 : 0.5, bounces: false });
     const origUpdateBefore = this.planarReflector.reflector.updateBefore.bind(this.planarReflector.reflector);
     this.planarReflector.reflector.updateBefore = (frame: any) => {
       if (!this.planarReflectionsEnabled) return;
@@ -253,10 +258,26 @@ class WebGpuTslOcean implements OceanSurface {
       const chopDx: any = spChopX.b.sub(spChop.b).mul(1.15).mul(this.uSpectrumMix).mul(detailFade);
       const chopDz: any = spChopZ.b.sub(spChop.b).mul(1.15).mul(this.uSpectrumMix).mul(detailFade);
 
+      // EPIC 3rd crisp 18m wind-ripple FFT cascade (distance-faded past 140m to avoid aliasing)
+      let rippleDx: any = float(0.0);
+      let rippleDz: any = float(0.0);
+      if (this.isEpic) {
+        const nearFade = float(1.0).sub(smoothstep(55.0, 185.0, distCam));
+        const r3x = worldPos.x.mul(0.34).sub(worldPos.z.mul(0.94));
+        const r3z = worldPos.x.mul(0.94).add(worldPos.z.mul(0.34));
+        const spUv3 = fract(vec2(r3x, r3z).div(18.0).add(0.19));
+        const spFrame3 = floor(mod(this.uTime.mul(1.65).add(9.0), this.uSpectrumFrames));
+        const spRip: any = this.spectrumTexNode.sample(vec2(spUv3.x, spFrame3.add(spUv3.y).div(this.uSpectrumFrames)));
+        const spRipX: any = this.spectrumTexNode.sample(vec2(fract(spUv3.x.add(1.5 / 18.0)), spFrame3.add(spUv3.y).div(this.uSpectrumFrames)));
+        const spRipZ: any = this.spectrumTexNode.sample(vec2(spUv3.x, spFrame3.add(fract(spUv3.y.add(1.5 / 18.0))).div(this.uSpectrumFrames)));
+        rippleDx = spRipX.b.sub(spRip.b).mul(0.75).mul(this.uSpectrumMix).mul(nearFade);
+        rippleDz = spRipZ.b.sub(spRip.b).mul(0.75).mul(this.uSpectrumMix).mul(nearFade);
+      }
+
       const n = normalize(vec3(
-        capDx.negate().sub(swellDx).sub(chopDx),
+        capDx.negate().sub(swellDx).sub(chopDx).sub(rippleDx),
         float(1.0),
-        capDz.negate().sub(swellDz).sub(chopDz),
+        capDz.negate().sub(swellDz).sub(chopDz).sub(rippleDz),
       ));
 
       const ndv = max(dot(n, viewDir), 0.001);
@@ -286,7 +307,14 @@ class WebGpuTslOcean implements OceanSurface {
       const tap0 = this.planarReflector.sample(uv0).rgb;
       const tap1 = this.planarReflector.sample(clamp(uv0.add(vec2(n.x.mul(0.003), streakSpan)), vec2(0.002), vec2(0.998))).rgb;
       const tap2 = this.planarReflector.sample(clamp(uv0.sub(vec2(n.x.mul(0.003), streakSpan)), vec2(0.002), vec2(0.998))).rgb;
-      const planarRaw = tap0.mul(0.5).add(tap1.mul(0.25)).add(tap2.mul(0.25));
+      let planarRaw: any;
+      if (this.isEpic) {
+        const tap3 = this.planarReflector.sample(clamp(uv0.add(vec2(n.x.mul(0.006), streakSpan.mul(1.9))), vec2(0.002), vec2(0.998))).rgb;
+        const tap4 = this.planarReflector.sample(clamp(uv0.sub(vec2(n.x.mul(0.006), streakSpan.mul(1.9))), vec2(0.002), vec2(0.998))).rgb;
+        planarRaw = tap0.mul(0.36).add(tap1.mul(0.20)).add(tap2.mul(0.20)).add(tap3.mul(0.12)).add(tap4.mul(0.12));
+      } else {
+        planarRaw = tap0.mul(0.5).add(tap1.mul(0.25)).add(tap2.mul(0.25));
+      }
       const planarLum = dot(planarRaw, vec3(0.2126, 0.7152, 0.0722));
       const nightBoost = float(1.0).add(this.uNightMix.mul(0.45).mul(smoothstep(0.28, 0.92, planarLum)));
       const planarCol = planarRaw.mul(nightBoost);
@@ -381,9 +409,12 @@ class WebGpuTslOcean implements OceanSurface {
       const water = waterBase.add(sssColor.mul(sssTerm.mul(0.42))).mul(mix(float(1.0), cloudShadow, this.uCloudMix.mul(0.55)));
       const reflShaded = reflected.mul(mix(float(1.0), cloudShadow, this.uCloudMix.mul(0.22).mul(float(1.0).sub(planarWeight.mul(0.7)))));
       const glitterAtt = glitter.mul(mix(float(1.0), float(0.44), coverage.mul(this.uCloudMix)));
+      const sunSpecTint = this.isEpic
+        ? vec3(this.uSunColor.r.mul(1.05), this.uSunColor.g, this.uSunColor.b.mul(0.94))
+        : vec3(this.uSunColor.r, this.uSunColor.g, this.uSunColor.b);
 
       let col = mix(water, reflShaded, clamp(fresnel.mul(0.92).add(0.06), 0.0, 0.96))
-        .add(this.uSunColor.mul(glitterAtt.add(broad)))
+        .add(sunSpecTint.mul(glitterAtt.add(broad)))
         .add(this.uMoonColor.mul(moonGlitter.add(moonBroad)))
         .add(foamTint.mul(foam.mul(0.58)));
       col = col.add(this.uSkyColor.mul(float(1.0).sub(cloudShadow)).mul(0.018).mul(this.uCloudMix));
@@ -644,6 +675,6 @@ class WebglOcean implements OceanSurface {
   dispose() { this.geometry.dispose(); this.standardMaterial.dispose(); this.highQualityMaterial.dispose(); this.neutralCloudVolume.dispose(); this.neutralCloudDetail.dispose(); }
 }
 
-export function createOceanSurface(options?: { nativeWebGpu?: boolean }): OceanSurface {
-  return options?.nativeWebGpu ? new WebGpuTslOcean() : new WebglOcean();
+export function createOceanSurface(options?: { nativeWebGpu?: boolean; epic?: boolean }): OceanSurface {
+  return options?.nativeWebGpu ? new WebGpuTslOcean(Boolean(options.epic)) : new WebglOcean();
 }

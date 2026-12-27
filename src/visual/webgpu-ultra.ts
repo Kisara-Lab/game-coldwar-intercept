@@ -24,6 +24,10 @@ const VOLUME_HEIGHT = 32;
 const VOLUME_DEPTH = 64;
 
 export interface NativeWebGpuUltraResources {
+  readonly preset: "ultra" | "epic";
+  readonly detailSize: number;
+  readonly volumeDimensions: readonly [number, number, number];
+  readonly particleBudget: number;
   readonly features: WebGpuComputeFeatures;
   readonly detailTexture: StorageTexture;
   readonly volumeTexture: Storage3DTexture;
@@ -38,7 +42,7 @@ export interface NativeWebGpuUltraResources {
   dispose(): void;
 }
 
-const CLOUD_DETAIL_WGSL = `
+const buildCloudDetailWgsl = (size: number) => `
   @group(0) @binding(0) var outputTexture: texture_storage_2d<rgba8unorm, write>;
   fn hash21(p: vec2<f32>) -> f32 {
     let q = fract(p * vec2<f32>(123.34, 456.21));
@@ -54,8 +58,8 @@ const CLOUD_DETAIL_WGSL = `
   }
   @compute @workgroup_size(8, 8)
   fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= ${DETAIL_SIZE}u || id.y >= ${DETAIL_SIZE}u) { return; }
-    var p = vec2<f32>(id.xy) / ${DETAIL_SIZE}.0 * 8.0;
+    if (id.x >= ${size}u || id.y >= ${size}u) { return; }
+    var p = vec2<f32>(id.xy) / ${size}.0 * 8.0;
     var n = 0.0; var amplitude = 0.56;
     for (var octave = 0; octave < 5; octave++) {
       n += valueNoise(p) * amplitude;
@@ -67,7 +71,7 @@ const CLOUD_DETAIL_WGSL = `
   }
 `;
 
-const CLOUD_VOLUME_WGSL = `
+const buildCloudVolumeWgsl = (w: number, h: number, d: number) => `
   @group(0) @binding(0) var volumeTexture: texture_storage_3d<rgba8unorm, write>;
   fn hash31(p: vec3<f32>) -> f32 {
     let q = fract(p * vec3<f32>(127.1, 311.7, 74.7));
@@ -78,8 +82,8 @@ const CLOUD_VOLUME_WGSL = `
     let a = mix(hash31(i), hash31(i + vec3<f32>(1, 0, 0)), u.x);
     let b = mix(hash31(i + vec3<f32>(0, 1, 0)), hash31(i + vec3<f32>(1, 1, 0)), u.x);
     let c = mix(hash31(i + vec3<f32>(0, 0, 1)), hash31(i + vec3<f32>(1, 0, 1)), u.x);
-    let d = mix(hash31(i + vec3<f32>(0, 1, 1)), hash31(i + vec3<f32>(1, 1, 1)), u.x);
-    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
+    let d2 = mix(hash31(i + vec3<f32>(0, 1, 1)), hash31(i + vec3<f32>(1, 1, 1)), u.x);
+    return mix(mix(a, b, u.y), mix(c, d2, u.y), u.z);
   }
   fn field(p0: vec3<f32>) -> f32 {
     var p = p0 * vec3<f32>(1.0, 1.35, 1.0);
@@ -89,14 +93,14 @@ const CLOUD_VOLUME_WGSL = `
       p = p * 2.03 + vec3<f32>(5.3, 7.1, 3.7);
       a *= 0.5;
     }
-    let h = p0.y;
-    let shape = smoothstep(0.01, 0.18, h) * (1.0 - smoothstep(0.7, 0.99, h));
+    let hh = p0.y;
+    let shape = smoothstep(0.01, 0.18, hh) * (1.0 - smoothstep(0.7, 0.99, hh));
     return max(0.0, (n - 0.46) * 2.15) * shape;
   }
   @compute @workgroup_size(4, 4, 4)
   fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= ${VOLUME_WIDTH}u || id.y >= ${VOLUME_HEIGHT}u || id.z >= ${VOLUME_DEPTH}u) { return; }
-    let uv = (vec3<f32>(id) + 0.5) / vec3<f32>(${VOLUME_WIDTH}.0, ${VOLUME_HEIGHT}.0, ${VOLUME_DEPTH}.0);
+    if (id.x >= ${w}u || id.y >= ${h}u || id.z >= ${d}u) { return; }
+    let uv = (vec3<f32>(id) + 0.5) / vec3<f32>(${w}.0, ${h}.0, ${d}.0);
     let p = uv * vec3<f32>(5.0, 2.6, 5.0);
     let density = field(uv);
     let erosion = noise(p * 3.7 + vec3<f32>(9.1, 2.7, 5.4));
@@ -116,13 +120,22 @@ export async function initializeNativeWebGpuUltra(
   height: number,
   camera: PerspectiveCamera,
   adapterInfo?: { subgroupMinSize?: number; subgroupMaxSize?: number } | null,
+  options?: { preset?: "ultra" | "epic"; forceOverride?: boolean },
 ): Promise<NativeWebGpuUltraResources> {
   const backend = renderer.backend as unknown as { device: any; get: (resource: any) => { texture: any } };
   const device = backend.device;
   if (!device) throw new Error("Native WebGPU Ultra requires an initialized WebGPU device");
   const features = resolveWebGpuComputeFeatures(device, adapterInfo);
+  const preset: "ultra" | "epic" = options?.preset === "epic" ? "epic" : "ultra";
+  const isEpic = preset === "epic";
+  const maxDim2D = Number(device?.limits?.maxTextureDimension2D ?? 8192);
+  const detailSize = isEpic && (maxDim2D >= 256 || options?.forceOverride) ? 256 : DETAIL_SIZE;
+  const volW = isEpic ? 128 : VOLUME_WIDTH;
+  const volH = isEpic ? 48 : VOLUME_HEIGHT;
+  const volD = isEpic ? 128 : VOLUME_DEPTH;
+  const particleBudget = isEpic ? 262144 : 131072;
 
-  const detailTexture = new StorageTexture(DETAIL_SIZE, DETAIL_SIZE);
+  const detailTexture = new StorageTexture(detailSize, detailSize);
   detailTexture.format = RGBAFormat;
   detailTexture.type = UnsignedByteType;
   detailTexture.wrapS = RepeatWrapping;
@@ -132,7 +145,7 @@ export async function initializeNativeWebGpuUltra(
   detailTexture.colorSpace = NoColorSpace;
   detailTexture.generateMipmaps = false;
 
-  const volumeTexture = new Storage3DTexture(VOLUME_WIDTH, VOLUME_HEIGHT, VOLUME_DEPTH);
+  const volumeTexture = new Storage3DTexture(volW, volH, volD);
   volumeTexture.format = RGBAFormat;
   volumeTexture.type = UnsignedByteType;
   volumeTexture.wrapS = RepeatWrapping;
@@ -150,8 +163,8 @@ export async function initializeNativeWebGpuUltra(
   const detailGpu = backend.get(detailTexture).texture;
   const volumeGpu = backend.get(volumeTexture).texture;
 
-  const detailModule = device.createShaderModule({ code: CLOUD_DETAIL_WGSL });
-  const volumeModule = device.createShaderModule({ code: CLOUD_VOLUME_WGSL });
+  const detailModule = device.createShaderModule({ code: buildCloudDetailWgsl(detailSize) });
+  const volumeModule = device.createShaderModule({ code: buildCloudVolumeWgsl(volW, volH, volD) });
   const [detailPipeline, volumePipeline] = await Promise.all([
     device.createComputePipelineAsync({ layout: "auto", compute: { module: detailModule, entryPoint: "main" } }),
     device.createComputePipelineAsync({ layout: "auto", compute: { module: volumeModule, entryPoint: "main" } }),
@@ -170,32 +183,49 @@ export async function initializeNativeWebGpuUltra(
   const detailPass = encoder.beginComputePass();
   detailPass.setPipeline(detailPipeline);
   detailPass.setBindGroup(0, detailBindGroup);
-  detailPass.dispatchWorkgroups(DETAIL_SIZE / 8, DETAIL_SIZE / 8);
+  detailPass.dispatchWorkgroups(detailSize / 8, detailSize / 8);
   detailPass.end();
 
   const volumePass = encoder.beginComputePass();
   volumePass.setPipeline(volumePipeline);
   volumePass.setBindGroup(0, volumeBindGroup);
-  volumePass.dispatchWorkgroups(VOLUME_WIDTH / 4, VOLUME_HEIGHT / 4, VOLUME_DEPTH / 4);
+  volumePass.dispatchWorkgroups(volW / 4, volH / 4, volD / 4);
   volumePass.end();
   device.queue.submit([encoder.finish()]);
 
   const [oceanSpectrum, atmosphere, dynamicSky, celestialSky, froxel, hiz] = await Promise.all([
-    createNativeWebGpuOceanSpectrum(renderer, { enableF16: features.shaderF16Enabled }),
+    createNativeWebGpuOceanSpectrum(renderer, {
+      enableF16: features.shaderF16Enabled,
+      resolution: isEpic ? 128 : 64,
+    }),
     createNativeWebGpuAtmosphereLuts(renderer),
-    createNativeWebGpuDynamicSky(renderer),
-    createNativeWebGpuCelestialSky(renderer),
-    createWebGpuFroxelVolume(renderer, 120, 68, 48, { enableF16: features.shaderF16Enabled }),
+    createNativeWebGpuDynamicSky(renderer, { epic: isEpic }),
+    createNativeWebGpuCelestialSky(renderer, {
+      epic: isEpic,
+      maxTextureDimension2D: maxDim2D,
+      forceOverride: Boolean(options?.forceOverride),
+    }),
+    createWebGpuFroxelVolume(
+      renderer,
+      isEpic ? 160 : 120,
+      isEpic ? 90 : 68,
+      isEpic ? 64 : 48,
+      { enableF16: features.shaderF16Enabled, maxLights: isEpic ? 32 : 24 },
+    ),
     createWebGpuHiZRuntime(renderer, Math.max(1, width), Math.max(1, height), camera.near, camera.far, {
       enableSubgroups: features.subgroupsEnabled,
     }),
   ]);
-  const particles = createNativeWebGpuParticleRuntime(renderer, 131072, {
+  const particles = createNativeWebGpuParticleRuntime(renderer, particleBudget, {
     enableSubgroups: features.subgroupsEnabled,
   });
 
   let currentHiZ = hiz;
   const resources: NativeWebGpuUltraResources = {
+    preset,
+    detailSize,
+    volumeDimensions: [volW, volH, volD],
+    particleBudget,
     features,
     detailTexture,
     volumeTexture,

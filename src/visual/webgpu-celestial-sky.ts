@@ -228,11 +228,13 @@ export interface NativeWebGpuCelestialSky {
   readonly width: number;
   readonly height: number;
   readonly starCount: number;
-  readonly backend: "COMPUTE_CELESTIAL_2048X1024_HDR_ZERO_READBACK";
+  readonly backend:
+    | "COMPUTE_CELESTIAL_2048X1024_HDR_ZERO_READBACK"
+    | "COMPUTE_CELESTIAL_4096X2048_EPIC_OBSERVATORY_ZERO_READBACK";
   dispose(): void;
 }
 
-const buildCelestialWgsl = (starCount: number) => `
+const buildCelestialWgsl = (starCount: number, width: number, height: number, epic: boolean) => `
   struct BrightStar {
     dirRadius: vec4<f32>,
     colorLum: vec4<f32>,
@@ -326,8 +328,8 @@ const buildCelestialWgsl = (starCount: number) => `
 
   @compute @workgroup_size(8, 8)
   fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= ${CELESTIAL_W}u || id.y >= ${CELESTIAL_H}u) { return; }
-    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(${CELESTIAL_W}.0, ${CELESTIAL_H}.0);
+    if (id.x >= ${width}u || id.y >= ${height}u) { return; }
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(${width}.0, ${height}.0);
     let ra = uv.x * TAU;
     let dec = (uv.y - 0.5) * PI;
     let cosDec = cos(dec);
@@ -388,25 +390,68 @@ const buildCelestialWgsl = (starCount: number) => `
     // Pleiades (M45) delicate sapphire reflection haze (RA 3.79h, Dec +24.1°)
     let m45Dir = normalize(vec3<f32>(0.4997, 0.7640, 0.4083));
     let m45D = length(eqDir - m45Dir);
-    rgb = rgb + vec3<f32>(0.38, 0.62, 1.0) * exp(-m45D * m45D / (0.017 * 0.017)) * 0.16;
+    rgb = rgb + vec3<f32>(0.38, 0.62, 1.0) * exp(-m45D * m45D / (0.017 * 0.017)) * ${epic ? "0.22" : "0.16"};
 
+    ${epic ? `
+    // EPIC Observatory deep-sky Messier nebulae: Orion M42, Double Cluster h/χ Persei, Lagoon/Trifid M8/M20
+    let m42Dir = normalize(vec3<f32>(0.1072, 0.9898, -0.0939));
+    let m42D = length(eqDir - m42Dir);
+    let m42Outer = exp(-m42D * m42D / (0.019 * 0.019)) * 0.30;
+    let m42Core = exp(-m42D * m42D / (0.0075 * 0.0075)) * 0.34;
+    rgb = rgb + vec3<f32>(0.94, 0.34, 0.58) * m42Outer + vec3<f32>(0.58, 0.88, 0.98) * m42Core;
+
+    let hPerDir = normalize(vec3<f32>(0.4465, 0.3095, 0.8400));
+    let hPerD = length(eqDir - hPerDir);
+    rgb = rgb + vec3<f32>(0.68, 0.82, 1.0) * exp(-hPerD * hPerD / (0.016 * 0.016)) * 0.24;
+
+    let m8Dir = normalize(vec3<f32>(0.0143, -0.9113, -0.4115));
+    let m8D = length(eqDir - m8Dir);
+    rgb = rgb + vec3<f32>(0.95, 0.42, 0.36) * exp(-m8D * m8D / (0.024 * 0.024)) * 0.24;
+
+    // 4 tiers of ultra-fine 4K pinpoint stars
+    let s1 = evalProceduralStarLayer(eqDir, 86.0, 0.975, 0.00120, 1.12, 11.3);
+    let s2 = evalProceduralStarLayer(eqDir, 156.0, 0.956, 0.00086, 0.78, 47.9);
+    let dustBoost = 0.26 + mwBand * dustTrans * 1.75;
+    let s3 = evalProceduralStarLayer(eqDir, 248.0, 0.912, 0.00068, 0.58, 93.7) * dustBoost;
+    let s4 = evalProceduralStarLayer(eqDir, 326.0, 0.892, 0.00052, 0.42, 141.2) * (0.14 + mwBand * dustTrans * 1.85);
+    rgb = rgb + s1 + s2 + s3 + s4;
+    ` : `
     // 3 tiers of razor-sharp circular jittered pinpoint field & galactic star-dust stars (zero squares!)
     let s1 = evalProceduralStarLayer(eqDir, 84.0, 0.976, 0.00145, 1.05, 11.3);
     let s2 = evalProceduralStarLayer(eqDir, 148.0, 0.958, 0.00105, 0.72, 47.9);
     let dustBoost = 0.24 + mwBand * dustTrans * 1.55;
     let s3 = evalProceduralStarLayer(eqDir, 236.0, 0.916, 0.00085, 0.52, 93.7) * dustBoost;
     rgb = rgb + s1 + s2 + s3;
+    `}
 
-    // Real J2000 bright-star catalog (sharp circular Airy disk + delicate optical halo)
+    // Real J2000 bright-star catalog (sharp circular Airy disk + delicate optical halo${epic ? " + 4-point diffraction spikes" : ""})
     var brightMask = clamp(dot(s1, vec3<f32>(0.333)) * 1.35, 0.0, 0.65);
     for (var i = 0u; i < STAR_COUNT; i++) {
       let s = stars[i];
-      let d = length(eqDir - s.dirRadius.xyz);
-      let r = s.dirRadius.w;
-      if (d < r * 6.4) {
+      let delta = eqDir - s.dirRadius.xyz;
+      let d = length(delta);
+      let r = s.dirRadius.w * ${epic ? "0.86" : "1.0"};
+      if (d < r * ${epic ? "12.0" : "6.4"}) {
         let core = exp(-0.5 * (d * d) / (r * r));
         let halo = exp(-0.5 * (d * d) / (r * r * 16.0)) * 0.10;
+        ${epic ? `
+        var spikes = 0.0;
+        if (s.colorLum.w > 1.18) {
+          let sDir = s.dirRadius.xyz;
+          let bUp = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0), abs(sDir.z) < 0.9);
+          let tAxis = normalize(cross(bUp, sDir));
+          let bAxis = cross(sDir, tAxis);
+          let dt = dot(delta, tAxis);
+          let db = dot(delta, bAxis);
+          let spikeW = r * 0.52;
+          let spikeL = r * 5.6;
+          spikes = (exp(-abs(dt) / spikeW) * exp(-abs(db) / spikeL)
+            + exp(-abs(db) / spikeW) * exp(-abs(dt) / spikeL)) * 0.22;
+        }
+        let contrib = (core + halo + spikes) * s.colorLum.w;
+        ` : `
         let contrib = (core + halo) * s.colorLum.w;
+        `}
         rgb = rgb + s.colorLum.rgb * contrib;
         brightMask = max(brightMask, clamp(core * 1.25 + halo * 3.0, 0.0, 1.0));
       }
@@ -416,85 +461,113 @@ const buildCelestialWgsl = (starCount: number) => `
   }
 `;
 
-export async function createNativeWebGpuCelestialSky(renderer: any): Promise<NativeWebGpuCelestialSky> {
+export async function createNativeWebGpuCelestialSky(
+  renderer: any,
+  options?: { epic?: boolean; maxTextureDimension2D?: number; forceOverride?: boolean },
+): Promise<NativeWebGpuCelestialSky> {
   const device = renderer.backend.device;
   const usage = (globalThis as any).GPUBufferUsage;
+  const wantsEpic = Boolean(options?.epic);
+  const maxDim = Number(options?.maxTextureDimension2D ?? device?.limits?.maxTextureDimension2D ?? 8192);
+  const attemptEpic = wantsEpic && (maxDim >= 4096 || Boolean(options?.forceOverride));
 
-  const texture = new StorageTexture(CELESTIAL_W, CELESTIAL_H);
-  texture.format = RGBAFormat;
-  texture.type = HalfFloatType;
-  texture.minFilter = LinearFilter;
-  texture.magFilter = LinearFilter;
-  texture.wrapS = RepeatWrapping;
-  texture.wrapT = ClampToEdgeWrapping;
-  texture.colorSpace = NoColorSpace;
-  texture.generateMipmaps = false;
-  texture.name = "WebGPU 62N HDR Celestial Sphere & Milky Way";
+  const bakeAt = async (useEpic: boolean): Promise<NativeWebGpuCelestialSky> => {
+    const width = useEpic ? 4096 : CELESTIAL_W;
+    const height = useEpic ? 2048 : CELESTIAL_H;
 
-  const starData = packBrightStars(NORTHERN_BRIGHT_STARS);
-  const starBuffer = device.createBuffer({
-    size: starData.byteLength,
-    usage: usage.STORAGE | usage.COPY_DST,
-  });
-  device.queue.writeBuffer(starBuffer, 0, starData);
+    const texture = new StorageTexture(width, height);
+    texture.format = RGBAFormat;
+    texture.type = HalfFloatType;
+    texture.minFilter = LinearFilter;
+    texture.magFilter = LinearFilter;
+    texture.wrapS = RepeatWrapping;
+    texture.wrapT = ClampToEdgeWrapping;
+    texture.colorSpace = NoColorSpace;
+    texture.generateMipmaps = false;
+    texture.name = useEpic
+      ? "WebGPU EPIC 4K 62N HDR Celestial Observatory"
+      : "WebGPU 62N HDR Celestial Sphere & Milky Way";
 
-  await renderer.initTextureAsync(texture);
-  const skyGpu = renderer.backend.get(texture).texture;
-  if (!skyGpu) {
-    starBuffer.destroy();
-    texture.dispose();
-    throw new Error("Failed to allocate native WebGPU celestial sky StorageTexture");
-  }
-
-  let scopeOpen = false;
-  try {
-    device.pushErrorScope("validation");
-    scopeOpen = true;
-    const module = device.createShaderModule({
-      code: buildCelestialWgsl(NORTHERN_BRIGHT_STARS.length),
+    const starData = packBrightStars(NORTHERN_BRIGHT_STARS);
+    const starBuffer = device.createBuffer({
+      size: starData.byteLength,
+      usage: usage.STORAGE | usage.COPY_DST,
     });
-    const pipeline = await device.createComputePipelineAsync({
-      layout: "auto",
-      compute: { module, entryPoint: "main" },
-    });
-    const bindGroup = device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [
-        { binding: 0, resource: skyGpu.createView() },
-        { binding: 1, resource: { buffer: starBuffer } },
-      ],
-    });
-    const encoder = device.createCommandEncoder();
-    const pass = encoder.beginComputePass();
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, bindGroup);
-    pass.dispatchWorkgroups(CELESTIAL_W / 8, CELESTIAL_H / 8);
-    pass.end();
-    device.queue.submit([encoder.finish()]);
-    await device.queue.onSubmittedWorkDone();
-    scopeOpen = false;
-    const validationError = await device.popErrorScope();
-    if (validationError) {
-      throw new Error(`Native WebGPU celestial sky validation failed: ${validationError.message}`);
+    device.queue.writeBuffer(starBuffer, 0, starData);
+
+    await renderer.initTextureAsync(texture);
+    const skyGpu = renderer.backend.get(texture).texture;
+    if (!skyGpu) {
+      starBuffer.destroy();
+      texture.dispose();
+      throw new Error("Failed to allocate native WebGPU celestial sky StorageTexture");
     }
-    texture.userData.zeroReadback = true;
-    return {
-      texture,
-      width: CELESTIAL_W,
-      height: CELESTIAL_H,
-      starCount: NORTHERN_BRIGHT_STARS.length,
-      backend: "COMPUTE_CELESTIAL_2048X1024_HDR_ZERO_READBACK",
-      dispose() {
-        texture.dispose();
-      },
-    };
-  } catch (err) {
-    texture.dispose();
-    throw err;
-  } finally {
-    if (scopeOpen) {
-      await device.popErrorScope().catch(() => null);
+
+    let scopeOpen = false;
+    try {
+      device.pushErrorScope("validation");
+      scopeOpen = true;
+      const module = device.createShaderModule({
+        code: buildCelestialWgsl(NORTHERN_BRIGHT_STARS.length, width, height, useEpic),
+      });
+      const pipeline = await device.createComputePipelineAsync({
+        layout: "auto",
+        compute: { module, entryPoint: "main" },
+      });
+      const bindGroup = device.createBindGroup({
+        layout: pipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: skyGpu.createView() },
+          { binding: 1, resource: { buffer: starBuffer } },
+        ],
+      });
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, bindGroup);
+      pass.dispatchWorkgroups(width / 8, height / 8);
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+      await device.queue.onSubmittedWorkDone();
+      scopeOpen = false;
+      const validationError = await device.popErrorScope();
+      if (validationError) {
+        throw new Error(`Native WebGPU celestial sky validation failed: ${validationError.message}`);
+      }
+      texture.userData.zeroReadback = true;
+      return {
+        texture,
+        width,
+        height,
+        starCount: NORTHERN_BRIGHT_STARS.length,
+        backend: useEpic
+          ? "COMPUTE_CELESTIAL_4096X2048_EPIC_OBSERVATORY_ZERO_READBACK"
+          : "COMPUTE_CELESTIAL_2048X1024_HDR_ZERO_READBACK",
+        dispose() {
+          texture.dispose();
+        },
+      };
+    } catch (err) {
+      texture.dispose();
+      throw err;
+    } finally {
+      if (scopeOpen) {
+        await device.popErrorScope().catch(() => null);
+      }
+      starBuffer.destroy();
     }
-    starBuffer.destroy();
+  };
+
+  if (attemptEpic) {
+    try {
+      return await bakeAt(true);
+    } catch (err) {
+      console.warn(
+        "EPIC 4096x2048 celestial sky allocation/validation failed under force override; retrying at 2048x1024:",
+        err,
+      );
+      return await bakeAt(false);
+    }
   }
+  return await bakeAt(false);
 }

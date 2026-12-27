@@ -166,8 +166,12 @@ export function createNativeWebGpuPostPipeline(
   initialUpscaler: { mode: UpscalerMode; scale: number },
   initialSsgi: { enabled: boolean; supported: boolean } = { enabled: true, supported: resources.features.ssgiSupported },
 ): NativeWebGpuPostPipeline {
+  const isEpic = resources.preset === "epic";
   const params = new URLSearchParams(location.search);
-  const ssrEnabled = params.get("ssr") === "on" || params.get("hizConsumers") === "ssr";
+  const ssrFlag = params.get("ssr");
+  const ssrEnabled = ssrFlag === "off"
+    ? false
+    : isEpic || ssrFlag === "on" || params.get("hizConsumers") === "ssr";
   const hizEffectsEnabled = params.get("hizEffects") !== "off";
   const hizDebug = params.get("hizDebug") ?? "off";
   const hizConsumerMode = params.get("hizConsumers") ?? "both";
@@ -177,7 +181,11 @@ export function createNativeWebGpuPostPipeline(
   const froxelEnabled = ultraAtmosphereMode !== "none" && ultraAtmosphereMode !== "scatter";
 
   const rawSsgiScale = Number(params.get("ssgiScale"));
-  const ssgiScale = Number.isFinite(rawSsgiScale) ? THREE.MathUtils.clamp(rawSsgiScale, 0.35, 1.0) : 0.5;
+  const ssgiScale = Number.isFinite(rawSsgiScale)
+    ? THREE.MathUtils.clamp(rawSsgiScale, 0.35, 1.0)
+    : isEpic
+      ? 0.75
+      : 0.5;
   const rawSsgiGi = Number(params.get("ssgiGi"));
   const ssgiGiIntensity = Number.isFinite(rawSsgiGi) ? THREE.MathUtils.clamp(rawSsgiGi, 0.0, 20.0) : 6.5;
   const ssgiSupported = initialSsgi.supported;
@@ -232,10 +240,10 @@ export function createNativeWebGpuPostPipeline(
   if (ssgiSupported) {
     ssgiPass = ssgi(colorTex, depthTex, sceneNormalTex, camera);
     ssgiPass.resolutionScale = ssgiScale;
-    ssgiPass.sliceCount.value = 2;
-    ssgiPass.stepCount.value = 8;
+    ssgiPass.sliceCount.value = isEpic ? 4 : 2;
+    ssgiPass.stepCount.value = isEpic ? 16 : 8;
     ssgiPass.useTemporalFiltering = true;
-    ssgiPass.radius.value = 18;
+    ssgiPass.radius.value = isEpic ? 22 : 18;
     ssgiPass.thickness.value = 1.8;
     ssgiPass.useScreenSpaceSampling.value = true;
     ssgiPass.backfaceLighting.value = 0.2;
@@ -279,7 +287,7 @@ export function createNativeWebGpuPostPipeline(
       },
     );
     ssgiDenoise.alphaSource = "ao";
-    ssgiDenoise.radius.value = 4.5;
+    ssgiDenoise.radius.value = isEpic ? 3.5 : 4.5;
     ssgiDenoise.strength.value = 0.25;
     ssgiDenoise.maxFrames.value = 16;
     ssgiDenoise.flickerSuppression.value = 1.0;
@@ -333,18 +341,24 @@ export function createNativeWebGpuPostPipeline(
     return clamp(factor, 0.58, 1.0);
   })() : float(1.0);
 
-  // 4. Optional SSR (off by default — ?ssr=on only)
+  // 4. Optional SSR (enabled by default in EPIC Observatory for metallic/wet hulls; ?ssr=on for Ultra)
   const ssrNode = ssrEnabled
     ? ssr(
         scenePass.getTextureNode("output"),
         opaquePass.getTextureNode("depth"),
-        opaquePass.getTextureNode("normal").rgb,
-        { camera },
+        opaquePass.getTextureNode("normal") as any,
+        {
+          camera,
+          reflectNonMetals: true,
+          metalnessNode: float(0.55),
+          roughnessNode: float(0.32),
+          binaryRefine: isEpic,
+        },
       )
     : null;
   if (ssrNode) {
-    ssrNode.resolutionScale = 0.5;
-    ssrNode.maxDistance.value = 48;
+    ssrNode.resolutionScale = isEpic ? 0.75 : 0.5;
+    ssrNode.maxDistance.value = isEpic ? 64 : 48;
     ssrNode.thickness.value = 0.6;
   }
 
@@ -443,8 +457,10 @@ export function createNativeWebGpuPostPipeline(
       shadedBase = upscaledColor.rgb.mul(boundedAo).mul(hizShading);
     }
     if (ssrNode) {
+      const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
       const ssrTex = ssrNode.getTextureNode();
-      shadedBase = mix(shadedBase, ssrTex.rgb, ssrTex.a.mul(0.42));
+      // Mask hull SSR onto opaque hulls only so ocean keeps pure hybrid planar + Sky-View LUT reflection
+      shadedBase = mix(shadedBase, ssrTex.rgb, ssrTex.a.mul(isEpic ? 0.28 : 0.42).mul(isHullSsr));
     }
     const atmosphericColor = froxelEnabled
       ? shadedBase.mul(float(1.0).sub(froxelNode.a.mul(0.32))).add(froxelNode.rgb.mul(0.75))

@@ -1,4 +1,4 @@
-export type GraphicsTier = "standard" | "high-quality" | "webgpu-ultra";
+export type GraphicsTier = "standard" | "high-quality" | "webgpu-ultra" | "webgpu-epic";
 export type UpscalerMode = "traa" | "taau" | "fsr1";
 export type UiLanguage = "en" | "zh-CN";
 export type FailureRateSettingPreset = "off" | "low" | "realistic" | "high" | "custom";
@@ -19,6 +19,7 @@ export interface UserSettings {
   ftueCompleted: boolean;
   failureRatePreset: FailureRateSettingPreset;
   failureRateCustomPercent: number;
+  epicRiskAccepted: boolean;
 }
 
 export const SETTINGS_STORAGE_KEY = "cwi.settings.v1";
@@ -39,6 +40,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   ftueCompleted: false,
   failureRatePreset: "off",
   failureRateCustomPercent: 0,
+  epicRiskAccepted: false,
 };
 
 function clamp01(value: unknown, fallback: number): number {
@@ -53,7 +55,8 @@ export function loadUserSettings(): UserSettings {
     const parsed = JSON.parse(raw) as Partial<UserSettings>;
     const tier: GraphicsTier =
       parsed.graphicsTier === "high-quality" ||
-      parsed.graphicsTier === "webgpu-ultra"
+      parsed.graphicsTier === "webgpu-ultra" ||
+      parsed.graphicsTier === "webgpu-epic"
         ? parsed.graphicsTier
         : "standard";
     const language: UiLanguage = parsed.language === "zh-CN" ? "zh-CN" : "en";
@@ -96,6 +99,7 @@ export function loadUserSettings(): UserSettings {
       ftueCompleted: Boolean(parsed.ftueCompleted),
       failureRatePreset,
       failureRateCustomPercent: Number.isFinite(customPct) ? Math.max(0, Math.min(100, customPct)) : 0,
+      epicRiskAccepted: Boolean(parsed.epicRiskAccepted),
     };
   } catch {
     return { ...DEFAULT_USER_SETTINGS };

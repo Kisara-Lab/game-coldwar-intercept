@@ -15,8 +15,8 @@ const SUN_DISTANCE = 360;
 
 export interface WebGpuTileShadowController {
   readonly enabled: boolean;
-  readonly effectiveResolution: "4096x4096" | "2048x2048";
-  readonly tilesLabel: "2x2" | "1x1";
+  readonly effectiveResolution: "8192x8192" | "4096x4096" | "2048x2048";
+  readonly tilesLabel: "4x4" | "2x2" | "1x1";
   readonly frustumSize: number;
   setEnabled(enabled: boolean): void;
   update(sunDirection: THREE.Vector3, focusPosition: THREE.Vector3): void;
@@ -49,17 +49,24 @@ export function createWebGpuTileShadowController(
   sun: THREE.DirectionalLight,
   scene: THREE.Scene,
   initialEnabled: boolean,
+  options?: { grid?: 2 | 4; maxTextureArrayLayers?: number; forceOverride?: boolean },
 ): WebGpuTileShadowController {
   if (!sun.target.parent) {
     scene.add(sun.target);
   }
 
+  const maxLayers = Number(options?.maxTextureArrayLayers ?? 256);
+  const grid = options?.grid === 4 && (maxLayers >= 16 || options?.forceOverride) ? 4 : TILE_GRID_X;
+  const effRes = TILE_RESOLUTION * grid;
+  const unitsPerTexel = TILE_FRUSTUM_SIZE / effRes;
+  const is8k = grid === 4;
+
   const params = new URLSearchParams(location.search);
   const debug = params.get("tileShadowDebug") === "on";
 
   const tileShadowNode = new TileShadowNode(sun, {
-    tilesX: TILE_GRID_X,
-    tilesY: TILE_GRID_Y,
+    tilesX: grid,
+    tilesY: grid,
     resolution: { width: TILE_RESOLUTION, height: TILE_RESOLUTION },
     debug,
   });
@@ -109,9 +116,9 @@ export function createWebGpuTileShadowController(
       sun.shadow.camera.bottom = -TILE_FRUSTUM_HALF;
       sun.shadow.camera.near = 10;
       sun.shadow.camera.far = 950;
-      sun.shadow.bias = -0.00012;
-      sun.shadow.normalBias = 0.024;
-      sun.shadow.radius = 2.0;
+      sun.shadow.bias = is8k ? -0.00008 : -0.00012;
+      sun.shadow.normalBias = is8k ? 0.016 : 0.024;
+      sun.shadow.radius = is8k ? 1.6 : 2.0;
       (sun.shadow as unknown as { shadowNode: unknown }).shadowNode = tileShadowNode;
     } else {
       (sun.shadow as unknown as { shadowNode: unknown }).shadowNode = null;
@@ -159,8 +166,8 @@ export function createWebGpuTileShadowController(
       const dotUp = focusX * _up.x + focusZ * _up.z;
       const dotDir = focusX * _dir.x + focusZ * _dir.z;
 
-      const snappedRight = Math.round(dotRight / WORLD_UNITS_PER_TEXEL) * WORLD_UNITS_PER_TEXEL;
-      const snappedUp = Math.round(dotUp / WORLD_UNITS_PER_TEXEL) * WORLD_UNITS_PER_TEXEL;
+      const snappedRight = Math.round(dotRight / unitsPerTexel) * unitsPerTexel;
+      const snappedUp = Math.round(dotUp / unitsPerTexel) * unitsPerTexel;
 
       _snappedFocus
         .set(0, 0, 0)
@@ -185,10 +192,10 @@ export function createWebGpuTileShadowController(
       return enabled;
     },
     get effectiveResolution() {
-      return enabled ? "4096x4096" : "2048x2048";
+      return enabled ? (is8k ? "8192x8192" : "4096x4096") : "2048x2048";
     },
     get tilesLabel() {
-      return enabled ? "2x2" : "1x1";
+      return enabled ? (is8k ? "4x4" : "2x2") : "1x1";
     },
     get frustumSize() {
       return enabled ? TILE_FRUSTUM_SIZE : BASELINE_FRUSTUM_SIZE;

@@ -60,6 +60,7 @@ function seeded(index: number, salt: number) {
 function buildTslSkyMaterial(
   sunDirection: THREE.Vector3,
   neutralDetail: THREE.Texture,
+  epic = false,
 ) {
   const uTopColor = uniform(new THREE.Color(0x173c68));
   const uHorizonColor = uniform(new THREE.Color(0x7899ac));
@@ -188,6 +189,31 @@ function buildTslSkyMaterial(
 
     col = col.add(mix(fallbackNightSky, celContrib, uCelestialMix));
 
+    // EPIC Observatory occasional Perseid shooting star streak across upper dark night sky
+    if (epic) {
+      const mPeriod = float(7.5);
+      const mCycle = floor(uTime.div(mPeriod));
+      const mLocal = fract(uTime.div(mPeriod));
+      const mActive = step(mLocal, float(0.14));
+      const mT = clamp(mLocal.div(0.14), 0.0, 1.0);
+      const mHashA = fract(sin(mCycle.mul(12.9898)).mul(43758.5453));
+      const mHashB = fract(sin(mCycle.mul(78.233)).mul(43758.5453));
+      const mStartAz = mHashA.mul(6.2831853);
+      const mStartEl = float(0.42).add(mHashB.mul(0.42));
+      const mDir = normalize(vec3(sin(mStartAz).mul(cos(mStartEl)), sin(mStartEl), cos(mStartAz).mul(cos(mStartEl))));
+      const mTan = normalize(vec3(cos(mStartAz), float(-0.34), sin(mStartAz).negate()));
+      const mHead = normalize(mDir.add(mTan.mul(mT.mul(0.44))));
+      const mTail = normalize(mDir.add(mTan.mul(max(float(0.0), mT.sub(0.18)).mul(0.44))));
+      const mSeg = mHead.sub(mTail);
+      const mSegLen = max(mSeg.length(), float(0.0001));
+      const mProj = clamp(dot(viewDir.sub(mTail), mSeg).div(mSegLen.mul(mSegLen)), 0.0, 1.0);
+      const mDist = viewDir.sub(mTail.add(mSeg.mul(mProj))).length();
+      const mGlow = exp(mDist.mul(mDist).negate().div(0.0000045)).mul(pow(mProj, 2.2));
+      const mFade = smoothstep(0.0, 0.25, mT).mul(float(1.0).sub(smoothstep(0.75, 1.0, mT)));
+      const meteorCol = mix(vec3(0.48, 0.96, 0.80), vec3(1.0, 0.98, 0.94), mProj);
+      col = col.add(meteorCol.mul(mGlow.mul(mFade).mul(mActive).mul(deepSkyVis).mul(horizonFade).mul(1.8)));
+    }
+
     // Legacy fallback dark night blend only when Sky-View LUT is inactive
     const legacyNight = mix(vec3(0.008, 0.014, 0.045), vec3(0.025, 0.075, 0.105), pow(float(1.0).sub(abs(viewDir.y)), 3.0))
       .add(fallbackNightSky);
@@ -233,6 +259,7 @@ function buildTslCloudMaterial(
   sunDirection: THREE.Vector3,
   neutralDetail: THREE.Texture,
   neutralVolume: THREE.Data3DTexture,
+  epic = false,
 ) {
   const uCameraLocal = uniform(new THREE.Vector3());
   const uTime = uniform(0);
@@ -309,14 +336,15 @@ function buildTslCloudMaterial(
     const tf = max(t0, t1);
     const nearT = max(max(max(tn.x, tn.y), tn.z), float(0));
     const farT = min(min(tf.x, tf.y), tf.z);
-    const stepSize = max(farT.sub(nearT), 0.0001).div(24.0);
+    const cloudSteps = epic ? 40 : 24;
+    const stepSize = max(farT.sub(nearT), 0.0001).div(float(cloudSteps));
     const stableJitter = fract(dot(screenCoordinate.xy, vec2(0.06711056, 0.00583715)));
     const trans = float(1.0).toVar();
     const color = vec3(0.0).toVar();
     const sunN = normalize(uSunDir);
 
     If(farT.greaterThan(nearT), () => {
-      Loop({ start: int(0), end: int(24), type: "int", condition: "<" }, ({ i }) => {
+      Loop({ start: int(0), end: int(cloudSteps), type: "int", condition: "<" }, ({ i }) => {
         const q = uCameraLocal.add(ray.mul(nearT.add(float(i).add(stableJitter).mul(stepSize))));
         const d = evalDensity(q);
         If(d.greaterThan(0.005), () => {
@@ -327,7 +355,8 @@ function buildTslCloudMaterial(
           const powder = float(1.0).sub(exp(d.negate().mul(2.8))).mul(exp(lightD.negate().mul(0.8)));
           const forwardSilver = pow(max(dot(ray, sunN.negate()), 0), 7.0).mul(float(1.0).sub(trans));
           const alpha = float(1.0).sub(exp(d.negate().mul(stepSize).mul(2.55)));
-          const daylight = mix(uCloudDarkColor, uCloudLitColor, clamp(light.add(powder.mul(0.16)).add(forwardSilver.mul(0.24)), 0, 1));
+          const silverGain = epic ? 0.34 : 0.24;
+          const daylight = mix(uCloudDarkColor, uCloudLitColor, clamp(light.add(powder.mul(0.16)).add(forwardSilver.mul(silverGain)), 0, 1));
           const twilight = mix(uCloudDarkColor.mul(0.55), uCloudLitColor.mul(0.72), clamp(light.mul(0.72).add(powder.mul(0.08)), 0, 1));
           const cloudCol = mix(daylight, twilight, uNightMix);
           color.addAssign(trans.mul(alpha).mul(cloudCol));
@@ -364,8 +393,9 @@ function buildTslCloudMaterial(
   };
 }
 
-export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean }): HighQualityEnvironment {
+export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean; epic?: boolean }): HighQualityEnvironment {
   const nativeWebGpu = Boolean(options?.nativeWebGpu);
+  const isEpic = nativeWebGpu && Boolean(options?.epic);
   const object = new THREE.Group();
   object.name = "high-quality-environment";
   const atmosphericSunDirection = AFTERNOON_SUN_DIRECTION.clone();
@@ -380,7 +410,7 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
   let tslSky: ReturnType<typeof buildTslSkyMaterial> | null = null;
   let skyMaterial: THREE.Material;
   if (nativeWebGpu) {
-    tslSky = buildTslSkyMaterial(atmosphericSunDirection, neutralDetail);
+    tslSky = buildTslSkyMaterial(atmosphericSunDirection, neutralDetail, isEpic);
     skyMaterial = tslSky.material;
   } else {
     glSkyMaterial = new THREE.ShaderMaterial({
@@ -452,12 +482,15 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
     skyMaterial = glSkyMaterial;
   }
 
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(1450, 32, 20), skyMaterial);
+  const sky = new THREE.Mesh(
+    new THREE.SphereGeometry(1450, isEpic ? 48 : 32, isEpic ? 32 : 20),
+    skyMaterial,
+  );
   sky.frustumCulled = false;
   object.add(sky);
 
-  const cloudGeometry = new THREE.SphereGeometry(1, 24, 16);
-  const cloudCount = 16;
+  const cloudGeometry = new THREE.SphereGeometry(1, isEpic ? 32 : 24, isEpic ? 20 : 16);
+  const cloudCount = isEpic ? 24 : 16;
   const cloudVolumes: THREE.Mesh[] = [];
   const glCloudMaterials: THREE.ShaderMaterial[] = [];
   const tslClouds: Array<ReturnType<typeof buildTslCloudMaterial>> = [];
@@ -469,7 +502,7 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
     const seedValue = seeded(index, 20) * 80;
     let material: THREE.Material;
     if (nativeWebGpu) {
-      const built = buildTslCloudMaterial(seedValue, atmosphericSunDirection, neutralDetail, neutralVolume);
+      const built = buildTslCloudMaterial(seedValue, atmosphericSunDirection, neutralDetail, neutralVolume, isEpic);
       tslClouds.push(built);
       material = built.material;
     } else {

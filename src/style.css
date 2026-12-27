@@ -229,3 +229,127 @@ select {
     transform: none;
   }
 }
+
+/* Scenic / Hide UI Mode & Free-Cam Controls */
+#hudRoot,
+.cinema-bars,
+.sensor-noise,
+#targetMarker,
+#combatFlash,
+#gpuProfilerOverlay {
+  transition: opacity 0.24s ease, visibility 0.24s ease;
+}
+
+body.scenic-ui-hidden #hudRoot,
+body.scenic-ui-hidden .cinema-bars,
+body.scenic-ui-hidden .sensor-noise,
+body.scenic-ui-hidden #targetMarker,
+body.scenic-ui-hidden #combatFlash,
+body.scenic-ui-hidden #gpuProfilerOverlay {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+#todBar {
+  transition: transform 0.24s ease, opacity 0.24s ease, top 0.24s ease;
+}
+
+body.scenic-ui-hidden #todBar {
+  top: 10px !important;
+  transform: translate(-50%, -150%) !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+body.scenic-ui-hidden.scenic-tod-hover #todBar {
+  top: 10px !important;
+  transform: translate(-50%, 0) !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+
+#scenicTodHoverZone {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44px;
+  z-index: 41;
+  display: none;
+  pointer-events: none;
+}
+
+body.scenic-ui-hidden #scenicTodHoverZone {
+  display: block;
+  pointer-events: auto;
+}
+
+#scenicRestoreBtn {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 60;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(110, 198, 232, 0.48);
+  background: rgba(6, 18, 28, 0.72);
+  backdrop-filter: blur(8px);
+  color: #dff4ff;
+  font: 600 11px/1 "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: 0.05em;
+  cursor: pointer;
+  opacity: 0.22;
+  pointer-events: none;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.36);
+  transition: opacity 0.22s ease, border-color 0.22s ease, background 0.22s ease;
+}
+
+body.scenic-ui-hidden #scenicRestoreBtn {
+  display: inline-flex;
+  pointer-events: auto;
+}
+
+#scenicRestoreBtn:hover,
+#scenicRestoreBtn:focus-visible {
+  opacity: 0.94;
+  border-color: rgba(110, 214, 255, 0.88);
+  background: rgba(10, 30, 46, 0.9);
+  outline: none;
+}
+
+#scenicModeToast {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translate(-50%, -12px);
+  z-index: 65;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(110, 198, 232, 0.45);
+  background: rgba(6, 18, 28, 0.78);
+  backdrop-filter: blur(8px);
+  color: #e4f5ff;
+  font: 600 11px/1.2 "JetBrains Mono", ui-monospace, monospace;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.38);
+  transition: opacity 0.24s ease, transform 0.24s ease;
+}
+
+#scenicModeToast.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+#flowFreeCam[data-active="true"] {
+  border-color: rgba(98, 218, 255, 0.88);
+  background: rgba(24, 96, 128, 0.45);
+  color: #d6f6ff;
+  box-shadow: 0 0 12px rgba(72, 200, 255, 0.28);
+}

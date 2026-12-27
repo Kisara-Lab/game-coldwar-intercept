@@ -38,6 +38,8 @@ export interface WebGpuProfiler {
     ssgiSupported: boolean;
     tileShadowEnabled: boolean;
     shadowResolution: string;
+    waterReflEnabled?: boolean;
+    waterReflMode?: string;
     features: WebGpuComputeFeatures;
     adapterName: string;
     indirectParticlesActive: number;
@@ -47,6 +49,7 @@ export interface WebGpuProfiler {
     onSelectUpscaler: (mode: UpscalerMode) => void;
     onToggleSsgi?: () => void;
     onToggleTileShadow?: () => void;
+    onToggleWaterRefl?: () => void;
   }): void;
   dispose(): void;
 }
@@ -161,10 +164,12 @@ export function createWebGpuProfiler(
   let overlayButtons: Record<UpscalerMode, HTMLButtonElement> | null = null;
   let overlaySsgiBtn: HTMLButtonElement | null = null;
   let overlayShadowBtn: HTMLButtonElement | null = null;
+  let overlayWaterReflBtn: HTMLButtonElement | null = null;
   let overlayVisible = new URLSearchParams(location.search).get("gpuStats") === "on";
   let currentUpscalerHandler: ((mode: UpscalerMode) => void) | null = null;
   let currentSsgiHandler: (() => void) | null = null;
   let currentShadowHandler: (() => void) | null = null;
+  let currentWaterReflHandler: (() => void) | null = null;
 
   const ensureOverlay = () => {
     if (overlay) return;
@@ -200,6 +205,9 @@ export function createWebGpuProfiler(
         <button type="button" id="gpuProfSsgiBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">SSGI: ON</button>
         <button type="button" id="gpuProfShadowBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">TILE SHADOW: 4K</button>
       </div>
+      <div style="display:flex;gap:4px;margin-bottom:6px">
+        <button type="button" id="gpuProfWaterReflBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">WATER REFL: PLANAR</button>
+      </div>
       <pre id="gpuProfStats" style="margin:0;white-space:pre;font:inherit;color:#b8d7ea"></pre>
     `;
     document.body.appendChild(overlay);
@@ -217,8 +225,10 @@ export function createWebGpuProfiler(
     });
     overlaySsgiBtn = overlay.querySelector("#gpuProfSsgiBtn") as HTMLButtonElement;
     overlayShadowBtn = overlay.querySelector("#gpuProfShadowBtn") as HTMLButtonElement;
+    overlayWaterReflBtn = overlay.querySelector("#gpuProfWaterReflBtn") as HTMLButtonElement;
     overlaySsgiBtn.onclick = () => currentSsgiHandler?.();
     overlayShadowBtn.onclick = () => currentShadowHandler?.();
+    overlayWaterReflBtn.onclick = () => currentWaterReflHandler?.();
   };
 
   if (overlayVisible) ensureOverlay();
@@ -285,6 +295,7 @@ export function createWebGpuProfiler(
       currentUpscalerHandler = meta.onSelectUpscaler;
       currentSsgiHandler = meta.onToggleSsgi ?? null;
       currentShadowHandler = meta.onToggleTileShadow ?? null;
+      currentWaterReflHandler = meta.onToggleWaterRefl ?? null;
       if (!overlayVisible) return;
       ensureOverlay();
       if (overlay) overlay.hidden = false;
@@ -310,6 +321,13 @@ export function createWebGpuProfiler(
         overlayShadowBtn.style.borderColor = meta.tileShadowEnabled ? "#6be6ff" : "rgba(94,218,255,0.28)";
         overlayShadowBtn.style.color = meta.tileShadowEnabled ? "#ffffff" : "#9cc0d6";
       }
+      if (overlayWaterReflBtn) {
+        const reflOn = Boolean(meta.waterReflEnabled);
+        overlayWaterReflBtn.textContent = reflOn ? "WATER REFL: PLANAR 0.5x" : "WATER REFL: LUT ONLY";
+        overlayWaterReflBtn.style.background = reflOn ? "#1a567a" : "#0c2235";
+        overlayWaterReflBtn.style.borderColor = reflOn ? "#6be6ff" : "rgba(94,218,255,0.28)";
+        overlayWaterReflBtn.style.color = reflOn ? "#ffffff" : "#9cc0d6";
+      }
       if (overlayStatsEl) {
         const particlesTotal = snapshot.particlesPhysicsMs + snapshot.particlesCompactMs;
         overlayStatsEl.textContent = [
@@ -320,6 +338,7 @@ export function createWebGpuProfiler(
           `HI-Z    : ${snapshot.hizMs.toFixed(3)} ms  (rg32float)`,
           `PARTICLE: ${particlesTotal.toFixed(3)} ms  (phy ${snapshot.particlesPhysicsMs.toFixed(3)} / cmp ${snapshot.particlesCompactMs.toFixed(3)})`,
           `SSGI    : ${!meta.ssgiSupported ? "UNSUPPORTED" : meta.ssgiEnabled ? "ON (RECURRENT 0.5x)" : "OFF (GTAO FALLBACK)"}`,
+          `WATER   : ${meta.waterReflMode ?? (meta.waterReflEnabled ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY")}`,
           `SHADOW  : ${meta.tileShadowEnabled ? `TILE 2x2 (${meta.shadowResolution} FOLLOW)` : `SINGLE (${meta.shadowResolution})`}`,
           `INDIRECT: ${meta.indirectEnabled ? `ON (${meta.indirectParticlesActive} alive)` : "OFF"}`,
           `BUNDLE  : ${meta.bundleGroupActive ? `ON (v${meta.bundleGroupVersion})` : "OFF"}`,

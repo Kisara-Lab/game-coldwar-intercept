@@ -44,6 +44,7 @@ export interface HighQualityEnvironment {
   setUltraDetail(texture: THREE.Texture | null, volumeTexture?: THREE.Data3DTexture | THREE.Texture | null): void;
   setAtmosphereLuts(transmittance: THREE.Texture | null, singleScattering: THREE.Texture | null, multipleScattering: THREE.Texture | null): void;
   setDynamicSkyViewLut(texture: THREE.Texture | null): void;
+  setCelestialSkyTexture(texture: THREE.Texture | null): void;
   setAuroraMode(enabled: boolean, intensity?: number): void;
   setLightingEnvironment(preset: LightingEnvironmentPreset): void;
   setWeatherFronts(fronts: readonly { center: THREE.Vector3; radius: number; intensity: number; cloudBase: number; cloudTop: number }[]): void;
@@ -72,12 +73,15 @@ function buildTslSkyMaterial(
   const uAuroraAuto = uniform(0);
   const uLutMix = uniform(0);
   const uSkyViewMix = uniform(0);
+  const uCelestialMix = uniform(0);
+  const uTime = uniform(0);
   const uNightMix = uniform(0);
   const uAuroraMode = uniform(0);
   const transNode = texture(neutralDetail);
   const singleNode = texture(neutralDetail);
   const multiNode = texture(neutralDetail);
   const skyViewNode = texture(neutralDetail);
+  const celestialNode = texture(neutralDetail);
 
   const evalSky = Fn(() => {
     const viewDir = normalize(positionLocal);
@@ -127,23 +131,66 @@ function buildTslSkyMaterial(
     const moonHalo = pow(moonMu, 48.0).mul(0.45).mul(moonVis);
     col = col.add(uMoonColor.mul(moonDisk.mul(2.8).add(moonHalo)));
 
-    // Rotating sidereal starfield + faint diagonal Milky Way glow at twilight/night
-    const cosR = cos(uStarRotation);
-    const sinR = sin(uStarRotation);
-    const rotX = viewDir.x.mul(cosR).sub(viewDir.z.mul(sinR));
-    const rotZ = viewDir.x.mul(sinR).add(viewDir.z.mul(cosR));
-    const starGrid = vec2(rotX, rotZ).div(max(float(0.18), viewDir.y.add(0.12)));
-    const starHash = fract(sin(dot(floor(starGrid.mul(160.0)), vec2(12.9898, 78.233))).mul(43758.5453));
-    const starTwinkle = float(0.72).add(fract(viewDir.x.mul(913.0).add(viewDir.z.mul(417.0))).mul(0.95));
-    const star = step(float(0.9942), starHash).mul(smoothstep(0.035, 0.24, viewDir.y)).mul(starTwinkle);
-    const milkyBand = exp(pow(rotX.mul(0.75).add(rotZ.mul(0.45)).sub(viewDir.y.mul(0.35)), 2.0).negate().mul(16.0))
-      .mul(smoothstep(0.04, 0.42, viewDir.y)).mul(0.065);
-    const starWeight = max(uStarIntensity, max(uNightMix.mul(0.9), uAuroraMode));
-    col = col.add(vec3(0.74, 0.85, 1.0).mul(star.mul(1.15).add(milkyBand)).mul(starWeight));
+    // 62°N North Atlantic Celestial Sphere + Local Sidereal Time (LST)
+    const sinLat = float(0.8829476);
+    const cosLat = float(0.4694716);
+    const north = viewDir.z.negate();
+    const west = viewDir.x.negate();
+    const up = viewDir.y;
+    const sinDec = clamp(up.mul(sinLat).add(north.mul(cosLat)), -1.0, 1.0);
+    const southMerid = up.mul(cosLat).sub(north.mul(sinLat));
+    // Calibrate Midnight 00:30 to LST ~ 21.5h (autumn North Atlantic: Cygnus-Cassiopeia Milky Way arching high)
+    const lst = uStarRotation.add(5.50);
+    const cosLst = cos(lst);
+    const sinLst = sin(lst);
+    const eqX = southMerid.mul(cosLst).add(west.mul(sinLst));
+    const eqY = southMerid.mul(sinLst).sub(west.mul(cosLst));
+    const raU = fract(atan(eqY, eqX).div(6.2831853).add(1.0));
+    const decV = clamp(asin(sinDec).div(3.14159265).add(0.5), 0.001, 0.999);
+
+    // Physical twilight emergence: ZERO stars at bright pink dusk, 1st-mag stars at Blue Hour, Milky Way in deep night
+    const brightStarVis = max(
+      smoothstep(0.015, -0.09, uSunDir.y).mul(max(uStarIntensity, uNightMix)),
+      uAuroraMode.mul(0.85),
+    );
+    const deepSkyVis = max(
+      smoothstep(-0.065, -0.21, uSunDir.y).mul(uStarIntensity),
+      uAuroraMode.mul(0.75),
+    );
+    const horizonFade = smoothstep(0.01, 0.14, viewDir.y).mul(
+      exp(float(-0.14).div(max(float(0.09), viewDir.y.add(0.04)))),
+    );
+    const moonWash = float(1.0).sub(
+      clamp(moonHalo.mul(0.55).add(pow(moonMu, 4.0).mul(0.18).mul(moonVis)), 0.0, 0.62),
+    );
+
+    // GPU-computed 2048x1024 HDR Milky Way + J2000 bright-star catalog
+    const celSample = celestialNode.sample(vec2(raU, decV));
+    const scintPhase = sin(uTime.mul(3.4).add(eqX.mul(190.0)).add(eqY.mul(230.0))).mul(
+      sin(uTime.mul(2.1).sub(sinDec.mul(170.0))),
+    );
+    const scintAmp = mix(float(0.24), float(0.05), smoothstep(0.06, 0.48, viewDir.y));
+    const twinkle = float(1.0).add(scintPhase.mul(scintAmp).mul(celSample.a));
+    const brightPart = celSample.rgb.mul(celSample.a).mul(brightStarVis).mul(twinkle);
+    const deepPart = celSample.rgb.mul(float(1.0).sub(celSample.a)).mul(deepSkyVis).mul(moonWash);
+    const celContrib = brightPart.add(deepPart).mul(horizonFade);
+
+    // Circular pinpoint procedural fallback (only active if celestial texture is unset)
+    const fbScale = float(96.0);
+    const fbUv = vec2(raU.mul(fbScale.mul(2.0)), decV.mul(fbScale));
+    const fbCell = floor(fbUv);
+    const fbFrac = fract(fbUv).sub(0.5);
+    const fbHash = fract(sin(dot(fbCell, vec2(127.1, 311.7))).mul(43758.5453));
+    const fbDist = fbFrac.length();
+    const fbStar = step(float(0.985), fbHash).mul(exp(fbDist.mul(fbDist).negate().mul(28.0)));
+    const fbMilky = exp(pow(eqX.mul(0.6).add(sinDec.mul(0.5)).sub(eqY.mul(0.35)), 2.0).negate().mul(14.0)).mul(0.10);
+    const fallbackNightSky = vec3(0.76, 0.86, 1.0).mul(fbStar.mul(1.1).add(fbMilky)).mul(deepSkyVis).mul(horizonFade);
+
+    col = col.add(mix(fallbackNightSky, celContrib, uCelestialMix));
 
     // Legacy fallback dark night blend only when Sky-View LUT is inactive
     const legacyNight = mix(vec3(0.008, 0.014, 0.045), vec3(0.025, 0.075, 0.105), pow(float(1.0).sub(abs(viewDir.y)), 3.0))
-      .add(vec3(0.62, 0.78, 1.0).mul(star));
+      .add(fallbackNightSky);
     const legacyBlend = max(uNightMix, uAuroraMode).mul(float(1.0).sub(uSkyViewMix));
     col = mix(col, legacyNight, legacyBlend);
     return vec4(col, 1.0);
@@ -169,12 +216,15 @@ function buildTslSkyMaterial(
     uAuroraAuto,
     uLutMix,
     uSkyViewMix,
+    uCelestialMix,
+    uTime,
     uNightMix,
     uAuroraMode,
     transNode,
     singleNode,
     multiNode,
     skyViewNode,
+    celestialNode,
   };
 }
 
@@ -346,11 +396,15 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
         atmosphereMultipleScattering: { value: null },
         atmosphereLutMix: { value: 0 },
         nightMix: { value: 0 },
+        starIntensity: { value: 0 },
+        starRotation: { value: 0 },
         auroraMode: { value: 0 },
       },
       vertexShader: `varying vec3 vDirection; void main(){vDirection=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
       fragmentShader: `
-        varying vec3 vDirection;uniform vec3 topColor;uniform vec3 horizonColor;uniform vec3 sunColor;uniform vec3 sunDirection;uniform sampler2D atmosphereTransmittance;uniform sampler2D atmosphereSingleScattering;uniform sampler2D atmosphereMultipleScattering;uniform float atmosphereLutMix;uniform float nightMix;uniform float auroraMode;
+        varying vec3 vDirection;uniform vec3 topColor;uniform vec3 horizonColor;uniform vec3 sunColor;uniform vec3 sunDirection;uniform sampler2D atmosphereTransmittance;uniform sampler2D atmosphereSingleScattering;uniform sampler2D atmosphereMultipleScattering;uniform float atmosphereLutMix;uniform float nightMix;uniform float starIntensity;uniform float starRotation;uniform float auroraMode;
+        float hash21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
+        float noise2(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash21(i),hash21(i+vec2(1,0)),f.x),mix(hash21(i+vec2(0,1)),hash21(i+vec2(1,1)),f.x),f.y);}
         void main(){
           vec3 viewDir=normalize(vDirection);float mu=max(dot(viewDir,sunDirection),0.0);
           float altitude=clamp(viewDir.y*.5+.5,0.0,1.0);
@@ -371,7 +425,27 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
           vec3 physicalGradient=mix(vec3(.54,.61,.62),vec3(.035,.16,.38),smoothstep(-.015,.72,viewMu));
           vec3 physicalSky=physicalGradient*(.58+transmittance*.31)+radiance*.72+sunColor*(disk*4.9+halo*.22);
           float sunsetBand=exp(-abs(viewMu)*7.)*smoothstep(-.14,.28,sunMu);physicalSky+=vec3(.34,.16,.055)*sunsetBand*.22;
-          color=mix(color,physicalSky,atmosphereLutMix);vec3 night=mix(vec3(.008,.014,.045),vec3(.025,.075,.105),pow(1.-abs(viewDir.y),3.));float star=step(.9945,fract(sin(dot(floor(viewDir.xz*1800.),vec2(12.9898,78.233)))*43758.5453))*smoothstep(.035,.3,viewDir.y);night+=vec3(.62,.78,1.)*star*(.65+fract(viewDir.x*913.)*1.1);color=mix(color,night,max(nightMix,auroraMode));
+          color=mix(color,physicalSky,atmosphereLutMix);
+          // 62N equatorial tilt + circular pinpoint stars & dark-rift Milky Way for WebGL High parity
+          float sinLat=.8829476,cosLat=.4694716;float north=-viewDir.z,west=-viewDir.x,up=viewDir.y;
+          float sinDec=clamp(up*sinLat+north*cosLat,-1.,1.);float southMerid=up*cosLat-north*sinLat;
+          float lst=starRotation+5.5;float eqX=southMerid*cos(lst)+west*sin(lst);float eqY=southMerid*sin(lst)-west*cos(lst);
+          vec3 eqDir=normalize(vec3(eqX,eqY,sinDec));
+          float galZ=-.86766615*eqDir.x-.19807637*eqDir.y+.45598378*eqDir.z;
+          float galX=-.05487556*eqDir.x-.87343709*eqDir.y-.48383502*eqDir.z;
+          float mwCloud=noise2(vec2(galX*4.5+galZ*2.,eqY*4.5))*0.6+noise2(vec2(galX*11.,eqX*11.))*0.4;
+          float mwBand=exp(-pow(abs(galZ)/.22,1.8))*smoothstep(.22,.82,mwCloud);
+          float mwRift=exp(-pow(galZ/.065,2.))*smoothstep(.4,.8,noise2(vec2(galX*7.,eqY*7.)));
+          vec3 mwCol=mix(vec3(.45,.62,.92),vec3(.92,.78,.62),clamp(galX*.5+.5,0.,1.))*mwBand*(1.-mwRift*.68)*.26;
+          vec2 stUv=vec2(atan(eqY,eqX)/6.2831853+.5,asin(sinDec)/3.14159265+.5)*vec2(190.,95.);
+          vec2 stF=fract(stUv)-.5;float stH=hash21(floor(stUv));float stD=length(stF);
+          float stCore=step(.972,stH)*exp(-stD*stD*36.)*(.45+fract(stH*91.3)*.95);
+          vec3 stTint=mix(vec3(.72,.84,1.),vec3(1.,.86,.66),fract(stH*37.1));
+          float starVis=max(smoothstep(-.01,-.14,sunDirection.y)*max(starIntensity,nightMix),auroraMode*.8);
+          float horFade=smoothstep(.01,.16,viewDir.y);
+          vec3 nightSky=(mwCol+stTint*stCore)*starVis*horFade;
+          vec3 night=mix(vec3(.008,.014,.045),vec3(.025,.075,.105),pow(1.-abs(viewDir.y),3.))+nightSky;
+          color=mix(color,night,max(nightMix,auroraMode));
           gl_FragColor=vec4(color,1.0);
         }`,
     });
@@ -484,6 +558,12 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
         tslSky.uSkyViewMix.value = tex ? 1 : 0;
       }
     },
+    setCelestialSkyTexture: (tex) => {
+      if (tslSky) {
+        tslSky.celestialNode.value = tex ?? neutralDetail;
+        tslSky.uCelestialMix.value = tex ? 1 : 0;
+      }
+    },
     setAuroraMode: (enabled, intensity = 1) => {
       const val = enabled ? THREE.MathUtils.clamp(0.18 + intensity * 0.28, 0.18, 0.5) : 0;
       if (glSkyMaterial) glSkyMaterial.uniforms.auroraMode.value = val;
@@ -497,6 +577,8 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
         glSkyMaterial.uniforms.horizonColor.value.setHex(preset.skyHorizonColor);
         glSkyMaterial.uniforms.sunColor.value.setHex(preset.sunColor);
         glSkyMaterial.uniforms.nightMix.value = preset.nightMix;
+        glSkyMaterial.uniforms.starIntensity.value = preset.starIntensity ?? preset.nightMix;
+        glSkyMaterial.uniforms.starRotation.value = ((preset.hourOfDay ?? 16) / 24) * Math.PI * 2;
       }
       if (tslSky) {
         tslSky.uSunDir.value.copy(preset.sunDirection);
@@ -523,6 +605,7 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean 
     update: (time, cameraPosition) => {
       if (!object.visible) return;
       sky.position.copy(cameraPosition);
+      if (tslSky) tslSky.uTime.value = time;
       cloudVolumes.forEach((cloud, index) => {
         const origin = cloudOrigins[index];
         const front = weatherFronts.length ? weatherFronts[index % weatherFronts.length] : undefined;

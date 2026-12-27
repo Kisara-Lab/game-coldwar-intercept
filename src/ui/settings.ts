@@ -1,9 +1,14 @@
 export type GraphicsTier = "standard" | "high-quality" | "webgpu-ultra";
+export type UpscalerMode = "traa" | "taau" | "fsr1";
 export type UiLanguage = "en" | "zh-CN";
 export type FailureRateSettingPreset = "off" | "low" | "realistic" | "high" | "custom";
 
 export interface UserSettings {
   graphicsTier: GraphicsTier;
+  upscalerMode: UpscalerMode;
+  upscalerScale: number;
+  ssgiEnabled: boolean;
+  tileShadowEnabled: boolean;
   auroraEnabled: boolean;
   tacviewAutoExport: boolean;
   masterVolume: number;
@@ -20,6 +25,10 @@ export const SETTINGS_STORAGE_KEY = "cwi.settings.v1";
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   graphicsTier: "standard",
+  upscalerMode: "traa",
+  upscalerScale: 0.75,
+  ssgiEnabled: true,
+  tileShadowEnabled: true,
   auroraEnabled: true,
   tacviewAutoExport: false,
   masterVolume: 0.8,
@@ -56,8 +65,24 @@ export function loadUserSettings(): UserSettings {
         ? parsed.failureRatePreset
         : "off";
     const customPct = Number(parsed.failureRateCustomPercent);
+    const upscalerMode: UpscalerMode =
+      parsed.upscalerMode === "taau" || parsed.upscalerMode === "fsr1"
+        ? parsed.upscalerMode
+        : "traa";
+    const rawScale = Number(parsed.upscalerScale);
+    const upscalerScale = Number.isFinite(rawScale) ? Math.max(0.67, Math.min(1, rawScale)) : 0.75;
     return {
       graphicsTier: tier,
+      upscalerMode,
+      upscalerScale,
+      ssgiEnabled:
+        typeof parsed.ssgiEnabled === "boolean"
+          ? parsed.ssgiEnabled
+          : DEFAULT_USER_SETTINGS.ssgiEnabled,
+      tileShadowEnabled:
+        typeof parsed.tileShadowEnabled === "boolean"
+          ? parsed.tileShadowEnabled
+          : DEFAULT_USER_SETTINGS.tileShadowEnabled,
       auroraEnabled:
         typeof parsed.auroraEnabled === "boolean"
           ? parsed.auroraEnabled

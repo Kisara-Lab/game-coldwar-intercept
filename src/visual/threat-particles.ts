@@ -1,4 +1,20 @@
 import * as THREE from "three";
+import { PointsNodeMaterial } from "three/webgpu";
+import {
+  attribute,
+  clamp,
+  cos,
+  float,
+  fract,
+  mix,
+  modelViewMatrix,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  vec3,
+  vec4,
+} from "three/tsl";
 
 export interface ThreatParticleOptions {
   nozzleZ: number;
@@ -10,8 +26,14 @@ export interface ThreatParticleOptions {
 
 export type ThreatParticleTrail = THREE.Points<
   THREE.BufferGeometry,
-  THREE.ShaderMaterial
+  THREE.ShaderMaterial | PointsNodeMaterial
 >;
+
+let useNativeWebGpuBackend = false;
+
+export function setThreatParticleBackend(mode: "webgl2" | "webgpu") {
+  useNativeWebGpuBackend = mode === "webgpu";
+}
 
 const vertexShader = /* glsl */ `
   attribute float aPhase;
@@ -71,18 +93,67 @@ const fragmentShader = /* glsl */ `
   }
 `;
 
-export function createThreatParticleTrail(options: ThreatParticleOptions) {
-  const count = options.count ?? 72,
-    positions = new Float32Array(count * 3),
-    phases = new Float32Array(count),
-    seeds = new Float32Array(count * 2);
+function createTslTrailMaterial(options: ThreatParticleOptions) {
+  const uTime = uniform(0);
+  const uIntensity = uniform(1);
+  const uPixelRatio = uniform(Math.min(window.devicePixelRatio || 1, 2));
+  const uSeaMist = uniform(0);
+  const uNozzleZ = uniform(options.nozzleZ);
+  const uTrailLength = uniform(options.trailLength);
+  const uRadius = uniform(options.radius);
+  const uFlameColor = uniform(new THREE.Color(options.color));
+
+  const aPhase = attribute("aPhase", "float");
+  const aSeed = attribute("aSeed", "vec2");
+
+  const life = fract(aPhase.add(uTime.mul(mix(float(0.58), float(0.92), aSeed.x))));
+  const spread = uRadius.mul(float(0.12).add(life.mul(life).mul(1.2)));
+  const angle = aSeed.y.mul(6.2831853).add(life.mul(5.0));
+  const localPos = vec3(
+    cos(angle).mul(spread).mul(float(0.45).add(aSeed.x)),
+    sin(angle).mul(spread).mul(0.7).add(life.mul(life).mul(uRadius).mul(0.5)),
+    uNozzleZ.add(life.mul(uTrailLength)),
+  );
+  const mvPos = modelViewMatrix.mul(vec4(localPos, 1.0));
+  const perspective = clamp(float(115.0).div(mvPos.z.negate().max(1.0)), 0.25, 4.0);
+  const sizeCurve = mix(float(8.0), float(22.0), smoothstep(0.08, 0.9, life));
+
+  const heat = float(1.0).sub(smoothstep(0.0, 0.38, life));
+  // WGSL Points primitives do not expose gl_PointCoord; shape falloff along trail life.
+  const softDisc = float(1.0).sub(pow(life, 1.5).mul(0.35));
+  const hot = mix(uFlameColor, vec3(1.0, 0.94, 0.68), heat);
+  const smoke = mix(vec3(0.2, 0.24, 0.25), vec3(0.52, 0.57, 0.57), aSeed.x);
+  const mist = vec3(0.58, 0.8, 0.82);
+  const smokeMix = smoothstep(0.22, 0.68, life);
+  let col = mix(hot, smoke, smokeMix);
+  col = mix(col, mist, uSeaMist.mul(smoothstep(0.35, 0.9, life)));
+  const fadeIn = smoothstep(0.0, 0.06, life);
+  const fadeOut = float(1.0).sub(smoothstep(0.68, 1.0, life));
+  const alpha = softDisc.mul(fadeIn).mul(fadeOut).mul(mix(float(0.82), float(0.28), smokeMix));
+
+  const material = new PointsNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.NormalBlending,
+    sizeAttenuation: false,
+  });
+  material.positionNode = localPos;
+  material.sizeNode = sizeCurve.mul(perspective).mul(uPixelRatio).mul(uIntensity);
+  material.colorNode = vec4(col, 1.0);
+  material.opacityNode = alpha;
+  material.userData.tslTrailUniforms = { uTime, uIntensity, uSeaMist };
+  return material;
+}
+
+export function createThreatParticleTrail(options: ThreatParticleOptions): ThreatParticleTrail {
+  const count = options.count ?? 72;
+  const positions = new Float32Array(count * 3);
+  const phases = new Float32Array(count);
+  const seeds = new Float32Array(count * 2);
   for (let index = 0; index < count; index++) {
     phases[index] = index / count;
-    seeds[index * 2] =
-      (Math.sin((index + 1) * 12.9898) * 43758.5453) % 1;
-    seeds[index * 2] = Math.abs(seeds[index * 2]);
-    seeds[index * 2 + 1] =
-      Math.abs((Math.sin((index + 1) * 78.233) * 12345.6789) % 1);
+    seeds[index * 2] = Math.abs((Math.sin((index + 1) * 12.9898) * 43758.5453) % 1);
+    seeds[index * 2 + 1] = Math.abs((Math.sin((index + 1) * 78.233) * 12345.6789) % 1);
   }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
@@ -92,23 +163,27 @@ export function createThreatParticleTrail(options: ThreatParticleOptions) {
     new THREE.Vector3(0, 0, options.nozzleZ + options.trailLength * 0.5),
     options.trailLength,
   );
-  const material = new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: { value: 0 },
-      uIntensity: { value: 1 },
-      uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
-      uNozzleZ: { value: options.nozzleZ },
-      uTrailLength: { value: options.trailLength },
-      uRadius: { value: options.radius },
-      uFlameColor: { value: new THREE.Color(options.color) },
-      uSeaMist: { value: 0 },
-    },
-    vertexShader,
-    fragmentShader,
-    transparent: true,
-    depthWrite: false,
-    blending: THREE.NormalBlending,
-  });
+
+  const material = useNativeWebGpuBackend
+    ? createTslTrailMaterial(options)
+    : new THREE.ShaderMaterial({
+        uniforms: {
+          uTime: { value: 0 },
+          uIntensity: { value: 1 },
+          uPixelRatio: { value: Math.min(window.devicePixelRatio || 1, 2) },
+          uNozzleZ: { value: options.nozzleZ },
+          uTrailLength: { value: options.trailLength },
+          uRadius: { value: options.radius },
+          uFlameColor: { value: new THREE.Color(options.color) },
+          uSeaMist: { value: 0 },
+        },
+        vertexShader,
+        fragmentShader,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.NormalBlending,
+      });
+
   const trail = new THREE.Points(geometry, material) as ThreatParticleTrail;
   trail.name = "threat-particle-trail";
   trail.frustumCulled = false;
@@ -121,7 +196,18 @@ export function updateThreatParticleTrail(
   intensity: number,
   seaMist: boolean,
 ) {
-  trail.material.uniforms.uTime.value = time;
-  trail.material.uniforms.uIntensity.value = intensity;
-  trail.material.uniforms.uSeaMist.value = seaMist ? 1 : 0;
+  const mat = trail.material;
+  const tslUniforms = mat.userData?.tslTrailUniforms as
+    | { uTime: { value: number }; uIntensity: { value: number }; uSeaMist: { value: number } }
+    | undefined;
+  if (tslUniforms) {
+    tslUniforms.uTime.value = time;
+    tslUniforms.uIntensity.value = intensity;
+    tslUniforms.uSeaMist.value = seaMist ? 1 : 0;
+    return;
+  }
+  const glMat = mat as THREE.ShaderMaterial;
+  glMat.uniforms.uTime.value = time;
+  glMat.uniforms.uIntensity.value = intensity;
+  glMat.uniforms.uSeaMist.value = seaMist ? 1 : 0;
 }

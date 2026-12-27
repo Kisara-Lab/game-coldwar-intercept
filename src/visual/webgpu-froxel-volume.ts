@@ -9,13 +9,22 @@ import {
   Vector3,
 } from "three/webgpu";
 
+import type { GpuTimestampPassHook } from "./webgpu-profiler";
+
 export interface WebGpuFroxelVolume {
   readonly texture: Storage3DTexture;
   readonly width: number;
   readonly height: number;
   readonly depth: number;
   readonly slices: number;
-  update(camera: PerspectiveCamera, lights: readonly PointLight[], timeSeconds: number): void;
+  readonly usesF16: boolean;
+  update(
+    camera: PerspectiveCamera,
+    lights: readonly PointLight[],
+    timeSeconds: number,
+    sunDirection?: Vector3,
+    passTimer?: GpuTimestampPassHook | null,
+  ): void;
   readCenter(): Promise<Float32Array>;
   dispose(): void;
 }
@@ -30,8 +39,10 @@ export async function createWebGpuFroxelVolume(
   width = 120,
   height = 68,
   depth = 48,
+  options?: { enableF16?: boolean },
 ): Promise<WebGpuFroxelVolume> {
   const device = renderer.backend.device;
+  const usesF16 = Boolean(options?.enableF16 && device?.features?.has?.("shader-f16"));
   const volume = new Storage3DTexture(width, height, depth);
   volume.format = RGBAFormat;
   volume.type = HalfFloatType;
@@ -56,6 +67,7 @@ export async function createWebGpuFroxelVolume(
       usage: usage.STORAGE | usage.COPY_DST,
     });
     const shaderModule = device.createShaderModule({ code: `
+    ${usesF16 ? "enable f16;" : ""}
     struct Params {
       inverseProjection: mat4x4<f32>,
       cameraWorld: mat4x4<f32>,
@@ -120,6 +132,24 @@ export async function createWebGpuFroxelVolume(
 
       let sunDirection = normalize(vec3<f32>(params.clipSunXSunY.zw, params.sunZLightCount.x));
       let viewToCamera = -rayWorld;
+      ${usesF16 ? `
+      let sunPhase = f16(hgPhase(dot(viewToCamera, sunDirection), 0.62));
+      let d16 = f16(density);
+      var inscattering = d16 * (vec3<f16>(0.11h, 0.16h, 0.22h) + vec3<f16>(1.0h, 0.63h, 0.32h) * sunPhase * 5.2h);
+
+      for (var lightIndex = 0u; lightIndex < lightCount; lightIndex++) {
+        let light = lights[lightIndex];
+        let offset = light.positionRange.xyz - world;
+        let distanceToLight = length(offset);
+        let range = max(light.positionRange.w * 1.65, 0.001);
+        let attenuation = f16(pow(max(0.0, 1.0 - distanceToLight / range), 2.0));
+        let lightDirection = offset / max(distanceToLight, 0.001);
+        let phase = f16(hgPhase(dot(viewToCamera, lightDirection), 0.35));
+        inscattering += d16 * vec3<f16>(light.colorIntensity.rgb) * f16(light.colorIntensity.a) * attenuation * phase * 6.5h;
+      }
+
+      textureStore(volume, vec3<i32>(id), vec4<f32>(vec3<f32>(inscattering), density));
+      ` : `
       let sunPhase = hgPhase(dot(viewToCamera, sunDirection), 0.62);
       var inscattering = density * (vec3<f32>(0.11, 0.16, 0.22) + vec3<f32>(1.0, 0.63, 0.32) * sunPhase * 5.2);
 
@@ -135,6 +165,7 @@ export async function createWebGpuFroxelVolume(
       }
 
       textureStore(volume, vec3<i32>(id), vec4<f32>(inscattering, density));
+      `}
     }`,
     });
     const compilationInfo = await shaderModule.getCompilationInfo();
@@ -164,15 +195,19 @@ export async function createWebGpuFroxelVolume(
       height,
       depth,
       slices: depth,
-      update(camera, lights, timeSeconds) {
+      usesF16,
+      update(camera, lights, timeSeconds, sunDirection, passTimer) {
         camera.updateMatrixWorld();
         inverseProjection.copy(camera.projectionMatrix).invert();
         params.set(inverseProjection.elements, 0);
         params.set(camera.matrixWorld.elements, 16);
         params.set([camera.position.x, camera.position.y, camera.position.z, timeSeconds], 32);
-        const sunLength = Math.hypot(-20, 30, 18);
-        params.set([camera.near, camera.far, -20 / sunLength, 30 / sunLength], 36);
-        params.set([18 / sunLength, Math.min(lights.length, MAX_LIGHTS), 0, 0], 40);
+        const sunLength = sunDirection ? Math.max(sunDirection.length(), 1e-5) : Math.hypot(-20, 30, 18);
+        const sx = (sunDirection ? sunDirection.x : -20) / sunLength;
+        const sy = (sunDirection ? sunDirection.y : 30) / sunLength;
+        const sz = (sunDirection ? sunDirection.z : 18) / sunLength;
+        params.set([camera.near, camera.far, sx, sy], 36);
+        params.set([sz, Math.min(lights.length, MAX_LIGHTS), 0, 0], 40);
         lightData.fill(0);
         lights.slice(0, MAX_LIGHTS).forEach((light, index) => {
           light.getWorldPosition(worldPosition);
@@ -183,11 +218,18 @@ export async function createWebGpuFroxelVolume(
         device.queue.writeBuffer(paramsBuffer, 0, params);
         device.queue.writeBuffer(lightsBuffer, 0, lightData);
         const encoder = device.createCommandEncoder();
-        const computePass = encoder.beginComputePass();
+        const computePass = encoder.beginComputePass(passTimer ? {
+          timestampWrites: {
+            querySet: passTimer.querySet,
+            beginningOfPassWriteIndex: passTimer.beginIndex,
+            endOfPassWriteIndex: passTimer.endIndex,
+          },
+        } : undefined);
         computePass.setPipeline(pipeline);
         computePass.setBindGroup(0, bindGroup);
         computePass.dispatchWorkgroups(Math.ceil(width / 4), Math.ceil(height / 4), Math.ceil(depth / 4));
         computePass.end();
+        if (passTimer) passTimer.commit(encoder);
         device.queue.submit([encoder.finish()]);
       },
       async readCenter() {

@@ -6,8 +6,7 @@ import { CameraController, type CameraMode } from "./camera/camera-controller";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
-import { SSAOPass } from "three/examples/jsm/postprocessing/SSAOPass.js";
-import { GTAOPass } from "three/examples/jsm/postprocessing/GTAOPass.js";
+import { WebglScreenSpaceAoPass } from "./visual/webgl-ao-pass";
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import "./style.css";
 import { exportTacviewAcmi } from "./aar/acmi-exporter";
@@ -54,12 +53,13 @@ import {
   THREAT_PROFILES as incomingProfiles,
 } from "./threats/catalog";
 import {
+  setThreatParticleBackend,
   updateThreatParticleTrail,
   type ThreatParticleTrail,
 } from "./visual/threat-particles";
 import { createOceanSurface } from "./visual/ocean";
 import { createHighQualityEnvironment } from "./visual/high-quality-environment";
-import { createCinematicAtmospherePass, setCinematicClusteredLighting, setCinematicDepth, setCinematicFroxel, setCinematicUltraScatter } from "./visual/cinematic-atmosphere-pass";
+import { createCinematicAtmospherePass, setCinematicDepth } from "./visual/cinematic-atmosphere-pass";
 import { createAuroraRuntime } from "./visual/aurora-runtime";
 import { createArcticCoastBackdrop } from "./visual/arctic-coast-backdrop";
 import { ScenarioGuidanceUi } from "./visual/scenario-guidance-ui";
@@ -92,10 +92,14 @@ import { createTacticalNetworkRuntime } from "./visual/tactical-network-runtime"
 import { registerAssetDetailLod, updateRegisteredAssetDetailLods } from "./visual/asset-detail-lod";
 import { AFTERNOON_SUN_DIRECTION } from "./visual/sunlight";
 import { environmentPresetFor } from "./visual/environment-presets";
-import { initializeWebGpuUltra, type FroxelLightInput, type WebGpuUltraResult, type WebGpuUltraStatus } from "./visual/webgpu-ultra";
-import { TemporalReconstructionPass } from "./visual/temporal-reconstruction-pass";
-import { collectVolumetricLightSamples } from "./visual/volumetric-light-samples";
+import { initializeNativeWebGpuUltra, type NativeWebGpuUltraResources } from "./visual/webgpu-ultra";
+import { createNativeWebGpuPostPipeline, resolveInitialSsgi, resolveInitialUpscaler, tagOpaqueHullLayers, type NativeWebGpuPostPipeline } from "./visual/webgpu-postprocessing";
+import { createWebGpuTileShadowController, resolveInitialTileShadow, type WebGpuTileShadowController } from "./visual/webgpu-tile-shadow";
+import { bootstrapRenderer, showRendererReloadPrompt, type NativeUltraStatus } from "./visual/render-backend";
+import { createWebGpuProfiler, type WebGpuProfiler } from "./visual/webgpu-profiler";
+import { BundleGroup } from "three/webgpu";
 import { createNightSubjectFill } from "./visual/night-subject-fill";
+import { CinematicCaptureEngine } from "./visual/cinematic-capture/capture-engine";
 import { BvhPathTracerEngine } from "./visual/cinematic-capture/pathtracer-engine";
 import { sunDirectionToAnglesDeg } from "./visual/cinematic-capture/physical-sky-env";
 import { PhotoStudioController } from "./visual/cinematic-capture/capture-ui";
@@ -106,6 +110,7 @@ import {
   loadUserSettings,
   saveUserSettings,
   type GraphicsTier,
+  type UpscalerMode,
   type UserSettings,
 } from "./ui/settings";
 import { AlertManager } from "./ui/alerts";
@@ -119,7 +124,6 @@ import {
 } from "./ui/aar-ui";
 import { setLanguage, t } from "./i18n";
 import { ThemeTrackRuntime } from "./audio/theme-track-runtime";
-import { HiZScreenSpacePass } from "./visual/hiz-screen-space-pass";
 import {
   ENEMY_PLATFORM_DEFINITIONS,
   getEnemyPlatformDefinition,
@@ -264,7 +268,13 @@ type SubsystemState = {
   health: number;
   position: THREE.Vector3;
 };
-const canvas = document.querySelector("#scene") as HTMLCanvasElement;
+const initialSettings: UserSettings = loadUserSettings();
+const initialCanvas = document.querySelector("#scene") as HTMLCanvasElement;
+const bootedRenderer = await bootstrapRenderer(initialCanvas, initialSettings.graphicsTier);
+const isNativeWebGpu = bootedRenderer.mode === "webgpu";
+const canvas = bootedRenderer.canvas;
+const renderer: any = bootedRenderer.renderer;
+setThreatParticleBackend(isNativeWebGpu ? "webgpu" : "webgl2");
 const telemetryBridge = new TelemetryBridge(canvas);
 const telemetryCanvasProxy = { dataset: telemetryBridge.datasetSink } as HTMLCanvasElement;
 const scene = new THREE.Scene();
@@ -278,93 +288,68 @@ const camera = new THREE.PerspectiveCamera(
 );
 camera.position.set(120, 95, 150);
 camera.lookAt(0, 0, 0);
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.setSize(innerWidth, innerHeight);
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
-const composer = new EffectComposer(renderer),
-  renderPass = new RenderPass(scene, camera),
-  ssaoPass = new SSAOPass(scene, camera, innerWidth, innerHeight),
-  gtaoPass = new GTAOPass(scene, camera, innerWidth, innerHeight),
-  bloomPass = new UnrealBloomPass(
-    new THREE.Vector2(innerWidth, innerHeight),
-    0.42,
-    0.38,
-    0.78,
-  ),
-  cinematicAtmospherePass = createCinematicAtmospherePass(),
-  hizScreenSpacePass = new HiZScreenSpacePass(scene, gtaoPass.depthTexture, camera),
-  temporalReconstructionPass = new TemporalReconstructionPass(scene, camera, gtaoPass.depthTexture),
-  outputPass = new OutputPass();
-ssaoPass.kernelRadius = 8;
-ssaoPass.minDistance = 0.001;
-ssaoPass.maxDistance = 0.09;
-ssaoPass.enabled = innerWidth > 720;
-gtaoPass.updateGtaoMaterial({ radius: 0.24, distanceExponent: 1.7, thickness: 1.35, distanceFallOff: 1 });
-gtaoPass.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 5, radiusExponent: 1.8, rings: 3, samples: 12 });
-gtaoPass.enabled = false;
-setCinematicDepth(cinematicAtmospherePass, gtaoPass.depthTexture, camera);
-composer.setPixelRatio(Math.min(devicePixelRatio, 2));
-composer.addPass(renderPass);
-composer.addPass(ssaoPass);
-composer.addPass(gtaoPass);
-composer.addPass(bloomPass);
-composer.addPass(cinematicAtmospherePass);
-composer.addPass(hizScreenSpacePass);
-composer.addPass(temporalReconstructionPass);
-composer.addPass(outputPass);
 const displayPixelRatio = Math.min(devicePixelRatio, 2);
+const composer = !isNativeWebGpu ? new EffectComposer(renderer) : null;
+const renderPass = composer ? new RenderPass(scene, camera) : null;
+const aoPass = composer ? new WebglScreenSpaceAoPass(scene, camera, innerWidth, innerHeight) : null;
+const bloomPass = composer
+  ? new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.42, 0.38, 0.78)
+  : null;
+const cinematicAtmospherePass = !isNativeWebGpu ? createCinematicAtmospherePass() : null;
+const outputPass = composer ? new OutputPass() : null;
+if (composer && renderPass && aoPass && bloomPass && cinematicAtmospherePass && outputPass) {
+  aoPass.setMode("ssao");
+  aoPass.enabled = innerWidth > 720;
+  setCinematicDepth(cinematicAtmospherePass, aoPass.depthTexture, camera);
+  composer.setPixelRatio(displayPixelRatio);
+  composer.addPass(renderPass);
+  composer.addPass(aoPass);
+  composer.addPass(bloomPass);
+  composer.addPass(cinematicAtmospherePass);
+  composer.addPass(outputPass);
+}
 const visualValidationParams = new URLSearchParams(location.search);
 const requestedFleetFormation = visualValidationParams.get("fleetFormation");
 let fleetFormation: FleetFormation = parseFleetFormation(requestedFleetFormation);
-const ultraAtmosphereMode = visualValidationParams.get("ultraAtmosphere") ?? "both";
 const ultraOceanFftEnabled = visualValidationParams.get("oceanFFT") !== "off";
 const ultraOceanWakeEnabled = visualValidationParams.get("oceanWake") !== "off";
+const hizVisualComparison = visualValidationParams.has("hizEffects");
 const oceanValidationMode = visualValidationParams.get("oceanValidation") ?? "";
 const particleValidationMode = visualValidationParams.get("particleValidation") ?? "";
 const gpuParticlesEnabled = visualValidationParams.get("gpuParticles") !== "off";
 const brunetonAtmosphereEnabled = visualValidationParams.get("bruneton") !== "off";
-const clusteredLightingEnabled = visualValidationParams.get("clusteredLighting") !== "off";
 const clusteredLightingValidation = visualValidationParams.get("clusteredValidation") === "explosion";
 let oceanValidationSplashTriggered = false;
 let particleValidationTriggered = false;
 let clusteredValidationTriggered = false;
 const oceanValidationSplashPosition = new THREE.Vector3();
-const hizVisualComparison = visualValidationParams.has("hizEffects");
-hizScreenSpacePass.setEffectsEnabled(visualValidationParams.get("hizEffects") !== "off");
-const hizDebugMode = visualValidationParams.get("hizDebug");
-hizScreenSpacePass.setDebugOutput(hizDebugMode === "reflection" ? "reflection" : hizDebugMode === "occlusion" ? "occlusion" : "off");
-const hizConsumerMode = visualValidationParams.get("hizConsumers");
-hizScreenSpacePass.setConsumerMix(hizConsumerMode !== "contact", hizConsumerMode !== "ao");
-// SSR remains opt-in until moving-camera validation is free of hull-shaped ghosts.
-hizScreenSpacePass.setSsrEnabled(hizConsumerMode === "ssr");
-const ultraInternalScale = innerWidth * Math.min(devicePixelRatio, 2) >= 1920 ? 1 : 0.85;
-temporalReconstructionPass.setOutputSize(Math.round(innerWidth * displayPixelRatio), Math.round(innerHeight * displayPixelRatio));
-telemetryBridge.set("renderPipeline", "webgl2-pbr-ssao-bloom-aces");
-telemetryBridge.set("ssaoEnabled", String(ssaoPass.enabled));
-const pmremGenerator = new THREE.PMREMGenerator(renderer);
-const indirectEnvironmentScene = new THREE.Scene();
-indirectEnvironmentScene.background = new THREE.Color(0x6e9fbd);
-const indirectSea = new THREE.Mesh(
-  new THREE.PlaneGeometry(200, 200),
-  new THREE.MeshBasicMaterial({ color: 0x082d3b, side: THREE.DoubleSide }),
+telemetryBridge.set(
+  "renderPipeline",
+  isNativeWebGpu ? "webgpu-native-tsl-clustered-traa-gtao-bloom-aces" : "webgl2-pbr-ssao-bloom-aces",
 );
-indirectSea.rotation.x = -Math.PI / 2;
-indirectEnvironmentScene.add(indirectSea);
-const indirectSun = new THREE.Mesh(
-  new THREE.SphereGeometry(8, 16, 8),
-  new THREE.MeshBasicMaterial({ color: 0xffca86 }),
-);
-indirectSun.position.set(-45, 80, 32);
-indirectEnvironmentScene.add(indirectSun);
-const bouncedLightEnvironment = pmremGenerator.fromScene(indirectEnvironmentScene, 0.005).texture;
-indirectSea.geometry.dispose(); (indirectSea.material as THREE.Material).dispose();
-indirectSun.geometry.dispose(); (indirectSun.material as THREE.Material).dispose();
-pmremGenerator.dispose();
+telemetryBridge.set("ssaoEnabled", String(aoPass?.enabled ?? false));
+let bouncedLightEnvironment: THREE.Texture | null = null;
+if (!isNativeWebGpu && bootedRenderer.webglRenderer) {
+  const pmremGenerator = new THREE.PMREMGenerator(bootedRenderer.webglRenderer);
+  const indirectEnvironmentScene = new THREE.Scene();
+  indirectEnvironmentScene.background = new THREE.Color(0x6e9fbd);
+  const indirectSea = new THREE.Mesh(
+    new THREE.PlaneGeometry(200, 200),
+    new THREE.MeshBasicMaterial({ color: 0x082d3b, side: THREE.DoubleSide }),
+  );
+  indirectSea.rotation.x = -Math.PI / 2;
+  indirectEnvironmentScene.add(indirectSea);
+  const indirectSun = new THREE.Mesh(
+    new THREE.SphereGeometry(8, 16, 8),
+    new THREE.MeshBasicMaterial({ color: 0xffca86 }),
+  );
+  indirectSun.position.set(-45, 80, 32);
+  indirectEnvironmentScene.add(indirectSun);
+  bouncedLightEnvironment = pmremGenerator.fromScene(indirectEnvironmentScene, 0.005).texture;
+  indirectSea.geometry.dispose(); (indirectSea.material as THREE.Material).dispose();
+  indirectSun.geometry.dispose(); (indirectSun.material as THREE.Material).dispose();
+  pmremGenerator.dispose();
+}
 const ambientSky = new THREE.HemisphereLight(0x9cc7dd, 0x10212b, 1.55);
 scene.add(ambientSky);
 const sun = new THREE.DirectionalLight(0xffe3ad, 2.5);
@@ -383,25 +368,112 @@ const atmosphericFill = new THREE.DirectionalLight(0x83b8dc, 0);
 atmosphericFill.position.set(140, 180, -180);
 scene.add(atmosphericFill);
 const nightSubjectFill = createNightSubjectFill(scene);
-const ocean = createOceanSurface();
+const ocean = createOceanSurface({ nativeWebGpu: isNativeWebGpu });
 scene.add(ocean.object);
-const highQualityEnvironment = createHighQualityEnvironment();
+const highQualityEnvironment = createHighQualityEnvironment({ nativeWebGpu: isNativeWebGpu });
 scene.add(highQualityEnvironment.object);
 let activeLightingPreset = environmentPresetFor();
 const arcticCoastBackdrop = createArcticCoastBackdrop();
-scene.add(arcticCoastBackdrop.object);
-let highQualityEnvironmentEnabled = false;
-let webGpuUltraStatus: WebGpuUltraStatus = "idle";
-let webGpuUltraResult: WebGpuUltraResult | null = null;
-let webGpuUltraInitialization: Promise<void> | null = null;
+const staticBundleGroup = isNativeWebGpu ? new BundleGroup() : null;
+if (staticBundleGroup) {
+  staticBundleGroup.name = "static-scene-bundle";
+  staticBundleGroup.static = true;
+  staticBundleGroup.add(arcticCoastBackdrop.object);
+  scene.add(staticBundleGroup);
+} else {
+  scene.add(arcticCoastBackdrop.object);
+}
+let highQualityEnvironmentEnabled = bootedRenderer.activeTier !== "standard";
+let webGpuUltraStatus: NativeUltraStatus = bootedRenderer.ultraStatus;
+let webGpuUltraError = bootedRenderer.ultraError;
+let webGpuUltraAdapter = bootedRenderer.adapterName;
+let webGpuUltraResult: NativeWebGpuUltraResources | null = null;
+let nativePostPipeline: NativeWebGpuPostPipeline | null = null;
+let tileShadowController: WebGpuTileShadowController | null = null;
+let webGpuProfiler: WebGpuProfiler | null = null;
+let activeUpscalerSelection = resolveInitialUpscaler(initialSettings.upscalerMode, initialSettings.upscalerScale);
+let activeSsgiEnabled = initialSettings.ssgiEnabled;
+let activeTileShadowEnabled = resolveInitialTileShadow(initialSettings.tileShadowEnabled);
+let webGpuFrameInFlight = false;
+let webGpuRenderedFrames = 0;
 let lastFroxelUpdateAt = -Infinity;
 let froxelUpdateCount = 0;
 let froxelLightCount = 0;
 let froxelDominantLight = "none";
-let clusteredUpdateCount = 0;
 let clusteredLightCount = 0;
-let clusteredOccupiedCount = 0;
-let retainedFroxelLights: Array<{ sample: FroxelLightInput; expiresAt: number }> = [];
+if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
+  try {
+    webGpuUltraResult = await initializeNativeWebGpuUltra(
+      bootedRenderer.webgpuRenderer,
+      Math.max(1, Math.round(innerWidth * displayPixelRatio)),
+      Math.max(1, Math.round(innerHeight * displayPixelRatio)),
+      camera,
+      bootedRenderer.adapterInfo,
+    );
+    webGpuProfiler = createWebGpuProfiler(bootedRenderer.webgpuRenderer, webGpuUltraResult.features);
+    highQualityEnvironment.setUltraDetail(webGpuUltraResult.detailTexture, webGpuUltraResult.volumeTexture);
+    highQualityEnvironment.setAtmosphereLuts(
+      brunetonAtmosphereEnabled ? webGpuUltraResult.atmosphere.transmittance : null,
+      brunetonAtmosphereEnabled ? webGpuUltraResult.atmosphere.singleScattering : null,
+      brunetonAtmosphereEnabled ? webGpuUltraResult.atmosphere.multipleScattering : null,
+    );
+    ocean.setUltraCloudVolume(webGpuUltraResult.volumeTexture, webGpuUltraResult.detailTexture);
+    ocean.setUltraSpectrum(
+      ultraOceanFftEnabled ? webGpuUltraResult.oceanSpectrum.texture : null,
+      webGpuUltraResult.oceanSpectrum.frames,
+    );
+    if (gpuParticlesEnabled) scene.add(webGpuUltraResult.particles.object);
+    activeSsgiEnabled = resolveInitialSsgi(
+      initialSettings.ssgiEnabled,
+      webGpuUltraResult.features.ssgiSupported,
+    );
+    nativePostPipeline = createNativeWebGpuPostPipeline(
+      bootedRenderer.webgpuRenderer,
+      scene,
+      camera,
+      webGpuUltraResult,
+      activeUpscalerSelection,
+      {
+        enabled: activeSsgiEnabled,
+        supported: webGpuUltraResult.features.ssgiSupported,
+      },
+    );
+    tileShadowController = createWebGpuTileShadowController(sun, scene, activeTileShadowEnabled);
+  } catch (error) {
+    console.error("Failed to initialize native WebGPU Ultra compute resources:", error);
+    webGpuUltraStatus = "failed";
+    webGpuUltraError = error instanceof Error ? error.message : String(error);
+  }
+}
+const applyUpscalerMode = (mode: UpscalerMode, scale?: number) => {
+  const nextScale = mode === "traa" ? 1.0 : (scale ?? userSettings.upscalerScale ?? 0.75);
+  userSettings.upscalerMode = mode;
+  if (mode !== "traa") userSettings.upscalerScale = nextScale;
+  saveUserSettings(userSettings);
+  activeUpscalerSelection = { mode, scale: nextScale };
+  nativePostPipeline?.setUpscaler(mode, nextScale);
+  const cfgUpscalerEl = document.querySelector("#cfgUpscaler") as HTMLSelectElement | null;
+  if (cfgUpscalerEl && cfgUpscalerEl.value !== mode) cfgUpscalerEl.value = mode;
+};
+const applySsgiEnabled = (enabled: boolean) => {
+  const supported = webGpuUltraResult?.features.ssgiSupported ?? false;
+  activeSsgiEnabled = supported ? enabled : false;
+  userSettings.ssgiEnabled = enabled;
+  saveUserSettings(userSettings);
+  nativePostPipeline?.setSsgiEnabled(activeSsgiEnabled);
+  const cfgSsgiEl = document.querySelector("#cfgSsgi") as HTMLInputElement | null;
+  if (cfgSsgiEl && cfgSsgiEl.checked !== activeSsgiEnabled) cfgSsgiEl.checked = activeSsgiEnabled;
+  updateWebGpuUltraStatus();
+};
+const applyTileShadowEnabled = (enabled: boolean) => {
+  activeTileShadowEnabled = enabled;
+  userSettings.tileShadowEnabled = enabled;
+  saveUserSettings(userSettings);
+  tileShadowController?.setEnabled(enabled);
+  const cfgTileShadowEl = document.querySelector("#cfgTileShadow") as HTMLInputElement | null;
+  if (cfgTileShadowEl && cfgTileShadowEl.checked !== enabled) cfgTileShadowEl.checked = enabled;
+  updateWebGpuUltraStatus();
+};
 // One scenario-level CEC bus is shared by airborne and surface participants.
 // Individual systems still enforce their own sensor, fire-control and
 // launcher rules; sharing the bus only shares measurements and delivery state.
@@ -2467,7 +2539,7 @@ let scenarioBriefingLocked = false;
 let activeGuidanceUi: ScenarioGuidanceUi | null = null;
 const dynamicScore = new DynamicScoreRuntime();
 const themeTrack = new ThemeTrackRuntime();
-const userSettings: UserSettings = loadUserSettings();
+const userSettings: UserSettings = initialSettings;
 setLanguage(userSettings.language);
 const tacticalAudioBus = new TacticalAudioBus(dynamicScore);
 tacticalAudioBus.setMasterVolume(userSettings.masterVolume);
@@ -3009,6 +3081,7 @@ const webGpuUltraStatusElement = ultraQualityField.querySelector("span") as HTML
 const auroraRuntime = createAuroraRuntime({
   scene,
   renderer,
+  nativeWebGpu: isNativeWebGpu,
   highQualityEnvironment,
   ocean,
   ambientSky,
@@ -3020,111 +3093,64 @@ const auroraRuntime = createAuroraRuntime({
   requestUltra: () => configureWebGpuUltra(true),
 });
 
+highQualityEnvironmentInput.checked = bootedRenderer.activeTier !== "standard";
+webGpuUltraInput.checked = isNativeWebGpu;
+
 function updateWebGpuUltraStatus() {
   webGpuUltraStatusElement.textContent = webGpuUltraStatus === "failed" ? "FAILED / CLICK TO RETRY" : webGpuUltraStatus.toUpperCase();
   webGpuUltraStatusElement.dataset.status = webGpuUltraStatus;
-  ultraQualityField.title = webGpuUltraResult?.error || webGpuUltraResult?.adapterName || "WebGPU compute is initialized only when Ultra is selected";
-  telemetryBridge.set("webGpuUltraRequested", String(webGpuUltraInput.checked));
+  ultraQualityField.title = webGpuUltraError || webGpuUltraAdapter || "Native WebGPU Ultra requires a page reload when switching backends";
+  const nativeActive = isNativeWebGpu && webGpuUltraStatus === "active";
+  telemetryBridge.set("webGpuUltraRequested", String(bootedRenderer.requestedTier === "webgpu-ultra" || webGpuUltraInput.checked));
   telemetryBridge.set("webGpuUltraStatus", webGpuUltraStatus);
-  telemetryBridge.set("webGpuUltraBackend", webGpuUltraResult?.backend ?? "WEBGL2");
-  telemetryBridge.set("webGpuUltraAdapter", webGpuUltraResult?.adapterName ?? "");
-  telemetryBridge.set("webGpuUltraError", webGpuUltraResult?.error ?? "");
-  telemetryBridge.set("webGpuUltraCloudDetail", webGpuUltraStatus === "active" ? "COMPUTE_FBM_128" : "OFF");
-  telemetryBridge.set("webGpuUltraScatter", webGpuUltraStatus === "active" ? "COMPUTE_SCATTER_ATLAS_128" : "OFF");
-  telemetryBridge.set("webGpuUltraDepth", webGpuUltraStatus === "active" ? "GTAO_DEPTH_RECONSTRUCTED" : "OFF");
-  telemetryBridge.set("webGpuUltraCloudVolume", webGpuUltraStatus === "active" ? "COMPUTE_VOLUME_64X32X64" : "OFF");
-  telemetryBridge.set("webGpuUltraTemporal", webGpuUltraStatus === "active"
-    ? ultraInternalScale < 1 ? `TAAU_FULL_SCENE_${ultraInternalScale.toFixed(2)}X` : "NATIVE_NO_TAA"
-    : "OFF");
-  telemetryBridge.set("webGpuUltraInternalScale", webGpuUltraStatus === "active" ? ultraInternalScale.toFixed(2) : "1.00");
-  telemetryBridge.set("webGpuUltraVelocity", webGpuUltraStatus === "active" ? "OBJECT_PREVIOUS_MVP_RG16F" : "OFF");
-  telemetryBridge.set("webGpuUltraCloudShadows", webGpuUltraStatus === "active" ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
-  telemetryBridge.set("webGpuUltraFroxel", webGpuUltraStatus === "active" ? "FROXEL_80X45X32_DYNAMIC_8" : "OFF");
-  telemetryBridge.set("webGpuUltraFroxelSpace", webGpuUltraStatus === "active" ? "WORLD_INVERSE_VP_POINT_LIGHTS" : "OFF");
-  telemetryBridge.set("webGpuUltraClustered", webGpuUltraStatus === "active" && clusteredLightingEnabled && webGpuUltraResult?.clusteredLighting ? "FORWARD_PLUS_32X18X24_64" : "OFF");
-  telemetryBridge.set("webGpuUltraClusteredError", webGpuUltraResult?.clusteredLightingError ?? "");
-  telemetryBridge.set("webGpuUltraAtmosphere", webGpuUltraStatus === "active" && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphereBackend ?? "OFF" : "OFF");
-  telemetryBridge.set("webGpuUltraAtmosphereRanges", webGpuUltraResult?.atmosphereRanges ?? "");
+  telemetryBridge.set("webGpuUltraBackend", nativeActive ? "WEBGPU_NATIVE" : "WEBGL2");
+  telemetryBridge.set("webGpuUltraAdapter", webGpuUltraAdapter);
+  telemetryBridge.set("webGpuUltraError", webGpuUltraError);
+  telemetryBridge.set("webGpuUltraCloudDetail", nativeActive ? "STORAGE_FBM_128_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraCloudVolume", nativeActive ? "STORAGE3D_64X32X64_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraDepth", nativeActive ? "OPAQUE_LAYER_DEPTH_NATIVE" : "OFF");
+  telemetryBridge.set("webGpuUltraTemporal", nativeActive && nativePostPipeline ? `NATIVE_${nativePostPipeline.upscalerMode.toUpperCase()}_${nativePostPipeline.internalScale.toFixed(2)}X` : "OFF");
+  telemetryBridge.set("webGpuUpscaler", nativeActive && nativePostPipeline ? nativePostPipeline.upscalerMode : "off");
+  telemetryBridge.set("webGpuUltraInternalScale", nativeActive && nativePostPipeline ? nativePostPipeline.internalScale.toFixed(2) : "1.00");
+  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? "SSGI_RECURRENT_0.5X" : "GTAO_FALLBACK") : "OFF");
+  telemetryBridge.set("webGpuUltraTileShadow", nativeActive && tileShadowController ? (tileShadowController.enabled ? "TILE_2X2_4096_FOLLOW" : "SINGLE_2048") : "OFF");
+  telemetryBridge.set("webGpuUltraShadowRes", nativeActive && tileShadowController ? tileShadowController.effectiveResolution : "2048x2048");
+  telemetryBridge.set("webGpuF16", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.shaderF16Enabled) : "false");
+  telemetryBridge.set("webGpuSubgroups", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.subgroupsEnabled) : "false");
+  telemetryBridge.set("webGpuTimestampQuery", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.timestampQueryEnabled) : "false");
+  telemetryBridge.set("webGpuBundleGroup", staticBundleGroup ? `ON_V${staticBundleGroup.version}` : "OFF");
+  telemetryBridge.set("webGpuIndirectParticles", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.particles.usesIndirectDraw) : "false");
+  if (webGpuProfiler) {
+    telemetryBridge.set("gpuFrameMs", webGpuProfiler.snapshot.frameMs.toFixed(3));
+    telemetryBridge.set("gpuFroxelMs", webGpuProfiler.snapshot.froxelMs.toFixed(3));
+    telemetryBridge.set("gpuHizMs", webGpuProfiler.snapshot.hizMs.toFixed(3));
+    telemetryBridge.set("gpuParticlesMs", (webGpuProfiler.snapshot.particlesPhysicsMs + webGpuProfiler.snapshot.particlesCompactMs).toFixed(3));
+    telemetryBridge.set("gpuFps", webGpuProfiler.snapshot.fps.toFixed(1));
+  }
+  telemetryBridge.set("webGpuUltraCloudShadows", nativeActive ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
+  telemetryBridge.set("webGpuUltraFroxel", nativeActive && nativePostPipeline?.froxelEnabled ? "STORAGE3D_120X68X48_24_LIGHT" : "OFF");
+  telemetryBridge.set("webGpuUltraFroxelSpace", nativeActive ? "WORLD_LOG_STORAGE3D_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraLighting", nativeActive ? "NATIVE_CLUSTERED_LIGHTING" : "WEBGL2_FORWARD");
+  telemetryBridge.set("webGpuUltraClustered", nativeActive ? "NATIVE_CLUSTERED_1024_32_24_64" : "OFF");
+  telemetryBridge.set("webGpuUltraAtmosphere", nativeActive && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphere.backend ?? "OFF" : "OFF");
+  telemetryBridge.set("webGpuUltraOcean", nativeActive && ultraOceanFftEnabled ? "FFT_16X64_TSL_ZERO_READBACK" : "GERSTNER");
+  telemetryBridge.set("webGpuUltraOceanCompute", nativeActive && ultraOceanFftEnabled ? "COMPUTE_RADIX2_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraHiZ", nativeActive ? "MIN_MAX_DEPTH_STORAGE_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraHiZLevels", nativeActive ? String(webGpuUltraResult?.hiz.levels ?? 0) : "0");
+  telemetryBridge.set("webGpuUltraHiZConsumers", nativeActive ? String(nativePostPipeline?.hizConsumersCount ?? 0) : "0");
   telemetryBridge.flush(performance.now(), true);
 }
 
 async function configureWebGpuUltra(requested: boolean) {
-  if (!requested) {
-    highQualityEnvironment.setUltraDetail(null);
-    highQualityEnvironment.setAtmosphereLuts(null, null, null);
-    ocean.setUltraCloudVolume(null);
-    ocean.setUltraSpectrum(null);
-    temporalReconstructionPass.setRequested(false);
-    hizScreenSpacePass.setRequested(false);
-    outputPass.enabled = true;
-    composer.setPixelRatio(displayPixelRatio);
-    composer.setSize(innerWidth, innerHeight);
-    if (webGpuUltraResult?.particles) scene.remove(webGpuUltraResult.particles.object);
-    webGpuUltraResult?.disposeCompute?.();
-    webGpuUltraResult?.detailTexture?.dispose();
-    webGpuUltraResult?.scatterTexture?.dispose();
-    webGpuUltraResult?.volumeTexture?.dispose();
-    webGpuUltraResult?.froxelTexture?.dispose();
-    webGpuUltraResult?.oceanSpectrumTexture?.dispose();
-    webGpuUltraResult?.atmosphereTransmittance?.dispose();
-    webGpuUltraResult?.atmosphereSingleScattering?.dispose();
-    webGpuUltraResult?.atmosphereMultipleScattering?.dispose();
-    setCinematicUltraScatter(cinematicAtmospherePass, null);
-    setCinematicFroxel(cinematicAtmospherePass, null);
-    setCinematicClusteredLighting(cinematicAtmospherePass, null);
-    webGpuUltraResult = null;
-    froxelUpdateCount = 0;
-    froxelLightCount = 0;
-    froxelDominantLight = "none";
-    clusteredUpdateCount = 0;
-    clusteredLightCount = 0;
-    clusteredOccupiedCount = 0;
-    retainedFroxelLights = [];
-    webGpuUltraStatus = "idle";
-    auroraRuntime.handleUltraDisabled();
+  const targetTier: GraphicsTier = requested ? "webgpu-ultra" : highQualityEnvironmentInput.checked ? "high-quality" : "standard";
+  userSettings.graphicsTier = targetTier;
+  saveUserSettings(userSettings);
+  if (requested !== isNativeWebGpu) {
+    showRendererReloadPrompt(targetTier, userSettings.language === "zh-CN");
     updateWebGpuUltraStatus();
     return;
   }
-  highQualityEnvironmentInput.checked = true;
-  if (webGpuUltraStatus === "active") return;
-  if (webGpuUltraInitialization) return webGpuUltraInitialization;
-  webGpuUltraStatus = "initializing";
   updateWebGpuUltraStatus();
-  webGpuUltraInitialization = (async () => {
-    webGpuUltraResult = await initializeWebGpuUltra();
-    if (webGpuUltraResult.status === "failed") {
-      const firstError = webGpuUltraResult.error;
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      webGpuUltraResult = await initializeWebGpuUltra();
-      if (webGpuUltraResult.status === "failed") webGpuUltraResult.error = `${firstError} | retry: ${webGpuUltraResult.error}`;
-    }
-    webGpuUltraStatus = webGpuUltraResult.status;
-    highQualityEnvironment.setUltraDetail(webGpuUltraResult.detailTexture, webGpuUltraResult.volumeTexture);
-    highQualityEnvironment.setAtmosphereLuts(
-      brunetonAtmosphereEnabled ? webGpuUltraResult.atmosphereTransmittance : null,
-      brunetonAtmosphereEnabled ? webGpuUltraResult.atmosphereSingleScattering : null,
-      brunetonAtmosphereEnabled ? webGpuUltraResult.atmosphereMultipleScattering : null,
-    );
-    ocean.setUltraCloudVolume(webGpuUltraResult.volumeTexture, webGpuUltraResult.detailTexture);
-    ocean.setUltraSpectrum(ultraOceanFftEnabled ? webGpuUltraResult.oceanSpectrumTexture : null, webGpuUltraResult.oceanSpectrumFrames);
-    if (gpuParticlesEnabled && webGpuUltraResult.particles) scene.add(webGpuUltraResult.particles.object);
-    telemetryBridge.set("webGpuUltraOcean", ultraOceanFftEnabled && webGpuUltraResult.oceanSpectrumTexture ? `FFT_${webGpuUltraResult.oceanSpectrumFrames}X64` : "GERSTNER");
-    telemetryBridge.set("webGpuUltraOceanCompute", webGpuUltraResult.oceanSpectrumBackend);
-    telemetryBridge.set("webGpuUltraOceanError", webGpuUltraResult.oceanSpectrumError);
-    telemetryBridge.set("webGpuUltraOceanRanges", String(webGpuUltraResult.oceanSpectrumTexture?.userData.channelRanges ?? "unknown"));
-    temporalReconstructionPass.setRequested(webGpuUltraResult.status === "active" && ultraInternalScale < 1);
-    hizScreenSpacePass.setRequested(webGpuUltraResult.status === "active");
-    outputPass.enabled = webGpuUltraResult.status !== "active" || ultraInternalScale >= 1;
-    composer.setPixelRatio(displayPixelRatio * (webGpuUltraResult.status === "active" ? ultraInternalScale : 1));
-    composer.setSize(innerWidth, innerHeight);
-    temporalReconstructionPass.setOutputSize(Math.round(innerWidth * displayPixelRatio), Math.round(innerHeight * displayPixelRatio));
-    setCinematicUltraScatter(cinematicAtmospherePass, ultraAtmosphereMode === "none" || ultraAtmosphereMode === "froxel" ? null : webGpuUltraResult.scatterTexture);
-    setCinematicFroxel(cinematicAtmospherePass, ultraAtmosphereMode === "none" || ultraAtmosphereMode === "scatter" ? null : webGpuUltraResult.froxelTexture);
-    setCinematicClusteredLighting(cinematicAtmospherePass, clusteredLightingEnabled ? webGpuUltraResult.clusteredLighting?.texture ?? null : null);
-    updateWebGpuUltraStatus();
-    webGpuUltraInitialization = null;
-  })();
-  return webGpuUltraInitialization;
 }
 
 webGpuUltraInput.addEventListener("change", () => {
@@ -3133,10 +3159,11 @@ webGpuUltraInput.addEventListener("change", () => {
 webGpuUltraStatusElement.addEventListener("click", (event) => {
   if (webGpuUltraStatus !== "failed") return;
   event.preventDefault();
-  webGpuUltraStatus = "idle";
-  webGpuUltraResult = null;
-  void configureWebGpuUltra(true);
+  userSettings.graphicsTier = "webgpu-ultra";
+  saveUserSettings(userSettings);
+  location.reload();
 });
+updateWebGpuUltraStatus();
 const airPresetField = document.createElement("label");
 airPresetField.className = "sandbox-field";
 airPresetField.innerHTML = `<span>AIR PRESET</span><select id="sbAirPreset">${Object.entries(
@@ -4071,7 +4098,10 @@ function initializeActiveScenarioSystems() {
     },
   });
   applyScenarioEnvironment(activeScenarioDocument.environment, {
-    setArcticCoastEnabled: (enabled) => arcticCoastBackdrop.setEnabled(enabled),
+    setArcticCoastEnabled: (enabled) => {
+      arcticCoastBackdrop.setEnabled(enabled);
+      if (staticBundleGroup) staticBundleGroup.needsUpdate = true;
+    },
   });
   running = false;
 }
@@ -4512,30 +4542,36 @@ async function startExercise() {
   const validationTimeScale = Number(new URLSearchParams(location.search).get("validationTimeScale"));
   if (Number.isFinite(validationTimeScale) && validationTimeScale >= 1 && validationTimeScale <= 32)
     timeScale = validationTimeScale;
-  if (webGpuUltraInput.checked && webGpuUltraStatus !== "active")
-    await configureWebGpuUltra(true);
-  highQualityEnvironmentEnabled = highQualityEnvironmentInput.checked;
+  highQualityEnvironmentEnabled = highQualityEnvironmentInput.checked || isNativeWebGpu;
   activeLightingPreset = environmentPresetFor(activeScenarioDocument?.environment.timeOfDay);
   highQualityEnvironment.setEnabled(highQualityEnvironmentEnabled);
   highQualityEnvironment.setLightingEnvironment(activeLightingPreset);
   ocean.setLightingEnvironment(activeLightingPreset);
   grid.visible = !highQualityEnvironmentEnabled;
-  cinematicAtmospherePass.enabled = highQualityEnvironmentEnabled;
+  if (cinematicAtmospherePass) cinematicAtmospherePass.enabled = highQualityEnvironmentEnabled;
   ocean.setHighQuality(highQualityEnvironmentEnabled);
-  ssaoPass.enabled = !highQualityEnvironmentEnabled && innerWidth > 720;
-  gtaoPass.enabled = highQualityEnvironmentEnabled;
-  scene.environment = highQualityEnvironmentEnabled ? bouncedLightEnvironment : null;
+  if (aoPass) {
+    aoPass.setMode(highQualityEnvironmentEnabled ? "gtao-denoised" : "ssao");
+    aoPass.enabled = highQualityEnvironmentEnabled || innerWidth > 720;
+  }
+  scene.environment = highQualityEnvironmentEnabled && bouncedLightEnvironment ? bouncedLightEnvironment : null;
   scene.environmentIntensity = highQualityEnvironmentEnabled ? activeLightingPreset.indirectIntensity : 1;
   renderer.toneMappingExposure = activeLightingPreset.exposure;
-  bloomPass.strength = highQualityEnvironmentEnabled ? 0.48 : 0.42;
-  bloomPass.radius = highQualityEnvironmentEnabled ? 0.42 : 0.38;
-  bloomPass.threshold = highQualityEnvironmentEnabled ? 1.08 : 0.78;
+  if (bloomPass) {
+    bloomPass.strength = highQualityEnvironmentEnabled ? 0.48 : 0.42;
+    bloomPass.radius = highQualityEnvironmentEnabled ? 0.42 : 0.38;
+    bloomPass.threshold = highQualityEnvironmentEnabled ? 1.08 : 0.78;
+  }
   ambientSky.intensity = highQualityEnvironmentEnabled ? activeLightingPreset.ambientIntensityHigh : activeLightingPreset.ambientIntensityLow;
   ambientSky.color.setHex(activeLightingPreset.ambientSkyColor);
   ambientSky.groundColor.setHex(activeLightingPreset.ambientGroundColor);
   sun.intensity = highQualityEnvironmentEnabled ? activeLightingPreset.sunIntensityHigh : activeLightingPreset.sunIntensityLow;
   sun.color.setHex(activeLightingPreset.sunColor);
-  sun.position.copy(activeLightingPreset.sunDirection).multiplyScalar(360);
+  if (tileShadowController) {
+    tileShadowController.update(activeLightingPreset.sunDirection, defender.position);
+  } else {
+    sun.position.copy(activeLightingPreset.sunDirection).multiplyScalar(360);
+  }
   atmosphericFill.color.setHex(activeLightingPreset.fillColor);
   atmosphericFill.intensity = highQualityEnvironmentEnabled ? activeLightingPreset.fillIntensityHigh : 0;
   nightSubjectFill.setNightFactor(highQualityEnvironmentEnabled ? activeLightingPreset.nightMix : 0);
@@ -5749,7 +5785,9 @@ controlButton(
   mastheadFlow,
 );
 
-const cinematicCaptureEngine = new BvhPathTracerEngine();
+const cinematicCaptureEngine = isNativeWebGpu
+  ? new BvhPathTracerEngine()
+  : new CinematicCaptureEngine();
 let wasRunningBeforePhoto = false;
 const photoStudio = new PhotoStudioController({
   isZh: () => userSettings.language === "zh-CN",
@@ -5822,6 +5860,15 @@ settingsModal.innerHTML = `<div class="restart-confirm-card settings-card">
         <option value="webgpu-ultra">WEBGPU ULTRA (COMPUTE)</option>
       </select>
     </label>
+    <label>ULTRA UPSCALER
+      <select id="cfgUpscaler">
+        <option value="traa">TRAA (1.0x NATIVE)</option>
+        <option value="taau">TAAU (0.75x LANCZOS2 + RCAS)</option>
+        <option value="fsr1">FSR1 (0.75x EASU + RCAS)</option>
+      </select>
+    </label>
+    <label class="sandbox-toggle"><input id="cfgSsgi" type="checkbox"> ULTRA SSGI (RECURRENT)</label>
+    <label class="sandbox-toggle"><input id="cfgTileShadow" type="checkbox"> TILE SHADOW (4K 2x2)</label>
     <label class="sandbox-toggle"><input id="cfgAurora" type="checkbox"> ${t("settings.aurora")}</label>
     <label class="sandbox-toggle"><input id="cfgTacview" type="checkbox"> ${t("settings.tacview")}</label>
     <label>${t("settings.masterVol")} <span id="cfgMasterVal">80%</span><input id="cfgMasterVol" type="range" min="0" max="100" value="80"></label>
@@ -5911,6 +5958,9 @@ const closeHelpModal = () => {
 (helpModal.querySelector("#helpCloseBtn") as HTMLButtonElement).addEventListener("click", closeHelpModal);
 
 const cfgGraphicsTier = settingsModal.querySelector("#cfgGraphicsTier") as HTMLSelectElement;
+const cfgUpscaler = settingsModal.querySelector("#cfgUpscaler") as HTMLSelectElement;
+const cfgSsgi = settingsModal.querySelector("#cfgSsgi") as HTMLInputElement;
+const cfgTileShadow = settingsModal.querySelector("#cfgTileShadow") as HTMLInputElement;
 const cfgAurora = settingsModal.querySelector("#cfgAurora") as HTMLInputElement;
 const cfgTacview = settingsModal.querySelector("#cfgTacview") as HTMLInputElement;
 const cfgMasterVol = settingsModal.querySelector("#cfgMasterVol") as HTMLInputElement;
@@ -5923,6 +5973,11 @@ const cfgFailureCustom = settingsModal.querySelector("#cfgFailureCustom") as HTM
 
 function syncSettingsUiFromState() {
   cfgGraphicsTier.value = userSettings.graphicsTier;
+  cfgUpscaler.value = activeUpscalerSelection.mode;
+  cfgSsgi.checked = activeSsgiEnabled;
+  cfgSsgi.disabled = !isNativeWebGpu || !(webGpuUltraResult?.features.ssgiSupported ?? false);
+  cfgTileShadow.checked = activeTileShadowEnabled;
+  cfgTileShadow.disabled = !isNativeWebGpu;
   cfgAurora.checked = userSettings.auroraEnabled;
   cfgTacview.checked = userSettings.tacviewAutoExport;
   cfgMasterVol.value = String(Math.round(userSettings.masterVolume * 100));
@@ -5960,13 +6015,23 @@ cfgFailureCustom.addEventListener("change", () => {
 });
 
 cfgGraphicsTier.addEventListener("change", () => {
-  userSettings.graphicsTier = cfgGraphicsTier.value as GraphicsTier;
+  const nextTier = cfgGraphicsTier.value as GraphicsTier;
+  userSettings.graphicsTier = nextTier;
   saveUserSettings(userSettings);
-  highQualityEnvironmentInput.checked = userSettings.graphicsTier !== "standard";
-  webGpuUltraInput.checked = userSettings.graphicsTier === "webgpu-ultra";
-  if (userSettings.graphicsTier === "webgpu-ultra") {
-    void configureWebGpuUltra(true);
+  highQualityEnvironmentInput.checked = nextTier !== "standard";
+  webGpuUltraInput.checked = nextTier === "webgpu-ultra";
+  if ((nextTier === "webgpu-ultra") !== isNativeWebGpu) {
+    showRendererReloadPrompt(nextTier, userSettings.language === "zh-CN");
   }
+});
+cfgUpscaler.addEventListener("change", () => {
+  applyUpscalerMode(cfgUpscaler.value as UpscalerMode);
+});
+cfgSsgi.addEventListener("change", () => {
+  applySsgiEnabled(cfgSsgi.checked);
+});
+cfgTileShadow.addEventListener("change", () => {
+  applyTileShadowEnabled(cfgTileShadow.checked);
 });
 cfgAurora.addEventListener("change", () => {
   userSettings.auroraEnabled = cfgAurora.checked;
@@ -10951,48 +11016,54 @@ function tick(now: number) {
   telemetryBridge.set("environmentSunAltitudeDeg", activeLightingPreset.sunAltitudeDeg.toFixed(1));
   telemetryBridge.set("environmentTimeOfDay", activeLightingPreset.id);
   telemetryBridge.set("environmentExposure", renderer.toneMappingExposure.toFixed(2));
-  telemetryBridge.set("environmentShadowMode", renderer.shadowMap.type === THREE.PCFSoftShadowMap ? "PCF_SOFT" : "OTHER");
-  telemetryBridge.set("environmentAoMode", gtaoPass.enabled ? "GTAO_DENOISED" : ssaoPass.enabled ? "SSAO" : "OFF");
-  telemetryBridge.set("environmentIndirectLighting", scene.environment === bouncedLightEnvironment ? "PMREM_MULTI_BOUNCE" : "OFF");
-  telemetryBridge.set("environmentGodRays", cinematicAtmospherePass.enabled ? "RADIAL_COLOR_OCCLUSION_28" : "OFF");
-  telemetryBridge.set("environmentColorGrade", cinematicAtmospherePass.enabled ? "CINEMATIC_OCEAN_LUT_16" : "OFF");
-  telemetryBridge.set("webGpuUltraRequested", String(webGpuUltraInput.checked));
+  telemetryBridge.set("environmentShadowMode", isNativeWebGpu && tileShadowController?.enabled ? "TILE_PCF_4K_2X2" : (renderer.shadowMap.type === THREE.PCFSoftShadowMap || renderer.shadowMap.type === THREE.PCFShadowMap) ? "PCF_SOFT" : "OTHER");
+  telemetryBridge.set("environmentAoMode", isNativeWebGpu ? (nativePostPipeline?.ssgiEnabled ? "NATIVE_SSGI_RECURRENT_0.5X" : "NATIVE_GTAO_HALF_RES_16") : aoPass?.enabled ? (aoPass.aoMode === "gtao-denoised" ? "GTAO_DENOISED" : "SSAO") : "OFF");
+  telemetryBridge.set("environmentIndirectLighting", bouncedLightEnvironment && scene.environment === bouncedLightEnvironment ? "PMREM_MULTI_BOUNCE" : isNativeWebGpu ? "NATIVE_CLUSTERED_PBR" : "OFF");
+  telemetryBridge.set("environmentGodRays", (isNativeWebGpu || cinematicAtmospherePass?.enabled) ? "RADIAL_COLOR_OCCLUSION_28" : "OFF");
+  telemetryBridge.set("environmentColorGrade", (isNativeWebGpu || cinematicAtmospherePass?.enabled) ? "CINEMATIC_OCEAN_LUT_16" : "OFF");
+  const nativeActive = isNativeWebGpu && webGpuUltraStatus === "active";
+  telemetryBridge.set("webGpuUltraRequested", String(bootedRenderer.requestedTier === "webgpu-ultra" || webGpuUltraInput.checked));
   telemetryBridge.set("webGpuUltraStatus", webGpuUltraStatus);
-  telemetryBridge.set("webGpuUltraBackend", webGpuUltraResult?.backend ?? "WEBGL2");
-  telemetryBridge.set("webGpuUltraAdapter", webGpuUltraResult?.adapterName ?? "");
-  telemetryBridge.set("webGpuUltraError", webGpuUltraResult?.error ?? "");
-  telemetryBridge.set("webGpuUltraCloudDetail", webGpuUltraStatus === "active" ? "COMPUTE_FBM_128" : "OFF");
-  telemetryBridge.set("webGpuUltraScatter", webGpuUltraStatus === "active" ? "COMPUTE_SCATTER_ATLAS_128" : "OFF");
-  telemetryBridge.set("webGpuUltraDepth", webGpuUltraStatus === "active" ? "GTAO_DEPTH_RECONSTRUCTED" : "OFF");
-  telemetryBridge.set("webGpuUltraCloudVolume", webGpuUltraStatus === "active" ? "COMPUTE_VOLUME_64X32X64" : "OFF");
-  telemetryBridge.set("webGpuUltraTemporal", webGpuUltraStatus === "active"
-    ? ultraInternalScale < 1 ? `TAAU_FULL_SCENE_${ultraInternalScale.toFixed(2)}X` : "NATIVE_NO_TAA"
-    : "OFF");
-  telemetryBridge.set("webGpuUltraInternalScale", webGpuUltraStatus === "active" ? ultraInternalScale.toFixed(2) : "1.00");
-  telemetryBridge.set("webGpuUltraCloudShadows", webGpuUltraStatus === "active" ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
-  telemetryBridge.set("webGpuUltraFroxel", webGpuUltraStatus === "active" ? "FROXEL_80X45X32_DYNAMIC_8" : "OFF");
-  telemetryBridge.set("webGpuUltraClustered", webGpuUltraStatus === "active" && clusteredLightingEnabled && webGpuUltraResult?.clusteredLighting ? "FORWARD_PLUS_32X18X24_64" : "OFF");
-  telemetryBridge.set("webGpuUltraClusteredError", webGpuUltraResult?.clusteredLightingError ?? "");
-  telemetryBridge.set("webGpuUltraClusteredUpdates", String(clusteredUpdateCount));
-  telemetryBridge.set("webGpuUltraClusteredLights", String(clusteredLightCount));
-  telemetryBridge.set("webGpuUltraClusteredOccupied", String(clusteredOccupiedCount));
-  telemetryBridge.set("webGpuUltraAtmosphere", webGpuUltraStatus === "active" && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphereBackend ?? "OFF" : "OFF");
-  telemetryBridge.set("webGpuUltraAtmosphereRanges", webGpuUltraResult?.atmosphereRanges ?? "");
+  telemetryBridge.set("webGpuUltraBackend", nativeActive ? "WEBGPU_NATIVE" : "WEBGL2");
+  telemetryBridge.set("webGpuUltraAdapter", webGpuUltraAdapter);
+  telemetryBridge.set("webGpuUltraError", webGpuUltraError);
+  telemetryBridge.set("webGpuUltraCloudDetail", nativeActive ? "STORAGE_FBM_128_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraDepth", nativeActive ? "OPAQUE_LAYER_DEPTH_NATIVE" : "OFF");
+  telemetryBridge.set("webGpuUltraCloudVolume", nativeActive ? "STORAGE3D_64X32X64_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraTemporal", nativeActive && nativePostPipeline ? `NATIVE_${nativePostPipeline.upscalerMode.toUpperCase()}_${nativePostPipeline.internalScale.toFixed(2)}X` : "OFF");
+  telemetryBridge.set("webGpuUpscaler", nativeActive && nativePostPipeline ? nativePostPipeline.upscalerMode : "off");
+  telemetryBridge.set("webGpuUltraInternalScale", nativeActive && nativePostPipeline ? nativePostPipeline.internalScale.toFixed(2) : "1.00");
+  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? "SSGI_RECURRENT_0.5X" : "GTAO_FALLBACK") : "OFF");
+  telemetryBridge.set("webGpuUltraTileShadow", nativeActive && tileShadowController ? (tileShadowController.enabled ? "TILE_2X2_4096_FOLLOW" : "SINGLE_2048") : "OFF");
+  telemetryBridge.set("webGpuUltraShadowRes", nativeActive && tileShadowController ? tileShadowController.effectiveResolution : "2048x2048");
+  telemetryBridge.set("webGpuF16", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.shaderF16Enabled) : "false");
+  telemetryBridge.set("webGpuSubgroups", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.subgroupsEnabled) : "false");
+  telemetryBridge.set("webGpuTimestampQuery", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.timestampQueryEnabled) : "false");
+  telemetryBridge.set("webGpuBundleGroup", staticBundleGroup ? `ON_V${staticBundleGroup.version}` : "OFF");
+  telemetryBridge.set("webGpuIndirectParticles", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.particles.usesIndirectDraw) : "false");
+  if (webGpuProfiler) {
+    telemetryBridge.set("gpuFrameMs", webGpuProfiler.snapshot.frameMs.toFixed(3));
+    telemetryBridge.set("gpuFroxelMs", webGpuProfiler.snapshot.froxelMs.toFixed(3));
+    telemetryBridge.set("gpuHizMs", webGpuProfiler.snapshot.hizMs.toFixed(3));
+    telemetryBridge.set("gpuParticlesMs", (webGpuProfiler.snapshot.particlesPhysicsMs + webGpuProfiler.snapshot.particlesCompactMs).toFixed(3));
+    telemetryBridge.set("gpuFps", webGpuProfiler.snapshot.fps.toFixed(1));
+  }
+  telemetryBridge.set("webGpuUltraCloudShadows", nativeActive ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
+  telemetryBridge.set("webGpuUltraFroxel", nativeActive && nativePostPipeline?.froxelEnabled ? "STORAGE3D_120X68X48_24_LIGHT" : "OFF");
+  telemetryBridge.set("webGpuUltraFroxelSpace", nativeActive ? "WORLD_LOG_STORAGE3D_ZERO_READBACK" : "OFF");
   telemetryBridge.set("webGpuUltraFroxelUpdates", String(froxelUpdateCount));
   telemetryBridge.set("webGpuUltraFroxelLights", String(froxelLightCount));
   telemetryBridge.set("webGpuUltraFroxelDominant", froxelDominantLight);
-  const temporalDiagnostics = temporalReconstructionPass.diagnostics;
-  const hizDiagnostics = hizScreenSpacePass.diagnostics;
-  telemetryBridge.set("webGpuUltraHiZ", webGpuUltraStatus === "active" ? "MIN_DEPTH_6_LEVEL" : "OFF");
-  telemetryBridge.set("webGpuUltraHiZLevels", String(hizDiagnostics.levels));
-  telemetryBridge.set("webGpuUltraHiZConsumers", String(hizDiagnostics.consumers));
-  telemetryBridge.set("webGpuUltraReprojection", webGpuUltraStatus === "active" ? "TAA_VELOCITY_DEPTH_CLAMP" : "OFF");
-  telemetryBridge.set("webGpuUltraVelocity", webGpuUltraStatus === "active" ? "OBJECT_PREVIOUS_MVP_RG16F" : "OFF");
-  telemetryBridge.set("webGpuUltraTemporalObjects", String(temporalDiagnostics.trackedObjects));
-  telemetryBridge.set("webGpuUltraTemporalJitter", String(temporalDiagnostics.jitterIndex));
-  telemetryBridge.set("webGpuUltraHistoryValid", String(temporalDiagnostics.valid));
-  telemetryBridge.set("webGpuUltraHistoryFrames", String(temporalDiagnostics.frames));
-  telemetryBridge.set("webGpuUltraHistoryResets", String(temporalDiagnostics.resets));
+  telemetryBridge.set("webGpuUltraLighting", nativeActive ? "NATIVE_CLUSTERED_LIGHTING" : "WEBGL2_FORWARD");
+  telemetryBridge.set("webGpuUltraClustered", nativeActive ? "NATIVE_CLUSTERED_1024_32_24_64" : "OFF");
+  telemetryBridge.set("webGpuUltraClusteredLights", String(clusteredLightCount));
+  telemetryBridge.set("webGpuUltraOcean", nativeActive && ultraOceanFftEnabled ? "FFT_16X64_TSL_ZERO_READBACK" : "GERSTNER");
+  telemetryBridge.set("webGpuUltraOceanCompute", nativeActive && ultraOceanFftEnabled ? "COMPUTE_RADIX2_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraAtmosphere", nativeActive && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphere.backend ?? "OFF" : "OFF");
+  telemetryBridge.set("webGpuUltraHiZ", nativeActive ? "MIN_MAX_DEPTH_STORAGE_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraHiZLevels", nativeActive ? String(webGpuUltraResult?.hiz.levels ?? 0) : "0");
+  telemetryBridge.set("webGpuUltraHiZConsumers", nativeActive ? String(nativePostPipeline?.hizConsumersCount ?? 0) : "0");
+  telemetryBridge.set("webGpuRenderedFrames", String(webGpuRenderedFrames));
   telemetryBridge.set("highQualityOcean", String(highQualityEnvironmentEnabled));
   telemetryBridge.setMany({ ...cameraController.getTelemetry() });
   telemetryBridge.set("pureAirCombat", String(pureAirCombatStart));
@@ -11343,14 +11414,24 @@ function tick(now: number) {
     telemetryBridge.set("clusteredValidation", "explosion");
   }
   const gpuParticleRuntime = webGpuUltraResult?.particles;
-  if (webGpuUltraStatus === "active" && gpuParticlesEnabled && gpuParticleRuntime) {
-    void gpuParticleRuntime.update(realDt, elapsed);
+  if (isNativeWebGpu && webGpuUltraStatus === "active" && gpuParticlesEnabled && gpuParticleRuntime && bootedRenderer.webgpuRenderer) {
+    const phyTimer = webGpuProfiler?.particlesTimer;
+    if (phyTimer) {
+      try { phyTimer.begin(); } catch { /* ignore */ }
+    }
+    const compactTimer = webGpuProfiler?.createPassTimer("particlesCompact") ?? null;
+    gpuParticleRuntime.update(bootedRenderer.webgpuRenderer, realDt, elapsed, compactTimer);
+    if (phyTimer) {
+      void phyTimer.end().then((res) => {
+        if (res && Number.isFinite(res.delta)) webGpuProfiler?.recordParticlesPhysicsMs(res.delta);
+      }).catch(() => { /* ignore */ });
+    }
     const particleDiagnostics = gpuParticleRuntime.diagnostics();
-    telemetryBridge.set("webGpuParticles", `COMPUTE_STORAGE_${gpuParticleRuntime.capacity}`);
+    telemetryBridge.set("webGpuParticles", `STORAGE_${gpuParticleRuntime.capacity}_ZERO_READBACK`);
     telemetryBridge.set("webGpuParticleActive", String(particleDiagnostics.active));
     telemetryBridge.set("webGpuParticleEmitted", String(particleDiagnostics.emitted));
     telemetryBridge.set("webGpuParticleUpdates", String(particleDiagnostics.updates));
-    telemetryBridge.set("webGpuParticleBridgeHz", String(particleDiagnostics.bridgeHz));
+    telemetryBridge.set("webGpuParticlePath", particleDiagnostics.path);
   } else telemetryBridge.set("webGpuParticles", "OFF");
   ocean.update(elapsed, camera.position);
   highQualityEnvironment.update(elapsed, camera.position);
@@ -11403,71 +11484,52 @@ function tick(now: number) {
   updateShipWeaponVisuals(realDt);
   updateCamera(realDt);
   nightSubjectFill.update(camera);
-  if (webGpuUltraStatus === "active" && webGpuUltraResult?.updateFroxel && elapsed - lastFroxelUpdateAt >= 0.12) {
+  if (isNativeWebGpu && webGpuUltraStatus === "active" && webGpuUltraResult && elapsed - lastFroxelUpdateAt >= 0.08) {
     lastFroxelUpdateAt = elapsed;
-    const currentSamples = collectVolumetricLightSamples(scene, camera);
-    retainedFroxelLights = retainedFroxelLights.filter((entry) => entry.expiresAt > elapsed);
-    for (const sample of currentSamples) {
-      const highEnergy = sample.intensity > 0.45 || sample.color.r > sample.color.b * 1.25;
-      if (!highEnergy) continue;
-      const existing = retainedFroxelLights.find((entry) =>
-        Math.hypot(entry.sample.screenX - sample.screenX, entry.sample.screenY - sample.screenY) < 0.045,
-      );
-      if (existing) {
-        existing.sample = sample;
-        existing.expiresAt = elapsed + 0.32;
-      } else retainedFroxelLights.push({ sample, expiresAt: elapsed + 0.32 });
-    }
-    const samples = [...retainedFroxelLights.map((entry) => entry.sample), ...currentSamples]
-      .filter((sample, index, all) => all.findIndex((candidate) => candidate === sample || Math.hypot(candidate.screenX - sample.screenX, candidate.screenY - sample.screenY) < 0.02) === index)
-      .sort((a, b) => {
-        const score = (sample: FroxelLightInput) => {
-          const warmTransientBias = sample.color.r > sample.color.b * 1.25 ? 1.75 : 1;
-          return sample.intensity * sample.radius * warmTransientBias;
-        };
-        return score(b) - score(a);
-      })
-      .slice(0, 8);
-    froxelLightCount = samples.length;
-    const dominant = samples[0];
-    froxelDominantLight = dominant
-      ? `${dominant.color.getHexString()}:${dominant.intensity.toFixed(2)}:${dominant.radius.toFixed(3)}:${dominant.screenX.toFixed(3)},${dominant.screenY.toFixed(3)},${dominant.depth.toFixed(3)}`
-      : "none";
-    void webGpuUltraResult.updateFroxel(samples, camera).then((updated) => {
-      if (updated) froxelUpdateCount++;
+    const activePointLights: THREE.PointLight[] = [];
+    scene.traverseVisible((obj) => {
+      if (obj instanceof THREE.PointLight && obj.intensity > 0.05 && activePointLights.length < 24) {
+        activePointLights.push(obj);
+      }
     });
-    const clustered = webGpuUltraResult.clusteredLighting;
-    if (clusteredLightingEnabled && clustered) {
-      void clustered.update([...currentSamples, ...retainedFroxelLights.map((entry) => entry.sample)]).then((updated) => {
-        if (!updated) return;
-        const diagnostics = clustered.diagnostics();
-        clusteredUpdateCount = diagnostics.updates;
-        clusteredLightCount = diagnostics.lights;
-        clusteredOccupiedCount = diagnostics.occupied;
-      });
-    }
+    clusteredLightCount = activePointLights.length;
+    froxelLightCount = activePointLights.length;
+    froxelDominantLight = activePointLights[0]
+      ? `${activePointLights[0].color.getHexString()}:${activePointLights[0].intensity.toFixed(2)}`
+      : "none";
+    webGpuUltraResult.froxel.update(
+      camera,
+      activePointLights,
+      elapsed,
+      activeLightingPreset.sunDirection,
+      webGpuProfiler?.createPassTimer("froxel") ?? null,
+    );
+    froxelUpdateCount++;
   }
-  // Directional lights have no emitter position, so project a distant point
-  // along the same afternoon direction used by clouds, ocean and shadows.
   const sunWorldPoint = camera.position
     .clone()
     .addScaledVector(activeLightingPreset.sunDirection, camera.far * 0.72);
   const sunScreen = sunWorldPoint.project(camera);
-  cinematicAtmospherePass.uniforms.sunPosition.value.set(
-    sunScreen.x * 0.5 + 0.5,
-    sunScreen.y * 0.5 + 0.5,
-  );
+  const sunScreenX = sunScreen.x * 0.5 + 0.5;
+  const sunScreenY = sunScreen.y * 0.5 + 0.5;
   const sunVisible = sunScreen.z > -1 && sunScreen.z < 1 &&
     sunScreen.x > -1.25 && sunScreen.x < 1.25 && sunScreen.y > -1.25 && sunScreen.y < 1.25;
-  cinematicAtmospherePass.uniforms.godRayStrength.value =
-    highQualityEnvironmentEnabled && !auroraRuntime.active && sunVisible ? 0.72 : 0;
-  telemetryBridge.set("environmentSunScreen", `${sunScreen.x.toFixed(3)},${sunScreen.y.toFixed(3)},${sunScreen.z.toFixed(3)}`);
-  telemetryBridge.set("environmentGodRayStrength", cinematicAtmospherePass.uniforms.godRayStrength.value.toFixed(2));
-  telemetryBridge.set("environmentSunVisible", String(sunVisible));
+  const godRayStrength = highQualityEnvironmentEnabled && !auroraRuntime.active && sunVisible ? 0.72 : 0;
   const followedMissile = cameraController.mode.kind === "missile-chase" &&
     (interceptors.some((item) => item.mesh.visible) || missiles.some((item) => item.mesh.visible));
-  cinematicAtmospherePass.uniforms.chromaticAberration.value = followedMissile ? 0.72 : 0;
-  cinematicAtmospherePass.uniforms.ultraTime.value = elapsed;
+  if (cinematicAtmospherePass) {
+    cinematicAtmospherePass.uniforms.sunPosition.value.set(sunScreenX, sunScreenY);
+    cinematicAtmospherePass.uniforms.godRayStrength.value = godRayStrength;
+    cinematicAtmospherePass.uniforms.chromaticAberration.value = followedMissile ? 0.72 : 0;
+  }
+  if (nativePostPipeline) {
+    nativePostPipeline.uSunPosition.value.set(sunScreenX, sunScreenY);
+    nativePostPipeline.uGodRayStrength.value = godRayStrength;
+    nativePostPipeline.uChromaticAberration.value = followedMissile ? 0.72 : 0;
+  }
+  telemetryBridge.set("environmentSunScreen", `${sunScreen.x.toFixed(3)},${sunScreen.y.toFixed(3)},${sunScreen.z.toFixed(3)}`);
+  telemetryBridge.set("environmentGodRayStrength", godRayStrength.toFixed(2));
+  telemetryBridge.set("environmentSunVisible", String(sunVisible));
   const assetDetailQuality = webGpuUltraInput.checked
     ? "ultra"
     : highQualityEnvironmentEnabled
@@ -11518,10 +11580,56 @@ function tick(now: number) {
     });
   });
   uiScheduler.tick(now, realDt);
-  temporalReconstructionPass.beginFrame();
-  hizScreenSpacePass.setCamera(camera);
-  composer.render();
-  temporalReconstructionPass.endFrame();
+  if (isNativeWebGpu && nativePostPipeline) {
+    tagOpaqueHullLayers(scene);
+    tileShadowController?.update(activeLightingPreset.sunDirection, defender.position);
+    if (!webGpuFrameInFlight) {
+      webGpuFrameInFlight = true;
+      nativePostPipeline.setCamera(camera);
+      const rTimer = webGpuProfiler?.renderTimer;
+      if (rTimer) {
+        try { rTimer.begin(); } catch { /* ignore */ }
+      }
+      void nativePostPipeline.renderAsync()
+        .then(() => {
+          if (rTimer) {
+            void rTimer.end().then((res) => {
+              if (res && Number.isFinite(res.delta)) webGpuProfiler?.recordRenderMs(res.delta);
+            }).catch(() => { /* ignore */ });
+          }
+          nativePostPipeline?.updateHiZ(webGpuProfiler?.createPassTimer("hiz") ?? null);
+          webGpuRenderedFrames++;
+          webGpuProfiler?.recordFpsTick(performance.now());
+          if (webGpuProfiler && webGpuUltraResult) {
+            webGpuProfiler.updateHud({
+              upscaler: nativePostPipeline!.upscalerMode,
+              internalScale: nativePostPipeline!.internalScale,
+              ssgiEnabled: nativePostPipeline!.ssgiEnabled,
+              ssgiSupported: nativePostPipeline!.ssgiSupported,
+              tileShadowEnabled: Boolean(tileShadowController?.enabled),
+              shadowResolution: tileShadowController?.effectiveResolution ?? "2048x2048",
+              features: webGpuUltraResult.features,
+              adapterName: webGpuUltraAdapter,
+              indirectParticlesActive: webGpuUltraResult.particles.diagnostics().active,
+              indirectEnabled: webGpuUltraResult.particles.usesIndirectDraw,
+              bundleGroupActive: Boolean(staticBundleGroup),
+              bundleGroupVersion: staticBundleGroup?.version ?? 0,
+              onSelectUpscaler: (mode) => applyUpscalerMode(mode),
+              onToggleSsgi: () => applySsgiEnabled(!nativePostPipeline!.ssgiEnabled),
+              onToggleTileShadow: () => applyTileShadowEnabled(!Boolean(tileShadowController?.enabled)),
+            });
+          }
+        })
+        .catch((err) => {
+          console.error("Native WebGPU frame error:", err);
+        })
+        .finally(() => {
+          webGpuFrameInFlight = false;
+        });
+    }
+  } else if (composer) {
+    composer.render();
+  }
   telemetryBridge.flush(now);
   requestAnimationFrame(tick);
 }
@@ -11531,19 +11639,27 @@ addEventListener("resize", () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
-  composer.setSize(innerWidth, innerHeight);
-  temporalReconstructionPass.setOutputSize(Math.round(innerWidth * displayPixelRatio), Math.round(innerHeight * displayPixelRatio));
-  temporalReconstructionPass.invalidate();
-  cinematicAtmospherePass.uniforms.resolution.value.set(innerWidth, innerHeight);
+  composer?.setSize(innerWidth, innerHeight);
+  if (cinematicAtmospherePass) cinematicAtmospherePass.uniforms.resolution.value.set(innerWidth, innerHeight);
+  if (nativePostPipeline && webGpuUltraResult) {
+    nativePostPipeline.uResolution.value.set(innerWidth, innerHeight);
+    void webGpuUltraResult.recreateHiZ(
+      Math.max(1, Math.round(innerWidth * displayPixelRatio)),
+      Math.max(1, Math.round(innerHeight * displayPixelRatio)),
+      camera.near,
+      camera.far,
+    ).then((next) => {
+      nativePostPipeline?.setHiZTexture(next.texture);
+    });
+  }
   ocean.resize(innerWidth, innerHeight);
-  ssaoPass.enabled = innerWidth > 720;
-  if (!highQualityEnvironmentEnabled) ssaoPass.enabled = innerWidth > 720;
+  if (aoPass) aoPass.enabled = highQualityEnvironmentEnabled || innerWidth > 720;
   if (innerWidth < 1200 || innerHeight < 620) {
     leftRailCollapsed = true;
     rightRailCollapsed = true;
     syncHudLayoutState();
   }
-  telemetryBridge.set("ssaoEnabled", String(ssaoPass.enabled));
+  telemetryBridge.set("ssaoEnabled", String(aoPass?.enabled ?? false));
   telemetryBridge.flush(performance.now(), true);
 });
 function cycleAircraft(
@@ -11663,6 +11779,7 @@ createActionMap({
     return false;
   },
   onTogglePause: () => commandBus.dispatch({ type: "sim/toggle-pause" }),
+  onToggleGpuProfiler: () => webGpuProfiler?.toggleOverlay(),
   onRequestRestart: () => commandBus.dispatch({ type: "sim/request-restart" }),
   onCameraKey: (key) => {
     const keyLower = key.toLowerCase();

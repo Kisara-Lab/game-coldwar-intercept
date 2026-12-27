@@ -1,4 +1,33 @@
 import * as THREE from "three";
+import {
+  AdditiveBlending,
+  BufferGeometry,
+  IndirectStorageBufferAttribute,
+  Points,
+  PointsNodeMaterial,
+  StorageBufferAttribute,
+  type WebGPURenderer,
+} from "three/webgpu";
+import {
+  Fn,
+  If,
+  clamp,
+  dot,
+  float,
+  fract,
+  instanceIndex,
+  mix,
+  positionLocal,
+  pow,
+  sin,
+  smoothstep,
+  storage,
+  uniform,
+  vec3,
+  vec4,
+  vertexIndex,
+} from "three/tsl";
+import type { GpuTimestampPassHook } from "./webgpu-profiler";
 
 export type GpuParticleKind = "spray" | "debris" | "chaff" | "flare";
 
@@ -11,17 +40,28 @@ export interface GpuParticleBurst {
   seed: number;
 }
 
-export interface WebGpuParticleRuntime {
-  object: THREE.Points;
-  capacity: number;
+export interface NativeWebGpuParticleRuntime {
+  readonly object: Points;
+  readonly capacity: number;
+  readonly usesSubgroups: boolean;
+  readonly usesIndirectDraw: boolean;
   emit(burst: GpuParticleBurst): void;
-  update(deltaSeconds: number, elapsedSeconds: number): Promise<boolean>;
-  diagnostics(): { active: number; emitted: number; updates: number; bridgeHz: number };
+  update(
+    renderer: WebGPURenderer,
+    deltaSeconds: number,
+    elapsedSeconds: number,
+    compactPassTimer?: GpuTimestampPassHook | null,
+  ): void;
+  diagnostics(): {
+    active: number;
+    emitted: number;
+    updates: number;
+    indirect: boolean;
+    subgroups: boolean;
+    path: "COMPUTE_TO_POINTS_ZERO_READBACK";
+  };
   dispose(): void;
 }
-
-const STRIDE_FLOATS = 12;
-const STRIDE_BYTES = STRIDE_FLOATS * 4;
 
 function kindId(kind: GpuParticleKind) {
   return kind === "spray" ? 0 : kind === "debris" ? 1 : kind === "chaff" ? 2 : 3;
@@ -32,199 +72,399 @@ function particleRandom(index: number, seed: number, salt: number) {
   return value - Math.floor(value);
 }
 
-export async function createWebGpuParticleRuntime(device: any, capacity = 131072): Promise<WebGpuParticleRuntime> {
-  const usage = (globalThis as any).GPUBufferUsage;
-  const mapMode = (globalThis as any).GPUMapMode;
-  const state = device.createBuffer({
-    size: capacity * STRIDE_BYTES,
-    usage: usage.STORAGE | usage.COPY_DST | usage.COPY_SRC,
-  });
-  const params = device.createBuffer({ size: 16, usage: usage.UNIFORM | usage.COPY_DST });
-  let geometry: THREE.BufferGeometry | null = null;
-  let material: THREE.ShaderMaterial | null = null;
-  let readbackBuffer: any = null;
-  let readbackCapacityBytes = 0;
-  try {
-    device.queue.writeBuffer(state, 0, new Float32Array(capacity * STRIDE_FLOATS));
-    const module = device.createShaderModule({ code: `
-    struct Particle { position: vec4<f32>, velocity: vec4<f32>, lifecycle: vec4<f32> };
-    struct Params { dt: f32, elapsed: f32, capacity: u32, pad: u32 };
-    @group(0) @binding(0) var<storage, read_write> particles: array<Particle>;
-    @group(0) @binding(1) var<uniform> params: Params;
-    fn hash31(p: vec3<f32>) -> f32 { return fract(sin(dot(p, vec3<f32>(127.1,311.7,74.7))) * 43758.5453); }
+export function createNativeWebGpuParticleRuntime(
+  renderer: WebGPURenderer,
+  capacity = 131072,
+  options?: { enableSubgroups?: boolean },
+): NativeWebGpuParticleRuntime {
+  const backend = renderer.backend as unknown as {
+    device?: any;
+    get: (resource: any) => { buffer?: any };
+  };
+  const device = backend.device;
+  const usesSubgroups = Boolean(options?.enableSubgroups && device?.features?.has?.("subgroups"));
+
+  const posArray = new Float32Array(capacity * 4);
+  const velArray = new Float32Array(capacity * 4);
+  const lifeArray = new Float32Array(capacity * 4);
+  for (let i = 0; i < capacity; i++) {
+    posArray[i * 4 + 1] = -9999;
+    lifeArray[i * 4] = 999;
+    lifeArray[i * 4 + 1] = 0;
+  }
+
+  const positionAttr = new StorageBufferAttribute(posArray, 4);
+  const velocityAttr = new StorageBufferAttribute(velArray, 4);
+  const lifecycleAttr = new StorageBufferAttribute(lifeArray, 4);
+
+  // Compact alive particle indices + IndirectStorageBufferAttribute [vertexCount, instanceCount, firstVertex, firstInstance]
+  const compactIndicesAttr = new StorageBufferAttribute(new Uint32Array(capacity), 1);
+  const indirectDrawAttr = new IndirectStorageBufferAttribute(new Uint32Array([0, 1, 0, 0]), 4);
+
+  // Separate read-write nodes for compute and read-only nodes for material (r188 mutates access in place).
+  const positions = storage(positionAttr, "vec4");
+  const velocities = storage(velocityAttr, "vec4");
+  const lifecycles = storage(lifecycleAttr, "vec4");
+
+  const readPositions = storage(positionAttr, "vec4").toReadOnly();
+  const readLifecycles = storage(lifecycleAttr, "vec4").toReadOnly();
+  const readCompactIndices = storage(compactIndicesAttr, "uint").toReadOnly();
+
+  const uDt = uniform(1 / 60);
+  const uElapsed = uniform(0);
+
+  const hash31 = (p: any) =>
+    fract(sin(dot(p, vec3(127.1, 311.7, 74.7))).mul(43758.5453));
+
+  const updateCompute = Fn(() => {
+    const pos = positions.element(instanceIndex);
+    const vel = velocities.element(instanceIndex);
+    const life = lifecycles.element(instanceIndex);
+    const active = life.y.greaterThan(0).and(life.x.lessThan(life.y));
+
+    If(active, () => {
+      const kind = life.z;
+      const dt = uDt;
+      const fi = float(instanceIndex);
+      const turbX = hash31(pos.xyz.add(vec3(uElapsed, fi, 0))).sub(0.5);
+      const turbZ = hash31(pos.zyx.add(vec3(0, uElapsed, fi))).sub(0.5);
+
+      const isSpray = kind.lessThan(0.5);
+      const isDebris = kind.greaterThanEqual(0.5).and(kind.lessThan(1.5));
+      const isChaff = kind.greaterThanEqual(1.5).and(kind.lessThan(2.5));
+
+      If(isSpray, () => {
+        vel.y.subAssign(dt.mul(9.81));
+        vel.x.addAssign(turbX.mul(1.4).mul(dt));
+        vel.z.addAssign(turbZ.mul(1.4).mul(dt));
+        If(pos.y.lessThanEqual(0.12).and(vel.y.lessThan(0)), () => {
+          vel.x.mulAssign(0.62);
+          vel.y.mulAssign(-0.18);
+          vel.z.mulAssign(0.62);
+        });
+      }).ElseIf(isDebris, () => {
+        vel.y.subAssign(dt.mul(7.2));
+        vel.x.addAssign(turbX.mul(0.55).mul(dt));
+        vel.z.addAssign(turbZ.mul(0.55).mul(dt));
+        If(pos.y.lessThanEqual(0.16).and(vel.y.lessThan(0)), () => {
+          vel.x.mulAssign(0.72);
+          vel.y.mulAssign(-0.32);
+          vel.z.mulAssign(0.72);
+        });
+      }).ElseIf(isChaff, () => {
+        vel.y.addAssign(float(-0.34).sub(vel.y).mul(dt.mul(1.7).min(1)));
+        vel.x.addAssign(turbX.mul(1.8).mul(dt));
+        vel.z.addAssign(turbZ.mul(1.8).mul(dt));
+        vel.xyz.mulAssign(float(1).sub(dt.mul(0.08).min(0.22)));
+      }).Else(() => {
+        vel.y.subAssign(dt.mul(2.8));
+        vel.x.addAssign(turbX.mul(0.7).mul(dt));
+        vel.z.addAssign(turbZ.mul(0.7).mul(dt));
+        vel.xyz.mulAssign(float(1).sub(dt.mul(0.11).min(0.18)));
+      });
+
+      pos.xyz.addAssign(vel.xyz.mul(dt));
+      life.x.addAssign(dt);
+      If(life.x.greaterThanEqual(life.y), () => {
+        pos.y.assign(-9999);
+        life.y.assign(0);
+      });
+    });
+  })().compute(capacity);
+
+  // WGSL stream-compaction compute pipeline (with optional subgroup warp aggregation)
+  const compactWgsl = `
+    ${usesSubgroups ? "enable subgroups;" : ""}
+    struct IndirectArgs {
+      vertexCount: atomic<u32>,
+      instanceCount: u32,
+      firstVertex: u32,
+      firstInstance: u32,
+    };
+    @group(0) @binding(0) var<storage, read> lifecycles: array<vec4<f32>>;
+    @group(0) @binding(1) var<storage, read_write> compactIndices: array<u32>;
+    @group(0) @binding(2) var<storage, read_write> indirect: IndirectArgs;
+
     @compute @workgroup_size(128)
     fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-      if (id.x >= params.capacity) { return; }
-      var p = particles[id.x];
-      if (p.lifecycle.y <= 0.0 || p.lifecycle.x >= p.lifecycle.y) { return; }
-      let kind = u32(p.lifecycle.z + 0.5);
-      var velocity = p.velocity;
-      let turbulence = vec3<f32>(hash31(p.position.xyz + vec3<f32>(params.elapsed, f32(id.x), 0.0)) - 0.5, 0.0,
-        hash31(p.position.zyx + vec3<f32>(0.0, params.elapsed, f32(id.x))) - 0.5);
-      if (kind == 0u) {
-        velocity.y -= 9.81 * params.dt;
-        velocity = vec4<f32>(velocity.xyz + turbulence * 1.4 * params.dt, velocity.w);
-        if (p.position.y <= 0.12 && velocity.y < 0.0) { velocity = vec4<f32>(velocity.x * 0.62, velocity.y * -0.18, velocity.z * 0.62, velocity.w); }
-      } else if (kind == 1u) {
-        velocity.y -= 7.2 * params.dt;
-        velocity = vec4<f32>(velocity.xyz + turbulence * 0.55 * params.dt, velocity.w);
-        if (p.position.y <= 0.16 && velocity.y < 0.0) { velocity = vec4<f32>(velocity.x * 0.72, velocity.y * -0.32, velocity.z * 0.72, velocity.w); }
-      } else if (kind == 2u) {
-        velocity.y += (-0.34 - velocity.y) * min(1.0, params.dt * 1.7);
-        velocity = vec4<f32>(velocity.x + turbulence.x * 1.8 * params.dt, velocity.y, velocity.z + turbulence.z * 1.8 * params.dt, velocity.w);
-        velocity = vec4<f32>(velocity.xyz * (1.0 - min(0.22, params.dt * 0.08)), velocity.w);
-      } else {
-        velocity.y -= 2.8 * params.dt;
-        velocity = vec4<f32>(velocity.x + turbulence.x * 0.7 * params.dt, velocity.y, velocity.z + turbulence.z * 0.7 * params.dt, velocity.w);
-        velocity = vec4<f32>(velocity.xyz * (1.0 - min(0.18, params.dt * 0.11)), velocity.w);
+      let inBounds = id.x < ${capacity}u;
+      var alive = 0u;
+      if (inBounds) {
+        let life = lifecycles[id.x];
+        if (life.y > 0.0 && life.x < life.y) {
+          alive = 1u;
+        }
       }
-      p.velocity = velocity;
-      p.position = vec4<f32>(p.position.xyz + velocity.xyz * params.dt, p.position.w);
-      p.lifecycle.x += params.dt;
-      particles[id.x] = p;
-    }` });
-    const compilationInfo = await module.getCompilationInfo();
-    const shaderErrors = compilationInfo.messages.filter((message: any) => message.type === "error");
-    if (shaderErrors.length) throw new Error(shaderErrors.map((message: any) => `${message.lineNum}:${message.linePos} ${message.message}`).join(" | "));
-    let pipeline: any;
-    let validationError: any = null;
-    device.pushErrorScope("validation");
+      ${usesSubgroups ? `
+      let sgOffset = subgroupExclusiveAdd(alive);
+      let sgCount = subgroupAdd(alive);
+      var sgBase = 0u;
+      if (subgroupElect() && sgCount > 0u) {
+        sgBase = atomicAdd(&indirect.vertexCount, sgCount);
+      }
+      sgBase = subgroupBroadcastFirst(sgBase);
+      if (alive == 1u) {
+        compactIndices[sgBase + sgOffset] = id.x;
+      }
+      ` : `
+      if (alive == 1u) {
+        let slot = atomicAdd(&indirect.vertexCount, 1u);
+        compactIndices[slot] = id.x;
+      }
+      `}
+    }
+  `;
+
+  let compactPipeline: any = null;
+  let compactBindGroup: any = null;
+  let compactInitFailed = false;
+  const resetIndirectBytes = new Uint32Array([0, 1, 0, 0]);
+
+  const ensureCompactionPipeline = () => {
+    if (compactPipeline || compactInitFailed || !device) return;
+    const lifeGpu = backend.get(lifecycleAttr)?.buffer;
+    const compactGpu = backend.get(compactIndicesAttr)?.buffer;
+    const indirectGpu = backend.get(indirectDrawAttr)?.buffer;
+    if (!lifeGpu || !compactGpu || !indirectGpu) return;
     try {
-      pipeline = await device.createComputePipelineAsync({ layout: "auto", compute: { module, entryPoint: "main" } });
-    } finally {
-      validationError = await device.popErrorScope().catch(() => null);
+      const module = device.createShaderModule({ code: compactWgsl });
+      compactPipeline = device.createComputePipeline({
+        layout: "auto",
+        compute: { module, entryPoint: "main" },
+      });
+      compactBindGroup = device.createBindGroup({
+        layout: compactPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: lifeGpu } },
+          { binding: 1, resource: { buffer: compactGpu } },
+          { binding: 2, resource: { buffer: indirectGpu } },
+        ],
+      });
+    } catch (error) {
+      console.warn("GPU particle compaction pipeline unavailable, using direct draw fallback:", error);
+      compactInitFailed = true;
     }
-    if (validationError) throw new Error(`GPU particle validation: ${validationError.message}`);
-    const bindGroup = device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: { buffer: state } }, { binding: 1, resource: { buffer: params } }],
-    });
-    geometry = new THREE.BufferGeometry();
-    const positions = new Float32Array(capacity * 3);
-    const kinds = new Float32Array(capacity);
-    const lives = new Float32Array(capacity);
-    geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage));
-    geometry.setAttribute("particleKind", new THREE.BufferAttribute(kinds, 1).setUsage(THREE.DynamicDrawUsage));
-    geometry.setAttribute("particleLife", new THREE.BufferAttribute(lives, 1).setUsage(THREE.DynamicDrawUsage));
-    geometry.setDrawRange(0, 0);
-    material = new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, depthTest: true, blending: THREE.NormalBlending,
-      vertexShader: `attribute float particleKind; attribute float particleLife; varying float vKind; varying float vLife;
-        void main(){ vKind=particleKind; vLife=particleLife; vec4 mv=modelViewMatrix*vec4(position,1.0); float size=particleKind<0.5?8.5:(particleKind<1.5?4.5:(particleKind<2.5?2.8:5.5));
-        gl_PointSize=clamp(size*(210.0/max(1.0,-mv.z)),1.0,14.0); gl_Position=projectionMatrix*mv; }`,
-      fragmentShader: `varying float vKind; varying float vLife; void main(){ vec2 q=gl_PointCoord-0.5; vec2 shape=vKind<0.5?vec2(q.x*1.8,q.y*0.68):(vKind>1.5&&vKind<2.5?vec2(q.x*0.72,q.y*2.8):q); float d=length(shape); float disc=smoothstep(0.5,0.12,d);
-        vec3 spray=mix(vec3(0.72,0.88,1.0),vec3(1.0),1.0-vLife); vec3 debris=mix(vec3(1.0,0.22,0.035),vec3(0.18,0.11,0.07),vLife);
-        vec3 chaff=vec3(0.68,0.82,0.80); vec3 flare=mix(vec3(1.0,0.16,0.02),vec3(1.0,0.82,0.28),1.0-vLife);
-        vec3 c=vKind<0.5?spray:(vKind<1.5?debris:(vKind<2.5?chaff:flare)); float sparkle=vKind>1.5&&vKind<2.5?0.32+0.48*step(0.62,fract(gl_FragCoord.x*0.37+gl_FragCoord.y*0.71)):1.0;
-        float kindAlpha=vKind<0.5?0.56:(vKind<1.5?0.78:(vKind<2.5?0.42:0.86)); float alpha=disc*(1.0-vLife)*kindAlpha*sparkle;
-        gl_FragColor=vec4(c*((vKind>0.5&&vKind<1.5)||vKind>2.5?1.65:1.0),alpha); }`,
-    });
-    const object = new THREE.Points(geometry, material);
-    object.name = "webgpu-compute-particles";
-    object.frustumCulled = false;
-    let cursor = 0, written = 0, emitted = 0, updates = 0, active = 0, pending = false, disposed = false, lastReadback = -Infinity;
-    const bridgeHz = 12;
+  };
 
-    function emit(burst: GpuParticleBurst) {
-      if (disposed) return;
-      const count = Math.min(Math.max(1, Math.floor(burst.count)), capacity);
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", positionAttr);
+  geometry.setDrawRange(0, capacity);
+
+  let usesIndirectDraw = false;
+  const tryEnableIndirectDraw = () => {
+    if (usesIndirectDraw || compactInitFailed || !device) return;
+    geometry.setIndirect(indirectDrawAttr, 0);
+    usesIndirectDraw = true;
+  };
+  // Attach indirect buffer immediately so Three.js allocates its GPU INDIRECT|STORAGE buffer on first draw.
+  tryEnableIndirectDraw();
+
+  const material = new PointsNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: AdditiveBlending,
+    sizeAttenuation: true,
+  });
+
+  // Read compacted alive index first when indirect draw is active; direct vertexIndex fallback before first frame.
+  const particleSlot = readCompactIndices.element(vertexIndex);
+  const particlePos = readPositions.element(particleSlot);
+  const particleLife = readLifecycles.element(particleSlot);
+
+  material.positionNode = particlePos.xyz.add(positionLocal.mul(0));
+  material.sizeNode = clamp(particleLife.w.mul(18), 1.5, 14);
+
+  const lifeRatio = clamp(particleLife.x.div(particleLife.y.max(0.001)), 0, 1);
+  const aliveAlpha = particleLife.y.greaterThan(0).select(
+    float(1).sub(smoothstep(0.65, 1, lifeRatio)),
+    float(0),
+  );
+  // WGSL Points primitives do not expose gl_PointCoord; use energy/life-shaped soft alpha.
+  const softDisc = float(1).sub(pow(lifeRatio, 2.0).mul(0.55));
+
+  const kindVal = particleLife.z;
+  const sprayCol = vec3(0.74, 0.9, 0.96);
+  const debrisCol = vec3(1.0, 0.56, 0.22);
+  const chaffCol = vec3(0.76, 0.84, 0.9);
+  const flareCol = vec3(1.0, 0.92, 0.52);
+
+  const colA = mix(sprayCol, debrisCol, smoothstep(0.2, 0.8, kindVal));
+  const colB = mix(chaffCol, flareCol, smoothstep(2.2, 2.8, kindVal));
+  const finalCol = mix(colA, colB, smoothstep(1.2, 1.8, kindVal));
+
+  material.colorNode = vec4(finalCol, 1);
+  material.opacityNode = softDisc.mul(aliveAlpha).mul(0.82);
+
+  const object = new Points(geometry, material);
+  object.name = "native-webgpu-storage-particles";
+  object.frustumCulled = false;
+
+  let writeCursor = 0;
+  let emittedCount = 0;
+  let updateCount = 0;
+  let dirty = false;
+  const liveBursts: Array<{ expiresAt: number; count: number }> = [];
+  let lastElapsed = 0;
+
+  return {
+    object,
+    capacity,
+    usesSubgroups,
+    get usesIndirectDraw() {
+      return usesIndirectDraw;
+    },
+    emit(burst) {
+      const count = Math.max(1, Math.min(Math.floor(burst.count), 4096));
+      const id = kindId(burst.kind);
+      const baseVx = burst.velocity?.x ?? 0;
+      const baseVy = burst.velocity?.y ?? 0;
+      const baseVz = burst.velocity?.z ?? 0;
+      let maxLife = 0;
+
       for (let i = 0; i < count; i++) {
-        const index = cursor++ % capacity;
-        const a = particleRandom(i, burst.seed, 1) * Math.PI * 2;
-        const velocityAngle = particleRandom(i, burst.seed, 2) * Math.PI * 2;
-        const u = particleRandom(i, burst.seed, 3);
-        const lift = particleRandom(i, burst.seed, 4);
-        const radial = Math.sqrt(u);
-        const base = burst.velocity ?? new THREE.Vector3();
-        const kind = kindId(burst.kind);
-        const speed = burst.energy * (0.55 + u * 0.9);
-        const vy = kind === 2 ? 0.25 + lift * 0.7 : speed * (0.55 + lift * 0.95);
-        const life = kind === 0 ? 2.8 + lift * 2.2 : kind === 1 ? 3.5 + lift * 3 : kind === 2 ? 10 + lift * 8 : 2.2 + lift * 2.5;
-        const spawnRadius = kind === 2 ? 3.2 * radial : kind === 0 ? 0.65 * radial : 0.9 * radial;
-        const packed = new Float32Array([
-          burst.position.x + Math.cos(a) * spawnRadius, burst.position.y + u * (kind === 2 ? 1.8 : 0.35), burst.position.z + Math.sin(a) * spawnRadius, 1,
-          base.x + Math.cos(velocityAngle) * speed, base.y + vy, base.z + Math.sin(velocityAngle) * speed, 0,
-          0, life, kind, burst.seed + i,
-        ]);
-        device.queue.writeBuffer(state, index * STRIDE_BYTES, packed);
-      }
-      written = Math.min(capacity, Math.max(written, cursor));
-      emitted += count;
-    }
+        const slot = (writeCursor + i) % capacity;
+        const p4 = slot * 4;
+        const r0 = particleRandom(i, burst.seed, 1);
+        const r1 = particleRandom(i, burst.seed, 2);
+        const r2 = particleRandom(i, burst.seed, 3);
+        const r3 = particleRandom(i, burst.seed, 4);
+        const angle = r0 * Math.PI * 2;
+        const spread = burst.kind === "spray"
+          ? (0.4 + r1 * 1.4) * burst.energy
+          : burst.kind === "debris"
+            ? (1.2 + r1 * 3.8) * burst.energy
+            : burst.kind === "chaff"
+              ? (0.8 + r1 * 2.4) * Math.max(0.5, burst.energy)
+              : (0.6 + r1 * 1.6) * Math.max(0.6, burst.energy);
+        const lift = burst.kind === "spray"
+          ? (2.2 + r2 * 4.6) * burst.energy
+          : burst.kind === "debris"
+            ? (1.5 + r2 * 4.2) * burst.energy
+            : burst.kind === "chaff"
+              ? (r2 - 0.5) * 1.4
+              : (r2 - 0.35) * 1.8;
+        const life = burst.kind === "spray"
+          ? 0.9 + r3 * 1.3
+          : burst.kind === "debris"
+            ? 1.4 + r3 * 2.1
+            : burst.kind === "chaff"
+              ? 6.5 + r3 * 5.0
+              : 3.0 + r3 * 2.8;
+        const size = burst.kind === "spray"
+          ? 0.18 + r3 * 0.24
+          : burst.kind === "debris"
+            ? 0.14 + r3 * 0.2
+            : burst.kind === "chaff"
+              ? 0.12 + r3 * 0.14
+              : 0.22 + r3 * 0.22;
 
-    async function update(dt: number, elapsed: number) {
-      if (disposed || pending || dt <= 0) return false;
-      pending = true;
-      if (!written) { pending = false; return true; }
-      const raw = new ArrayBuffer(16), view = new DataView(raw);
-      view.setFloat32(0, Math.min(dt, 0.05), true); view.setFloat32(4, elapsed, true); view.setUint32(8, written, true);
-      device.queue.writeBuffer(params, 0, raw);
-      const encoder = device.createCommandEncoder();
-      const pass = encoder.beginComputePass(); pass.setPipeline(pipeline); pass.setBindGroup(0, bindGroup); pass.dispatchWorkgroups(Math.ceil(written / 128)); pass.end();
-      const shouldRead = elapsed - lastReadback >= 1 / bridgeHz;
-      const readbackBytes = written * STRIDE_BYTES;
-      let readback: any = null;
-      if (shouldRead) {
-        if (!readbackBuffer || readbackBytes > readbackCapacityBytes) {
-          readbackBuffer?.destroy();
-          readbackBuffer = device.createBuffer({ size: readbackBytes, usage: usage.COPY_DST | usage.MAP_READ });
-          readbackCapacityBytes = readbackBytes;
-        }
-        readback = readbackBuffer;
-        encoder.copyBufferToBuffer(state, 0, readback, 0, readbackBytes);
+        posArray[p4] = burst.position.x + (r0 - 0.5) * 0.6;
+        posArray[p4 + 1] = burst.position.y + (r2 - 0.5) * 0.35;
+        posArray[p4 + 2] = burst.position.z + (r1 - 0.5) * 0.6;
+        posArray[p4 + 3] = 1;
+
+        velArray[p4] = baseVx + Math.cos(angle) * spread;
+        velArray[p4 + 1] = baseVy + lift;
+        velArray[p4 + 2] = baseVz + Math.sin(angle) * spread;
+        velArray[p4 + 3] = 0;
+
+        lifeArray[p4] = 0;
+        lifeArray[p4 + 1] = life;
+        lifeArray[p4 + 2] = id;
+        lifeArray[p4 + 3] = size;
+
+        if (life > maxLife) maxLife = life;
       }
-      device.queue.submit([encoder.finish()]); updates++;
-      let mapped = false;
-      try {
-        if (!readback) return true;
-        await readback.mapAsync(mapMode.READ);
-        mapped = true;
-        if (disposed) return false;
-        const data = new Float32Array(readback.getMappedRange()); active = 0;
-        for (let i = 0; i < written; i++) {
-          const o = i * STRIDE_FLOATS, age = data[o + 8], life = data[o + 9];
-          if (life <= 0 || age >= life) continue;
-          positions[active * 3] = data[o]; positions[active * 3 + 1] = data[o + 1]; positions[active * 3 + 2] = data[o + 2];
-          kinds[active] = data[o + 10]; lives[active] = age / life; active++;
-        }
-        (geometry!.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-        (geometry!.attributes.particleKind as THREE.BufferAttribute).needsUpdate = true;
-        (geometry!.attributes.particleLife as THREE.BufferAttribute).needsUpdate = true;
-        geometry!.setDrawRange(0, active); lastReadback = elapsed;
-        return true;
-      } catch (error) {
-        if (disposed) return false;
-        throw error;
-      } finally {
-        if (mapped) {
-          try { readback.unmap(); } catch {}
-        }
-        pending = false;
+
+      const start = writeCursor;
+      const end = start + count;
+      if (end <= capacity) {
+        positionAttr.addUpdateRange(start * 4, count * 4);
+        velocityAttr.addUpdateRange(start * 4, count * 4);
+        lifecycleAttr.addUpdateRange(start * 4, count * 4);
+      } else {
+        const first = capacity - start;
+        const second = end - capacity;
+        positionAttr.addUpdateRange(start * 4, first * 4);
+        positionAttr.addUpdateRange(0, second * 4);
+        velocityAttr.addUpdateRange(start * 4, first * 4);
+        velocityAttr.addUpdateRange(0, second * 4);
+        lifecycleAttr.addUpdateRange(start * 4, first * 4);
+        lifecycleAttr.addUpdateRange(0, second * 4);
       }
-    }
-    return {
-      object,
-      capacity,
-      emit,
-      update,
-      diagnostics: () => ({ active, emitted, updates, bridgeHz }),
-      dispose() {
-        if (disposed) return;
-        disposed = true;
-        readbackBuffer?.destroy();
-        readbackBuffer = null;
-        state.destroy();
-        params.destroy();
-        geometry?.dispose();
-        material?.dispose();
-      },
-    };
-  } catch (error) {
-    readbackBuffer?.destroy();
-    state.destroy();
-    params.destroy();
-    geometry?.dispose();
-    material?.dispose();
-    throw error;
-  }
+      positionAttr.needsUpdate = true;
+      velocityAttr.needsUpdate = true;
+      lifecycleAttr.needsUpdate = true;
+
+      writeCursor = end % capacity;
+      emittedCount += count;
+      dirty = true;
+      liveBursts.push({ expiresAt: lastElapsed + maxLife, count });
+    },
+    update(activeRenderer, deltaSeconds, elapsedSeconds, compactPassTimer) {
+      lastElapsed = elapsedSeconds;
+      const dt = Math.min(Math.max(deltaSeconds, 0), 0.05);
+      while (liveBursts.length && liveBursts[0].expiresAt <= elapsedSeconds) {
+        liveBursts.shift();
+      }
+      ensureCompactionPipeline();
+      tryEnableIndirectDraw();
+
+      const hasWork = dirty || liveBursts.length > 0;
+      if (!hasWork) {
+        const indirectGpu = backend.get(indirectDrawAttr)?.buffer;
+        if (indirectGpu && device) {
+          device.queue.writeBuffer(indirectGpu, 0, resetIndirectBytes);
+        }
+        return;
+      }
+
+      uDt.value = dt;
+      uElapsed.value = elapsedSeconds;
+      activeRenderer.compute(updateCompute);
+
+      // Compact alive particle slots into compactIndices and write indirectDraw[0] on GPU.
+      if (compactPipeline && compactBindGroup && device) {
+        const indirectGpu = backend.get(indirectDrawAttr)?.buffer;
+        if (indirectGpu) {
+          device.queue.writeBuffer(indirectGpu, 0, resetIndirectBytes);
+          const encoder = device.createCommandEncoder();
+          const pass = encoder.beginComputePass(compactPassTimer ? {
+            timestampWrites: {
+              querySet: compactPassTimer.querySet,
+              beginningOfPassWriteIndex: compactPassTimer.beginIndex,
+              endOfPassWriteIndex: compactPassTimer.endIndex,
+            },
+          } : undefined);
+          pass.setPipeline(compactPipeline);
+          pass.setBindGroup(0, compactBindGroup);
+          pass.dispatchWorkgroups(Math.ceil(capacity / 128));
+          pass.end();
+          if (compactPassTimer) compactPassTimer.commit(encoder);
+          device.queue.submit([encoder.finish()]);
+        }
+      }
+
+      updateCount++;
+      dirty = false;
+    },
+    diagnostics() {
+      let active = 0;
+      for (const b of liveBursts) {
+        if (b.expiresAt > lastElapsed) active += b.count;
+      }
+      return {
+        active: Math.min(active, capacity),
+        emitted: emittedCount,
+        updates: updateCount,
+        indirect: usesIndirectDraw,
+        subgroups: usesSubgroups,
+        path: "COMPUTE_TO_POINTS_ZERO_READBACK",
+      };
+    },
+    dispose() {
+      geometry.dispose();
+      material.dispose();
+    },
+  };
 }

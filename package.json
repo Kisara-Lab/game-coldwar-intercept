@@ -119,6 +119,7 @@
     "verify:high-quality-environment": "node scripts/verify-high-quality-environment.mjs",
     "verify:webgpu-ultra": "node scripts/verify-webgpu-ultra.mjs",
     "verify:webgpu-ultra-active": "node scripts/verify-webgpu-ultra-active.mjs",
+    "verify:webgpu-ssgi-tileshadow": "node scripts/verify-webgpu-ssgi-tileshadow.mjs",
     "verify:ultra-aurora": "node scripts/verify-ultra-aurora.mjs",
     "capture:webgpu-ultra-clouds": "node scripts/capture-webgpu-ultra-clouds.mjs",
     "capture:webgpu-froxel-launch": "node scripts/capture-webgpu-froxel-launch.mjs",
@@ -136,6 +137,7 @@
     "capture:webgpu-clustered": "node scripts/capture-webgpu-clustered.mjs",
     "verify:webgpu-clustered": "node scripts/verify-webgpu-clustered.mjs",
     "verify:webgpu-migration-lab": "node scripts/verify-webgpu-migration-lab.mjs",
+    "bench:webgpu": "node scripts/bench-webgpu-gpu-driven.mjs",
     "verify:webgpu-temporal-stability": "node scripts/verify-webgpu-temporal-stability.mjs",
     "verify:ocean-spectrum": "tsc src/visual/ocean-spectrum.ts --outDir dist-test --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && node scripts/verify-ocean-spectrum.mjs",
     "verify:webgpu-ultra-reprojection": "node scripts/verify-webgpu-ultra-reprojection.mjs",
@@ -199,12 +201,12 @@
     "verify:fleet-radar-scale": "tsc src/ships/sensor-runtime.ts src/fleet/force-picture.ts src/visual/tactical-radar-ship-adapter.ts --rootDir src --outDir dist-test --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && node scripts/verify-fleet-radar-scale.mjs"
   },
   "dependencies": {
-    "three": "^0.178.0",
-    "three-gpu-pathtracer": "^0.0.23",
-    "three-mesh-bvh": "^0.8.0"
+    "three": "^0.188.0",
+    "three-gpu-pathtracer": "^0.0.31",
+    "three-mesh-bvh": "^0.10.1"
   },
   "devDependencies": {
-    "@types/three": "^0.178.0",
+    "@types/three": "^0.188.0",
     "playwright-core": "^1.61.1",
     "typescript": "^5.8.3",
     "vite": "^7.0.0"

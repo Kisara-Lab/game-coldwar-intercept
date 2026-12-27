@@ -6,6 +6,8 @@ import {
   StorageTexture,
 } from "three/webgpu";
 
+import type { GpuTimestampPassHook } from "./webgpu-profiler";
+
 export interface WebGpuHiZRuntime {
   readonly levels: number;
   readonly width: number;
@@ -13,15 +15,24 @@ export interface WebGpuHiZRuntime {
   readonly near: number;
   readonly far: number;
   readonly texture: StorageTexture;
-  update(sourceDepth: any, sampleCount?: number): void;
+  readonly usesSubgroups: boolean;
+  update(sourceDepth: any, sampleCount?: number, passTimer?: GpuTimestampPassHook | null): void;
   readLastMinimum(): Promise<number>;
   readLastRange(): Promise<{ minimum: number; maximum: number }>;
   readBaseCenter(): Promise<number>;
   dispose(): void;
 }
 
-export async function createWebGpuHiZRuntime(renderer: any, width: number, height: number, near = 0.1, far = 1000): Promise<WebGpuHiZRuntime> {
+export async function createWebGpuHiZRuntime(
+  renderer: any,
+  width: number,
+  height: number,
+  near = 0.1,
+  far = 1000,
+  options?: { enableSubgroups?: boolean },
+): Promise<WebGpuHiZRuntime> {
   const device = renderer.backend.device;
+  const usesSubgroups = Boolean(options?.enableSubgroups && device?.features?.has?.("subgroups"));
   const levels = Math.floor(Math.log2(Math.max(width, height))) + 1;
   if (!(near > 0 && far > near)) throw new Error(`Invalid Hi-Z projection range: ${near}..${far}`);
   const storageTexture = new StorageTexture(width, height);
@@ -39,6 +50,7 @@ export async function createWebGpuHiZRuntime(renderer: any, width: number, heigh
     // Allocation needs the full chain, but only the min-reduction compute pass may populate it.
     storageTexture.generateMipmaps = false;
     const module = device.createShaderModule({ code: `
+    ${usesSubgroups ? "enable subgroups;" : ""}
     fn viewDistance(depth: f32) -> f32 {
       let viewZ = (${near} * ${far}) / ((${far} - ${near}) * depth - ${far});
       return -viewZ;
@@ -78,17 +90,29 @@ export async function createWebGpuHiZRuntime(renderer: any, width: number, heigh
     @compute @workgroup_size(8, 8)
     fn reduceMin(@builtin(global_invocation_id) id: vec3<u32>) {
       let destinationSize = textureDimensions(destinationMin);
-      if (id.x >= destinationSize.x || id.y >= destinationSize.y) { return; }
+      let inBounds = id.x < destinationSize.x && id.y < destinationSize.y;
+      let clampedId = min(id.xy, max(destinationSize, vec2<u32>(1u)) - vec2<u32>(1u));
       let sourceSize = textureDimensions(sourceMin);
-      let base = vec2<i32>(id.xy * 2u);
+      let base = vec2<i32>(clampedId * 2u);
       let maximum = vec2<i32>(sourceSize) - vec2<i32>(1);
       let d0 = textureLoad(sourceMin, min(base, maximum), 0).rg;
       let d1 = textureLoad(sourceMin, min(base + vec2<i32>(1, 0), maximum), 0).rg;
       let d2 = textureLoad(sourceMin, min(base + vec2<i32>(0, 1), maximum), 0).rg;
       let d3 = textureLoad(sourceMin, min(base + vec2<i32>(1, 1), maximum), 0).rg;
+      ${usesSubgroups ? `
+      let localMin = min(min(d0.x, d1.x), min(d2.x, d3.x));
+      let localMax = max(max(d0.y, d1.y), max(d2.y, d3.y));
+      let sgMin = subgroupMin(localMin);
+      let sgMax = subgroupMax(localMax);
+      let minimumDepth = max(localMin, sgMin);
+      let maximumDepth = min(localMax, sgMax);
+      ` : `
       let minimumDepth = min(min(d0.x, d1.x), min(d2.x, d3.x));
       let maximumDepth = max(max(d0.y, d1.y), max(d2.y, d3.y));
-      textureStore(destinationMin, vec2<i32>(id.xy), vec4<f32>(minimumDepth, maximumDepth, 0.0, 1.0));
+      `}
+      if (inBounds) {
+        textureStore(destinationMin, vec2<i32>(clampedId), vec4<f32>(minimumDepth, maximumDepth, 0.0, 1.0));
+      }
     }`,
     });
     const copyPipeline = device.createComputePipeline({ layout: "auto", compute: { module, entryPoint: "copyDepth" } });
@@ -134,9 +158,16 @@ export async function createWebGpuHiZRuntime(renderer: any, width: number, heigh
       near,
       far,
       texture: storageTexture,
-      update(sourceDepth, sampleCount = 4) {
+      usesSubgroups,
+      update(sourceDepth, sampleCount = 4, passTimer) {
         const encoder = device.createCommandEncoder();
-        let pass = encoder.beginComputePass();
+        let pass = encoder.beginComputePass(passTimer ? {
+          timestampWrites: {
+            querySet: passTimer.querySet,
+            beginningOfPassWriteIndex: passTimer.beginIndex,
+            endOfPassWriteIndex: passTimer.endIndex,
+          },
+        } : undefined);
         const isMultisampled = sampleCount > 1;
         const activeCopyPipeline = isMultisampled ? copyPipeline : copySinglePipeline;
         const copyGroupIndex = isMultisampled ? 0 : 2;
@@ -170,6 +201,7 @@ export async function createWebGpuHiZRuntime(renderer: any, width: number, heigh
           pass.dispatchWorkgroups(Math.ceil(mipWidth / 8), Math.ceil(mipHeight / 8));
           pass.end();
         }
+        if (passTimer) passTimer.commit(encoder);
         device.queue.submit([encoder.finish()]);
       },
       async readLastMinimum() {

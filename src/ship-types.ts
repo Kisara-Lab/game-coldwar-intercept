@@ -15,7 +15,7 @@ export type ShipManeuverMode =
   | "withdraw"
   | "defensive-beam"
   | "disabled";
-export type ShipWeapon = "RIM-67" | "SM-2MR" | "SM-2ER";
+export type ShipWeapon = "RIM-67" | "SM-2MR" | "SM-2ER" | "RIM-165";
 export type SubsystemId =
   | "primaryRadar"
   | "secondaryRadar"
@@ -83,6 +83,7 @@ export interface ShipDefinition {
     rim67: number;
     sm2mr: number;
     sm2er: number;
+    rim165?: number;
     ciws: number;
     channels: number;
     illuminators: number;

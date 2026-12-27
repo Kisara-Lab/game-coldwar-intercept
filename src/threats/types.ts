@@ -34,6 +34,40 @@ export interface ThreatProfile {
   seekerFieldOfViewDeg?: number;
   seekerAcquisitionRangeFactor?: number;
   targetLostCoastSeconds?: number;
+  clusterDispenser?: {
+    dispenseRange: number;
+    submunitionCount: number;
+    efpCount: number;
+    antiRadarCount: number;
+    waves: number;
+    waveIntervalSeconds: number;
+    jetTriggerAltitude: number;
+    hullDamagePerDirectCluster: number;
+  };
+  flashChaffPrecursor?: {
+    triggerRange: number;
+    ascentAltitude: number;
+    standoffRange: number;
+    descentSpeed: number;
+    flashTimes: readonly number[];
+    flashRadius: number;
+    dustPuffsPerFlash: number;
+    dustDurationSeconds: number;
+    dustRcs: number;
+    ciwsBlindSeconds: number;
+    radarPenalty: number;
+    followUpCount?: number;
+    followUpType?: string;
+  };
+  rcsManeuver?: {
+    terminalTriggerRange: number;
+    evadeInterceptorRange: number;
+    lateralAccelG: number;
+    burstDurationSeconds: number;
+    cooldownSeconds: number;
+    pkPenaltyVsAeroSam: number;
+    plumeColor: number;
+  };
   weave: {
     lateral: number;
     longitudinal: number;

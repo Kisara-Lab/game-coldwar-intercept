@@ -1,6 +1,16 @@
 import * as THREE from "three";
 import { createSheerDeckGeometry, createWaterlineBandGeometry, type HullStation } from "../../models/hull-geometry";
 import { addModelStrut as addStrut, createChamferedSlopedBoxGeometry, createSlopedBoxGeometry as slopedBox } from "../../models/model-primitives";
+import {
+  createDeckGuardrails,
+  createDetailedShipBoat,
+  createFlightDeckFittings,
+  createForecastleGroundTackle,
+  createLifeRaftRack,
+  createSuperstructureFittings,
+  registerShipDamageRig,
+  type SuperstructureFittingSpec,
+} from "../../models/naval-detail-kit";
 import { applySurfaceDetail } from "../../visual/material-textures";
 import { registerAssetDetailLod } from "../../visual/asset-detail-lod";
 import { addPointDefenseMount, addSensorAnchor, addWeaponHardpoint, createPlatformModelSlots } from "../model-slots";
@@ -162,6 +172,7 @@ function createMoskvaModel() {
     ship.add(bridgeWing);
   }
 
+  const funnels: THREE.Group[] = [];
   for (const [x, height] of [[-1.0, 4.25], [-6.15, 4.05]] as const) {
     const funnel = new THREE.Group();
     funnel.position.set(x, 10.85, 0);
@@ -171,6 +182,7 @@ function createMoskvaModel() {
     const uptake = new THREE.Mesh(new THREE.BoxGeometry(2.55, 0.36, 2.75), darkMaterial);
     uptake.position.y = height * 0.5 + 0.38;
     funnel.add(casing, cap, uptake);
+    funnels.push(funnel);
     ship.add(funnel);
   }
 
@@ -190,6 +202,7 @@ function createMoskvaModel() {
 
   const bazaltElevation = THREE.MathUtils.degToRad(8);
   const bazaltOutboardYaw = THREE.MathUtils.degToRad(5.2);
+  const bazaltCradleGroups: Array<{ id: string; object: THREE.Group; position: THREE.Vector3; side: number }> = [];
   for (const side of [-1, 1])
     for (let bank = 0; bank < 4; bank++) {
       const bankX = 12.4 - bank * 5.0;
@@ -204,6 +217,12 @@ function createMoskvaModel() {
       cradleForwardBrace.position.x = 1.75;
       pairCradle.add(cradleBed, cradleAftBulkhead, cradleForwardBrace);
       pairCradle.name = `P-500 paired cradle ${side > 0 ? "port" : "starboard"} ${bank + 1}`;
+      bazaltCradleGroups.push({
+        id: `bazalt-${side > 0 ? "port" : "stbd"}-${bank + 1}`,
+        object: pairCradle,
+        position: pairCradle.position.clone(),
+        side,
+      });
       ship.add(pairCradle);
       for (let tier = 0; tier < 2; tier++) {
         const launcher = new THREE.Group();
@@ -650,11 +669,80 @@ function createMoskvaModel() {
   const mediumDetail = createProxy(true), lowDetail = createProxy(false);
   mediumDetail.visible = false;
   lowDetail.visible = false;
+
+  // High-detail Russian cruiser exterior upgrade: sheer guardrails, forecastle tackle,
+  // RHIBs on davits, liferaft racks, watertight doors/portholes/HVAC louvers/ladders & flight deck safety nets.
+  const railMat = new THREE.MeshStandardMaterial({ color: 0xa2aca9, metalness: 0.35, roughness: 0.56 });
+  const boatHullMat = new THREE.MeshStandardMaterial({ color: 0xb6b9ae, roughness: 0.6 });
+  const boatInteriorMat = new THREE.MeshStandardMaterial({ color: 0x5c473e, roughness: 0.8 });
+  const chainMat = new THREE.MeshStandardMaterial({ color: 0x262422, metalness: 0.72, roughness: 0.64 });
+  const raftMat = new THREE.MeshStandardMaterial({ color: 0xd5dad3, roughness: 0.48 });
+  const buoyMat = new THREE.MeshStandardMaterial({ color: 0xc23e2a, roughness: 0.55 });
+  const lensMat = new THREE.MeshBasicMaterial({ color: 0xf4ecd2 });
+  highDetail.add(
+    createDeckGuardrails(MOSKVA_HULL, -40.8, 39.2, railMat, {
+      height: 0.54,
+      spacing: 2.0,
+      skipRanges: [[-5.0, 14.8]],
+    }),
+    createForecastleGroundTackle(MOSKVA_HULL, 28.5, 38.8, darkMaterial, chainMat, hullMaterial),
+    createFlightDeckFittings(-41.2, -24.5, 3.85, 6.12, darkMaterial, raftMat),
+  );
+  // Iconic Russian red-oxide flight deck approach stripe & forecastle deck walkway strips
+  for (const side of [-1, 1]) {
+    const rhib = createDetailedShipBoat(boatHullMat, boatInteriorMat, darkMaterial, 3.2, 1.15);
+    rhib.position.set(-18.8, 5.95, side * 3.82);
+    if (side < 0) rhib.rotation.y = Math.PI;
+    highDetail.add(rhib);
+
+    const raftRack = createLifeRaftRack(raftMat, darkMaterial, 4);
+    raftRack.position.set(-13.6, 5.95, side * 3.95);
+    highDetail.add(raftRack);
+
+    // Draft / waterline trim marking stripes near bow & stern
+    const bowDraft = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.1, 0.08), raftMat);
+    bowDraft.position.set(27.5, 1.9, side * 3.65);
+    highDetail.add(bowDraft);
+  }
+  const moskvaFittings: SuperstructureFittingSpec[] = [];
+  for (const side of [-1, 1]) {
+    const rotY = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+    for (const x of [14.5, 7.8, 1.5, -5.8, -24.5, -31.2]) {
+      moskvaFittings.push({ kind: "door", position: new THREE.Vector3(x, 7.15, side * 3.08), rotationY: rotY });
+    }
+    for (const x of [18, 10, 2, -6, -15, -22, -28]) {
+      moskvaFittings.push({ kind: "porthole", position: new THREE.Vector3(x, 4.7, side * 4.35) });
+    }
+    for (const x of [-1.2, -6.1]) {
+      moskvaFittings.push({ kind: "louver", position: new THREE.Vector3(x, 11.4, side * 2.0), rotationY: rotY, scale: 1.25 });
+    }
+    for (const x of [4.2, -8.5, -22.8]) {
+      moskvaFittings.push({ kind: "ladder", position: new THREE.Vector3(x, 8.8, side * 3.0), rotationY: rotY });
+    }
+    moskvaFittings.push({ kind: "lifebuoy", position: new THREE.Vector3(15.0, 13.4, side * 3.45) });
+    moskvaFittings.push({ kind: "searchlight", position: new THREE.Vector3(16.6, 14.0, side * 2.8), rotationY: side * 0.25 });
+  }
+  highDetail.add(createSuperstructureFittings(moskvaFittings, darkMaterial, darkMaterial, buoyMat, lensMat));
+  // RBU-6000 twin ASW rocket launchers on forecastle flanks
+  for (const side of [-1, 1]) {
+    const rbuBase = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 0.55, 10), darkMaterial);
+    rbuBase.position.set(25.8, 6.45, side * 2.25);
+    const rbuTubes = new THREE.Mesh(new THREE.BoxGeometry(1.05, 0.92, 0.95), superMaterial);
+    rbuTubes.position.set(26.0, 7.05, side * 2.25);
+    rbuTubes.rotation.z = 0.42;
+    highDetail.add(rbuBase, rbuTubes);
+  }
+  const bridgeWindowMeshes: THREE.Mesh[] = [];
+  ship.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.material === windowMaterial) bridgeWindowMeshes.push(obj);
+  });
+
   ship.add(highDetail, mediumDetail, lowDetail);
   registerAssetDetailLod(ship, { nearDistance: 270, mediumDistance: 340, high:[highDetail], medium:[mediumDetail], low:[lowDetail], exclusiveTiers:true, qualityAware:true });
 
   ship.userData.platformSlots = slots;
   ship.userData.hullMaterial = hullMaterial;
+  ship.userData.hullMat = hullMaterial;
   ship.userData.hullLength = 83;
   ship.userData.hullBeam = 9.26;
   ship.userData.hullLengthBeamRatio = 83 / 9.26;
@@ -662,6 +750,46 @@ function createMoskvaModel() {
   ship.userData.mediumDetail = mediumDetail;
   ship.userData.lowDetail = lowDetail;
   ship.userData.detail = [forwardHouse, operationsDeck, bridgeDeck, bridge, mastDeck, machineryHouse, aftControlHouse, hangar, flightDeck, topDome, forwardMast, aftMast, ...slots.weaponHardpoints.map((hardpoint) => hardpoint.mount.parent!), ...slots.pointDefenseMounts.map((mount) => mount.traverse)];
+  registerShipDamageRig(ship, {
+    shipClass: "moskva",
+    hullStations: MOSKVA_HULL,
+    hullLength: 83,
+    hullBeam: 9.26,
+    verticalScale: 1,
+    midDeckY: 5.92,
+    parts: [
+      { id: "forwardMast", object: forwardMast, subsystem: "surface-search", mode: "mast-fold", foldAxis: "z", foldSign: -1, foldMaxAngle: 0.72, ventLocal: new THREE.Vector3(6.15, 17.5, 0) },
+      { id: "aftMast", object: aftMast, subsystem: "air-search", mode: "mast-fold", foldAxis: "z", foldSign: 1, foldMaxAngle: 0.78, ventLocal: new THREE.Vector3(-10.0, 17.0, 0) },
+      { id: "topDome", object: topDome, subsystem: "strike-control", mode: "radar-tilt", foldAxis: "x", foldSign: 1, foldMaxAngle: 0.55 },
+      { id: "gunTurret", object: gunTurret, subsystem: "strike-control", mode: "turret-slump", foldAxis: "z", foldSign: -1, foldMaxAngle: 0.35, ventLocal: new THREE.Vector3(33.35, 8.8, 0) },
+      { id: "hangar", object: hangar, subsystem: "propulsion", mode: "hangar", ventLocal: new THREE.Vector3(-30.5, 9.6, 0) },
+      ...(funnels[0] ? [{ id: "funnelFore", object: funnels[0], subsystem: "propulsion", mode: "funnel-smoke" as const, ventLocal: new THREE.Vector3(-1.0, 15.2, 0) }] : []),
+      ...(funnels[1] ? [{ id: "funnelAft", object: funnels[1], subsystem: "propulsion", mode: "funnel-smoke" as const, ventLocal: new THREE.Vector3(-6.15, 15.0, 0) }] : []),
+      ...bazaltCradleGroups.map((b) => ({
+        id: b.id,
+        object: b.object,
+        subsystem: "bazalt-canisters",
+        mode: "canister-bank" as const,
+        foldAxis: "x" as const,
+        foldSign: b.side,
+        foldMaxAngle: 0.42,
+        ventLocal: b.position.clone().add(new THREE.Vector3(0, 0.8, 0)),
+      })),
+    ],
+    bridgeWindows: bridgeWindowMeshes,
+    canisterBanks: bazaltCradleGroups.map((b) => ({ id: b.id, position: b.position, side: b.side })),
+    zones: [
+      { id: "bow", minX: 18, maxX: 41.5, centerY: 3.4, height: 5.8, halfBeam: 4.1 },
+      { id: "fwd", minX: 2, maxX: 18, centerY: 7.4, height: 11.2, halfBeam: 4.6 },
+      { id: "mid", minX: -16, maxX: 2, centerY: 6.8, height: 10.2, halfBeam: 4.6 },
+      { id: "aft", minX: -41.5, maxX: -16, centerY: 3.6, height: 6.2, halfBeam: 4.3 },
+    ],
+    superBoxes: [
+      { minX: -2.6, maxX: 18.0, minY: 6.0, maxY: 14.5, halfWidth: 3.05 },
+      { minX: -11.8, maxX: 4.4, minY: 6.0, maxY: 10.5, halfWidth: 2.98 },
+      { minX: -34.6, maxX: -21.7, minY: 6.0, maxY: 10.2, halfWidth: 3.08 },
+    ],
+  });
   return ship;
 }
 

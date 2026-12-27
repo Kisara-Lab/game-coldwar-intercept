@@ -49,6 +49,7 @@ export function initialSurfaceLoadout(ship: ShipDefinition) {
     rim67: ship.ammo.rim67,
     sm2mr: ship.ammo.sm2mr,
     sm2er: ship.ammo.sm2er,
+    rim165: ship.ammo.rim165 ?? 0,
     ciws: ship.ammo.ciws,
     surfaceStrike: ship.surfaceStrike?.magazine ?? 0,
   };

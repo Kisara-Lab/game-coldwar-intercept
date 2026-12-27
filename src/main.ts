@@ -95,6 +95,9 @@ import { environmentPresetFor } from "./visual/environment-presets";
 import { initializeNativeWebGpuUltra, type NativeWebGpuUltraResources } from "./visual/webgpu-ultra";
 import { createNativeWebGpuPostPipeline, resolveInitialSsgi, resolveInitialUpscaler, tagOpaqueHullLayers, type NativeWebGpuPostPipeline } from "./visual/webgpu-postprocessing";
 import { createWebGpuTileShadowController, resolveInitialTileShadow, type WebGpuTileShadowController } from "./visual/webgpu-tile-shadow";
+import { attachShipDamageController, type ShipDamageController, type ShipDamagePreset } from "./visual/ship-damage-system";
+import { ClusterMunitionRuntime } from "./visual/cluster-munition-runtime";
+import { createSpeculativeWeaponsRuntime } from "./visual/speculative-weapons-runtime";
 import { bootstrapRenderer, showRendererReloadPrompt, type NativeUltraStatus } from "./visual/render-backend";
 import { createWebGpuProfiler, type WebGpuProfiler } from "./visual/webgpu-profiler";
 import { BundleGroup } from "three/webgpu";
@@ -623,6 +626,169 @@ defender.traverse((o) => {
   }
 });
 scene.add(defender);
+const damagePreviewParam = new URLSearchParams(location.search).get("damagePreview") as ShipDamagePreset | null;
+let enemyPlatformDamageController: ShipDamageController | null = null;
+const makeDefenderDamageController = (shipModel: THREE.Group) =>
+  attachShipDamageController(shipModel, {
+    scene,
+    maxBreaches: 8,
+    maxFireLights: 4,
+    onEmitGpuParticles: (worldPos, kind, count, energy) => {
+      if (gpuParticlesEnabled) {
+        webGpuUltraResult?.particles?.emit({
+          kind,
+          position: worldPos,
+          count,
+          energy,
+          seed: elapsed * 31.7 + worldPos.x * 0.13,
+        });
+      }
+    },
+    onSecondaryDetonation: (worldPos) => {
+      createExplosion(worldPos);
+      createExplosion(worldPos.clone().add(new THREE.Vector3(6, 2.5, 2)));
+    },
+  });
+let defenderDamageController: ShipDamageController = makeDefenderDamageController(defender);
+let damagePreviewApplied = false;
+const p95DemoMode = new URLSearchParams(location.search).get("p95Demo") === "1";
+let clusterSubsystemsHitCount = 0;
+const TOPSIDE_CLUSTER_SUBSYSTEMS: readonly SubsystemId[] = [
+  "primaryRadar",
+  "secondaryRadar",
+  "fireControl",
+  "ciws",
+  "ecm",
+  "srboc",
+  "forwardLauncher",
+  "aftLauncher",
+];
+const clusterMunitionRuntime = new ClusterMunitionRuntime({
+  scene,
+  getTargetShip: () => defender,
+  getEcmOffsetFactor: () => {
+    const ecmOn = ecmEnabled ? (subsystems.ecm?.health ?? 100) / 100 : 0;
+    const chaffBoost = chaffClouds.length > 0 ? 0.35 : 0;
+    return Math.min(1, ecmOn * 0.45 + chaffBoost);
+  },
+  canCiwsFire: () => ciwsEnabled && ciwsRounds > 0 && (subsystems.ciws?.health ?? 100) > 5,
+  onCiwsFire: (targetPos) => {
+    ciwsRounds = Math.max(0, ciwsRounds - 30);
+    createCiwsTracer(scene, targetPos, defender.position.clone().add(new THREE.Vector3(4, 10, 0)), 140, {
+      color: 0xffe48a,
+      streaks: 6,
+      spread: 1.8,
+      muzzleFx: true,
+    });
+    tacticalAudioBus.playSfx("ciws-burst");
+  },
+  onCiwsAirburst: (pos) => {
+    createCiwsAirburst(scene, pos);
+  },
+  onOceanSplash: addOceanSplash,
+  onExplosion: (pos) => {
+    createExplosion(pos);
+  },
+  onEmitGpuParticles: (worldPos, kind, count, energy) => {
+    if (gpuParticlesEnabled) {
+      webGpuUltraResult?.particles?.emit({
+        kind,
+        position: worldPos,
+        count,
+        energy,
+        seed: elapsed * 33.1 + worldPos.x * 0.19,
+      });
+    }
+  },
+  onSubmunitionImpact: (event) => {
+    if (!event.hitShip) return;
+    hullIntegrity = Math.max(0, hullIntegrity - event.hullDamage);
+    // Create physical micro-breaches selectively so maxBreaches isn't overwhelmed.
+    if (clusterMunitionRuntime.getTotalImpacts() % 4 === 1) {
+      defenderDamageController.recordImpact(event.localPoint, event.kind === "efp" ? 32 : 22, {
+        isLocal: true,
+        spawnParticles: true,
+      });
+    }
+    // Mission-kill: heavy topside subsystem stripping across radars, fire-control, CIWS, ECM & launchers!
+    const targetSub = TOPSIDE_CLUSTER_SUBSYSTEMS[clusterSubsystemsHitCount % TOPSIDE_CLUSTER_SUBSYSTEMS.length];
+    clusterSubsystemsHitCount++;
+    const dmgAmount = event.kind === "anti-radar" ? 26 : 16;
+    const before = subsystems[targetSub].health;
+    subsystems[targetSub].health = Math.max(0, before - dmgAmount);
+    if (targetSub === "primaryRadar" && activeShip.fixedSensorFaces) {
+      damageFixedSensorFace((clusterSubsystemsHitCount * Math.PI) / 2, dmgAmount * 0.9);
+    }
+    if (targetSub === "aftLauncher" || targetSub === "forwardLauncher") {
+      if (activeShip.launcher.kind === "mk41") {
+        applyVlsBankDamage(targetSub === "aftLauncher" ? "AFT" : "FWD", subsystems[targetSub].health / 100);
+      }
+    }
+    updateSubsystemPanel();
+    updateShipStatus();
+  },
+  onLog: (msg) => log(msg),
+});
+const speculativeDemoMode = new URLSearchParams(location.search).get("speculativeDemo") === "1";
+const flashveilDazzleOverlay = document.createElement("div");
+flashveilDazzleOverlay.id = "flashveilDazzleOverlay";
+flashveilDazzleOverlay.style.cssText =
+  "position:fixed;inset:0;pointer-events:none;z-index:900;opacity:0;background:radial-gradient(circle at 50% 44%,rgba(255,255,255,0.98) 0%,rgba(235,248,255,0.72) 42%,rgba(190,225,255,0.22) 100%);transition:opacity 45ms linear;";
+document.body.appendChild(flashveilDazzleOverlay);
+let speculativeCiwsBlindLogged = false;
+let speculativeDemoAutoFireArmed = false;
+let speculativeDemoWaveSpawned = false;
+const speculativeRuntime = createSpeculativeWeaponsRuntime({
+  scene,
+  onLog: (msg) => log(msg),
+  onEmitGpuParticles: (worldPos, kind, count, energy, velocityBias) => {
+    if (gpuParticlesEnabled) {
+      webGpuUltraResult?.particles?.emit({
+        kind,
+        position: worldPos,
+        velocity: velocityBias,
+        count,
+        energy,
+        seed: elapsed * 37.3 + worldPos.x * 0.21 + worldPos.z * 0.17,
+      });
+    }
+  },
+  onInjectChaffCloud: (position, velocity, rcs) => {
+    const group = createChaffVisual(0xd9e6f2);
+    group.position.copy(position);
+    group.scale.setScalar(2.4);
+    scene.add(group);
+    chaffClouds.push({
+      mesh: group,
+      position: group.position,
+      velocity,
+      age: 0,
+      rcs,
+      initialRcs: rcs,
+      source: null,
+      side: "threat",
+      serial: ++chaffSerial,
+    });
+  },
+  onSpawnFollowUpWave: (count, threatType, center) => {
+    if (speculativeDemoWaveSpawned) return;
+    speculativeDemoWaveSpawned = true;
+    const type = threatType as EnemyType;
+    for (let idx = 0; idx < count; idx++) {
+      const lateralOffset = count === 1 ? 0 : (idx - (count - 1) * 0.5) * 26;
+      const pos = new THREE.Vector3(center.x + lateralOffset, 4.2, center.z - Math.abs(lateralOffset) * 0.2);
+      addMissile(pos, type, 0);
+    }
+    selectedTargetId = missiles.length;
+    if (speculativeDemoMode) {
+      autoFire = true;
+      speculativeDemoAutoFireArmed = false;
+      nextSamLaunch = elapsed + 0.1;
+    }
+    log(`FOLLOW-UP STRIKE WAVE / ${count} x ${type} ENTERING FLASHVEIL METALLIC DUST CORRIDOR`);
+  },
+  onSplash: (pos) => addOceanSplash(pos, 1.0),
+});
 function makeMk10State(
   name: "AFT" | "FORWARD",
   model: THREE.Group,
@@ -1451,8 +1617,9 @@ function launchInterceptor(
 function changeAmmo(weapon: WeaponType, amount: number) {
   if (weapon === "RIM-67") ammo += amount;
   else if (weapon === "SM-2MR") sm2Ammo += amount;
+  else if (weapon === "RIM-165") rim165Ammo += amount;
   else sm2erAmmo += amount;
-  ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo}`;
+  ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo} / RCS ${rim165Ammo}`;
 }
 function pendingLauncherRequests() {
   return activeShip.launcher.kind === "mk10"
@@ -1474,6 +1641,7 @@ function vlsCellDistance(a: number, b: number) {
 function changeVlsCellAmmo(cell: VlsCellState, amount: number) {
   if (cell.loadout === "SM-2MR") changeAmmo("SM-2MR", amount);
   else if (cell.loadout === "SM-2ER") changeAmmo("SM-2ER", amount);
+  else if (cell.loadout === "RIM-165") changeAmmo("RIM-165", amount);
 }
 function applyVlsBankDamage(bankName: VlsCellState["bank"], health: number) {
   if (activeShip.launcher.kind !== "mk41") return;
@@ -1556,33 +1724,36 @@ function updateMk10Launchers(dt: number) {
 function resetMk10Launchers() {
   resetMk10LauncherRuntime(mk10Launchers);
 }
-function configureVlsLoadout(requestedMr: number, requestedEr: number) {
-  if (activeShip.launcher.kind !== "mk41") return { mr: 0, er: 0, other: 0 };
+function configureVlsLoadout(requestedMr: number, requestedEr: number, requestedRcs = 0) {
+  if (activeShip.launcher.kind !== "mk41") return { mr: 0, er: 0, rcs: 0, other: 0 };
   const capacity = vlsCells.length,
-    allocation = allocateVlsLoadout(capacity, requestedMr, requestedEr),
+    allocation = allocateVlsLoadout(capacity, requestedMr, requestedEr, requestedRcs),
     order = vlsLoadOrder(vlsCells, activeShip.launcher);
   vlsCells.forEach((cell) => (cell.loadout = "OTHER"));
   let mrAssigned = 0,
-    erAssigned = 0;
+    erAssigned = 0,
+    rcsAssigned = 0;
   for (const cell of order) {
-    const assignMr =
-      mrAssigned < allocation.mr &&
-      (erAssigned >= allocation.er ||
-        mrAssigned / Math.max(1, allocation.mr) <=
-          erAssigned / Math.max(1, allocation.er));
-    if (assignMr) {
+    if (mrAssigned < allocation.mr &&
+      (erAssigned >= allocation.er || mrAssigned / Math.max(1, allocation.mr) <= erAssigned / Math.max(1, allocation.er)) &&
+      (rcsAssigned >= allocation.rcs || mrAssigned / Math.max(1, allocation.mr) <= rcsAssigned / Math.max(1, allocation.rcs))) {
       cell.loadout = "SM-2MR";
       mrAssigned++;
-    } else if (erAssigned < allocation.er) {
+    } else if (erAssigned < allocation.er &&
+      (rcsAssigned >= allocation.rcs || erAssigned / Math.max(1, allocation.er) <= rcsAssigned / Math.max(1, allocation.rcs))) {
       cell.loadout = "SM-2ER";
       erAssigned++;
+    } else if (rcsAssigned < allocation.rcs) {
+      cell.loadout = "RIM-165";
+      rcsAssigned++;
     }
-    if (mrAssigned >= allocation.mr && erAssigned >= allocation.er) break;
+    if (mrAssigned >= allocation.mr && erAssigned >= allocation.er && rcsAssigned >= allocation.rcs) break;
   }
   return {
     mr: mrAssigned,
     er: erAssigned,
-    other: capacity - mrAssigned - erAssigned,
+    rcs: rcsAssigned,
+    other: capacity - mrAssigned - erAssigned - rcsAssigned,
   };
 }
 function resetVlsCells() {
@@ -2117,67 +2288,10 @@ function createShipDamage(
   severity: number,
   localOverride?: THREE.Vector3,
 ) {
-  const local =
-      localOverride?.clone() ?? defender.worldToLocal(worldPosition.clone()),
-    side = local.z >= 0 ? 1 : -1,
-    group = new THREE.Group();
-  local.x = THREE.MathUtils.clamp(local.x, -24, 24);
-  local.y = Math.max(6.3, local.y);
-  local.z = side * Math.max(3.75, Math.abs(local.z));
-  group.position.copy(local);
-  group.rotation.y = side < 0 ? Math.PI : 0;
-  const scorch = new THREE.Mesh(
-    new THREE.CircleGeometry(2.2, 18),
-    new THREE.MeshBasicMaterial({
-      color: 0x120d0b,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-    }),
-  );
-  group.add(scorch);
-  const fire = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(1.15, 1),
-    new THREE.MeshBasicMaterial({
-      color: 0xff6b24,
-      transparent: true,
-      opacity: 0.92,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    }),
-  );
-  fire.position.set(0, 1, 0.2);
-  group.add(fire);
-  const smoke: THREE.Mesh[] = [];
-  for (let i = 0; i < 6; i++) {
-    const puff = new THREE.Mesh(
-      new THREE.SphereGeometry(0.85, 7, 5),
-      new THREE.MeshBasicMaterial({
-        color: 0x667174,
-        transparent: true,
-        opacity: 0.32,
-        depthWrite: false,
-      }),
-    );
-    smoke.push(puff);
-    group.add(puff);
-  }
-  const light = new THREE.PointLight(0xff5a24, 5 + severity * 0.1, 28);
-  light.position.set(0, 1.2, 0.6);
-  group.add(light);
-  defender.add(group);
-  shipDamageEffects.push({
-    group,
-    fire,
-    smoke,
-    light,
-    seed: shipDamageEffects.length * 2.37 + 0.4,
-  });
-  (defender.userData.hullMat as THREE.MeshStandardMaterial).color.lerp(
-    new THREE.Color(0x2a2423),
-    Math.min(0.45, severity / 100),
+  defenderDamageController.recordImpact(
+    localOverride ?? worldPosition,
+    severity,
+    { isLocal: Boolean(localOverride), spawnParticles: true },
   );
 }
 function createPlatformDamage(
@@ -2186,53 +2300,36 @@ function createPlatformDamage(
   serial: number,
   localImpact?: THREE.Vector3,
 ) {
-  const group = new THREE.Group();
-  group.position.copy(
-    localImpact
-      ? localImpact.clone().setY(Math.max(2.2, localImpact.y))
-      : new THREE.Vector3(
-          THREE.MathUtils.clamp(((serial % 3) - 1) * 12, -20, 20),
-          5.2 + (serial % 2) * 1.8,
-          serial % 2 ? 3.6 : -3.6,
-        ),
-  );
-  const fire = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(1.2, 1),
-    new THREE.MeshBasicMaterial({
-      color: 0xff6528,
-      transparent: true,
-      opacity: 0.9,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    }),
-  );
-  fire.position.y = 0.8;
-  group.add(fire);
-  const smoke: THREE.Mesh[] = [];
-  for (let index = 0; index < 7; index++) {
-    const puff = new THREE.Mesh(
-      new THREE.SphereGeometry(0.9, 7, 5),
-      new THREE.MeshBasicMaterial({
-        color: 0x5d6668,
-        transparent: true,
-        opacity: 0.34,
-        depthWrite: false,
-      }),
-    );
-    smoke.push(puff);
-    group.add(puff);
+  if (!enemyPlatformDamageController) {
+    enemyPlatformDamageController = attachShipDamageController(platform.model, {
+      scene,
+      maxBreaches: 8,
+      maxFireLights: 3,
+      onEmitGpuParticles: (worldPos, kind, count, energy) => {
+        if (gpuParticlesEnabled) {
+          webGpuUltraResult?.particles?.emit({
+            kind,
+            position: worldPos,
+            count,
+            energy,
+            seed: elapsed * 29.1 + serial * 1.7,
+          });
+        }
+      },
+      onSecondaryDetonation: (worldPos) => {
+        createExplosion(worldPos);
+        createExplosion(worldPos.clone().add(new THREE.Vector3(-8, 3, -1.5)));
+      },
+    });
   }
-  const light = new THREE.PointLight(0xff5422, 4 + severity * 0.1, 30);
-  light.position.y = 1.2;
-  group.add(light);
-  platform.model.add(group);
-  shipDamageEffects.push({
-    group,
-    fire,
-    smoke,
-    light,
-    seed: 19.4 + serial * 2.17,
-  });
+  const targetPoint = localImpact
+    ? localImpact.clone().setY(Math.max(2.2, localImpact.y))
+    : new THREE.Vector3(
+        THREE.MathUtils.clamp(((serial % 3) - 1) * 12, -20, 20),
+        5.2 + (serial % 2) * 1.8,
+        serial % 2 ? 3.6 : -3.6,
+      );
+  enemyPlatformDamageController.recordImpact(targetPoint, severity, { isLocal: true, spawnParticles: true });
 }
 function updateSubsystemPanel() {
   let damaged = 0,
@@ -2286,6 +2383,7 @@ function configureShip(shipClass: ShipClass) {
   if (!definition) return;
   const position = defender.position.clone(),
     rotation = defender.rotation.clone();
+  defenderDamageController.dispose();
   scene.remove(defender);
   disposeObject3D(defender);
   activeShip = definition;
@@ -2305,6 +2403,7 @@ function configureShip(shipClass: ShipClass) {
     }
   });
   scene.add(defender);
+  defenderDamageController = makeDefenderDamageController(defender);
   mk10Launchers =
     activeShip.launcher.kind === "mk10"
       ? [
@@ -2331,7 +2430,7 @@ function configureShip(shipClass: ShipClass) {
         }))
       : [];
   if (activeShip.launcher.kind === "mk41")
-    configureVlsLoadout(activeShip.ammo.sm2mr, activeShip.ammo.sm2er);
+    configureVlsLoadout(activeShip.ammo.sm2mr, activeShip.ammo.sm2er, activeShip.ammo.rim165 ?? 0);
   for (const system of subsystemList) {
     system.label = activeShip.subsystemLabels[system.id];
     system.position.copy(activeShip.subsystemPositions[system.id]);
@@ -2487,6 +2586,7 @@ let running = true,
   ammo = initialLoadout.rim67,
   sm2Ammo = initialLoadout.sm2mr,
   sm2erAmmo = initialLoadout.sm2er,
+  rim165Ammo = initialLoadout.rim165,
   selectedWeapon: WeaponType = activeShip.launcher.compatibleWeapons[0],
   autoFire = DEFAULT_SURFACE_CONFIG.autoFire,
   radarEnabled = DEFAULT_SURFACE_CONFIG.radarEnabled,
@@ -2637,6 +2737,7 @@ function rebuildFleetIntegration() {
         ["RIM-67", ammo],
         ["SM-2MR", sm2Ammo],
         ["SM-2ER", sm2erAmmo],
+        ["RIM-165", rim165Ammo],
       ]),
     }),
     applyFlagshipDamage: (damage, hitPoint) => {
@@ -3517,6 +3618,8 @@ shipSelect.onchange = () => {
   (sandbox.querySelector("#sbSm2er") as HTMLInputElement).value = String(
     defaults.sm2er,
   );
+  const rim165El = sandbox.querySelector("#sbRim165") as HTMLInputElement | null;
+  if (rim165El) rim165El.value = String(defaults.rim165 ?? 0);
   (sandbox.querySelector("#sbCiws") as HTMLInputElement).value = String(
     defaults.ciws,
   );
@@ -3554,6 +3657,7 @@ for (const [label, id, value, max] of [
   ["RIM-67 MAGAZINE", "sbRim", String(activeShip.ammo.rim67), "48"],
   ["SM-2MR MAGAZINE", "sbSm2", String(activeShip.ammo.sm2mr), "96"],
   ["SM-2ER MAGAZINE", "sbSm2er", String(activeShip.ammo.sm2er), "64"],
+  ["RIM-165 RCS MAG", "sbRim165", String(activeShip.ammo.rim165 ?? 0), "48"],
   ["CIWS ROUNDS", "sbCiws", String(activeShip.ammo.ciws), "6000"],
   [
     "RGM-84 HARPOON MAGAZINE",
@@ -4613,6 +4717,8 @@ async function startExercise() {
   surfaceMisses = 0;
   surfaceProgressiveDamage = 0;
   if (enemyPlatform) {
+    enemyPlatformDamageController?.dispose();
+    enemyPlatformDamageController = null;
     scene.remove(enemyPlatform.model);
     disposeEnemyPlatform(enemyPlatform);
     enemyPlatform = null;
@@ -4640,6 +4746,15 @@ async function startExercise() {
     disposeObject3D(effect.group);
   });
   shipDamageEffects.length = 0;
+  defenderDamageController.reset();
+  clusterMunitionRuntime.reset();
+  clusterSubsystemsHitCount = 0;
+  speculativeRuntime.reset();
+  speculativeCiwsBlindLogged = false;
+  speculativeDemoAutoFireArmed = false;
+  speculativeDemoWaveSpawned = false;
+  flashveilDazzleOverlay.style.opacity = "0";
+  damagePreviewApplied = false;
   boosterDebris.forEach((debris) => {
     scene.remove(debris.mesh, debris.light);
     disposeObject3D(debris.mesh);
@@ -4702,22 +4817,25 @@ async function startExercise() {
     .value as WeaponType;
   const requestedRim = Math.max(0, Math.min(48, numberInput("#sbRim"))),
     requestedMr = Math.max(0, Math.min(96, numberInput("#sbSm2"))),
-    requestedEr = Math.max(0, Math.min(64, numberInput("#sbSm2er")));
+    requestedEr = Math.max(0, Math.min(64, numberInput("#sbSm2er"))),
+    requestedRim165 = Math.max(0, Math.min(48, numberInput("#sbRim165")));
   if (activeShip.launcher.kind === "mk41") {
-    const loaded = configureVlsLoadout(requestedMr, requestedEr);
+    const loaded = configureVlsLoadout(requestedMr, requestedEr, requestedRim165);
     ammo = 0;
     sm2Ammo = loaded.mr;
     sm2erAmmo = loaded.er;
+    rim165Ammo = loaded.rcs;
     if (selectedWeapon === "RIM-67") {
-      selectedWeapon = sm2Ammo > 0 ? "SM-2MR" : "SM-2ER";
+      selectedWeapon = rim165Ammo > 0 ? "RIM-165" : sm2Ammo > 0 ? "SM-2MR" : "SM-2ER";
     }
     log(
-      `MK 41 LOAD PLAN / ${loaded.mr} SM-2MR / ${loaded.er} SM-2ER / ${loaded.other} OTHER CELLS`,
+      `MK 41 LOAD PLAN / ${loaded.mr} SM-2MR / ${loaded.er} SM-2ER / ${loaded.rcs} RIM-165 / ${loaded.other} OTHER CELLS`,
     );
   } else {
     ammo = requestedRim;
     sm2Ammo = requestedMr;
     sm2erAmmo = requestedEr;
+    rim165Ammo = requestedRim165;
   }
   const forwardHealth = THREE.MathUtils.clamp(
       numberInput("#sbLauncherFwdHealth"),
@@ -4757,6 +4875,34 @@ async function startExercise() {
     autoFire = false;
     ciwsEnabled = false;
     log("PURE AIR COMBAT / SURFACE WEAPONS HOLD / SHIPS OBSERVATION ONLY");
+  } else if (speculativeDemoMode) {
+    // Full 3-weapon choreography on CG-57 Ticonderoga (Mk 41 VLS)
+    if (activeShip.id !== "ticonderoga") {
+      configureShip("ticonderoga" as ShipClass);
+      const loaded = configureVlsLoadout(32, 16, 16);
+      ammo = 0;
+      sm2Ammo = loaded.mr;
+      sm2erAmmo = loaded.er;
+      rim165Ammo = loaded.rcs;
+    }
+    autoFire = false;
+    ciwsEnabled = true;
+    speculativeRuntime.setAutoFollowUp(true);
+    speculativeDemoAutoFireArmed = true;
+    speculativeDemoWaveSpawned = false;
+    addMissile(new THREE.Vector3(0, 12, -134), "P-98 Flashveil", 0);
+    count = 1;
+    selectedTargetId = 1;
+    selectedWeapon = "RIM-165";
+    cameraController.setMode({ kind: "missile-chase", targetId: 1 });
+    log("SPECULATIVE DEMO / P-98 FLASHVEIL -> P-105 SIDESTEP -> RIM-165 SIDETHRUST");
+  } else if (p95DemoMode) {
+    autoFire = false;
+    ciwsEnabled = true;
+    addMissile(new THREE.Vector3(0, 1.8, -168), "P-95 Hailstorm", 0);
+    count = 1;
+    selectedTargetId = 1;
+    log("P-95 HAILSTORM DEMO / SAM HOLD / CIWS ACTIVE");
   } else if (platformSelection === "AIRBORNE") {
     autoFire = DEFAULT_SURFACE_CONFIG.autoFire;
     ciwsEnabled = true;
@@ -4790,6 +4936,27 @@ async function startExercise() {
       }
     });
     scene.add(enemyPlatform.model);
+    enemyPlatformDamageController?.dispose();
+    enemyPlatformDamageController = attachShipDamageController(enemyPlatform.model, {
+      scene,
+      maxBreaches: 8,
+      maxFireLights: 3,
+      onEmitGpuParticles: (worldPos, kind, count, energy) => {
+        if (gpuParticlesEnabled) {
+          webGpuUltraResult?.particles?.emit({
+            kind,
+            position: worldPos,
+            count,
+            energy,
+            seed: elapsed * 29.1 + worldPos.x * 0.07,
+          });
+        }
+      },
+      onSecondaryDetonation: (worldPos) => {
+        createExplosion(worldPos);
+        createExplosion(worldPos.clone().add(new THREE.Vector3(-8, 3, -1.5)));
+      },
+    });
     applyPlatformScenarioHealth(enemyPlatform);
     const weaponSlot = definition.weaponSlots.find((slot) =>
       slot.compatibleThreats.includes(kind),
@@ -4918,7 +5085,7 @@ async function startExercise() {
   const initialMissile = missiles[0];
   if (initialMissile) initialMissile.mesh.userData.selection.visible = true;
   weaponButton.textContent = `WEAPON: ${selectedWeapon}`;
-  ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo}`;
+  ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo} / RCS ${rim165Ammo}`;
   modalManager.close("sandbox");
   sandbox.style.display = "none";
   initializeActiveScenarioSystems();
@@ -6323,7 +6490,7 @@ commandBus.on("combat/cycle-weapon", () => {
   selectedWeapon =
     weapons[(weapons.indexOf(selectedWeapon) + 1) % weapons.length];
   weaponButton.textContent = `WEAPON: ${selectedWeapon}`;
-  ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo}`;
+  ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo} / RCS ${rim165Ammo}`;
 });
 function getActiveFleetRadarOwner() {
   if (!fleetModeEnabled || !fleetIntegration) return undefined;
@@ -6379,7 +6546,7 @@ function selectRadarTrackById(trackId: string) {
 }
 
 function weaponBasePk(weapon: WeaponType): number {
-  return weapon === "SM-2ER" ? 0.86 : weapon === "SM-2MR" ? 0.82 : 0.76;
+  return weapon === "RIM-165" ? 0.92 : weapon === "SM-2ER" ? 0.86 : weapon === "SM-2MR" ? 0.82 : 0.76;
 }
 
 function estimateSingleShipSamPk(
@@ -6539,7 +6706,9 @@ function evaluateSamFireControlReadiness(): SamFireControlEvaluation {
       ? ammo
       : selectedWeapon === "SM-2MR"
         ? sm2Ammo
-        : sm2erAmmo;
+        : selectedWeapon === "RIM-165"
+          ? rim165Ammo
+          : sm2erAmmo;
 
   if (!target || target.phase === "destroyed") {
     return {
@@ -7133,7 +7302,7 @@ function updateShipStatus() {
   telemetryBridge.set("illuminatedMissiles", String(illuminatedMissiles));
   telemetryBridge.set("illuminationQueue", queue);
   document.querySelector("#shipState")!.textContent =
-    `HULL ${hullIntegrity}% / ${shipSpeedKnots.toFixed(0)} KT / HDG ${heading.toFixed(0).padStart(3, "0")} / CH ${active}/${maxSamChannels} / ILL ${activeIlluminators}/${effectiveIlluminators} / SRBOC ${srbocRounds} / CIWS ${ciwsRounds} / ${queue || "--"}`;
+    `HULL ${Math.round(hullIntegrity)}% / ${shipSpeedKnots.toFixed(0)} KT / HDG ${heading.toFixed(0).padStart(3, "0")} / CH ${active}/${maxSamChannels} / ILL ${activeIlluminators}/${effectiveIlluminators} / SRBOC ${srbocRounds} / CIWS ${ciwsRounds} / ${queue || "--"}`;
 }
 log("16:42:08  NTU combat system initialized");
 log("16:42:11  SURFACE SEARCH RADAR — CONTACTS ACQUIRED");
@@ -7226,6 +7395,30 @@ function updateCamera(dt: number) {
     }
 
     if (mode.kind === "missile-chase") {
+      if (speculativeDemoMode) {
+        const specTel = speculativeRuntime.getTelemetry(elapsed);
+        const activeRcsInt = interceptors.find((item) => item.mesh.visible && item.weapon === "RIM-165");
+        const activeP105 = missiles.find((item) => item.mesh.visible && item.phase !== "destroyed" && item.threatType === "P-105 Sidestep");
+        const activeP98 = missiles.find((item) => item.mesh.visible && item.phase !== "destroyed" && item.threatType === "P-98 Flashveil");
+        // Keep hero camera on P-98 + CG-57 until all 3 flashes & dust veil complete!
+        if (activeP98 && specTel.flashveilFlashes < 3) {
+          return { focus: activeP98.mesh.position.clone().lerp(defender.position.clone().add(new THREE.Vector3(0, 14, 0)), 0.34) };
+        }
+        if (specTel.flashveilFlashes >= 3 && specTel.flashveilDustClouds > 0 && !activeRcsInt && !activeP105) {
+          return { focus: defender.position.clone().add(new THREE.Vector3(0, 14, -28)) };
+        }
+        if (activeRcsInt && activeP105) {
+          const pairDist = activeRcsInt.mesh.position.distanceTo(activeP105.mesh.position);
+          if (pairDist < 65) {
+            return { focus: activeRcsInt.mesh.position.clone().lerp(activeP105.mesh.position, 0.5) };
+          }
+          return { focus: activeRcsInt.mesh.position.clone() };
+        }
+        if (activeP105) return { focus: activeP105.mesh.position.clone() };
+        if (activeP98) return { focus: activeP98.mesh.position.clone().lerp(defender.position.clone().add(new THREE.Vector3(0, 14, 0)), 0.32) };
+      }
+      const clusterFocus = clusterMunitionRuntime.getActiveShowcaseFocus();
+      if (clusterFocus) return { focus: clusterFocus };
       const interceptor = interceptors.find((item) => item.mesh.visible);
       const incoming = missiles[(mode.targetId ?? selectedTargetId) - 1];
       const focus =
@@ -7354,10 +7547,11 @@ function updateShipWeaponVisuals(dt: number) {
   const primaryRadarHealth = subsystemHealth("primaryRadar"),
     secondaryRadarHealth = subsystemHealth("secondaryRadar"),
     fireControlHealth = subsystemHealth("fireControl");
-  if (!defender.userData.radar.userData.static)
+  if (!defender.userData.radar.userData.static && !defender.userData.radarDestroyed)
     defender.userData.radar.rotation.y += dt * 0.8 * primaryRadarHealth;
-  defender.userData.secondaryRadar.rotation.y -=
-    dt * 0.5 * secondaryRadarHealth;
+  if (!defender.userData.radarDestroyed)
+    defender.userData.secondaryRadar.rotation.y -=
+      dt * 0.5 * secondaryRadarHealth;
   if (!defender.userData.fireControl.userData.static)
     defender.userData.fireControl.rotation.y =
       Math.sin(elapsed * 0.7) * 0.3 * fireControlHealth;
@@ -7600,6 +7794,14 @@ function scheduleIlluminators(candidates: Interceptor[], dt: number) {
   }
 }
 function updateCiws() {
+  if (speculativeRuntime.isCiwsBlinded(elapsed)) {
+    if (!speculativeCiwsBlindLogged) {
+      speculativeCiwsBlindLogged = true;
+      log("CIWS HOLD / OPTICAL DIRECTORS BLINDED BY P-98 FLASHVEIL");
+    }
+    return;
+  }
+  speculativeCiwsBlindLogged = false;
   const health = subsystemHealth("ciws");
   if (
     !ciwsEnabled ||
@@ -7850,6 +8052,7 @@ function buildRadarExtras(
     "SM-2MR": "#d7aa55",
     "SM-2ER": "#8de0a8",
     "RIM-67": "#65cfd0",
+    "RIM-165": "#58e0ff",
   };
   const weaponRings: TacticalRadarWeaponRing[] = compatibleWeapons.map((weapon) => ({
     weapon,
@@ -8942,6 +9145,7 @@ function updateCombat(dt: number) {
       },
       engagements,
       weapons: [
+        { weapon: "RIM-165", rounds: rim165Ammo, envelope: weaponProfiles["RIM-165"] },
         { weapon: "RIM-67", rounds: ammo, envelope: weaponProfiles["RIM-67"] },
         { weapon: "SM-2MR", rounds: sm2Ammo, envelope: weaponProfiles["SM-2MR"] },
         { weapon: "SM-2ER", rounds: sm2erAmmo, envelope: weaponProfiles["SM-2ER"] },
@@ -9041,7 +9245,10 @@ function updateCombat(dt: number) {
     defensePlan
   ) {
     const target = defenseTargetForSource(best.sourceId)!;
-    selectedWeapon = defensePlan.weapon;
+    selectedWeapon =
+      target.threatType === "P-105 Sidestep" && rim165Ammo > 0
+        ? "RIM-165"
+        : defensePlan.weapon;
     if (queueInterceptorLaunch(target, selectedWeapon)) {
       nextSamLaunch = elapsed + 0.12;
       changeAmmo(selectedWeapon, -1);
@@ -9283,7 +9490,9 @@ function updateCombat(dt: number) {
         terminal &&
         (i.weapon === "RIM-67"
           ? !!i.mesh.userData.seekerAcquired || seekerCoasting
-          : i.illuminated),
+          : i.weapon === "RIM-165"
+            ? true
+            : i.illuminated),
       terminalAim =
         i.weapon === "RIM-67" && i.mesh.userData.seekerAimPoint
           ? i.mesh.userData.seekerAimPoint
@@ -9302,7 +9511,9 @@ function updateCombat(dt: number) {
                   decoyCaptured
                     ? (nearestChaff?.velocity ?? i.target.velocity)
                     : i.target.velocity,
-                  timeToGo * 0.8,
+                  i.weapon === "RIM-165"
+                    ? Math.min(timeToGo * 0.65, 0.75)
+                    : timeToGo * 0.8,
                 ),
               seekerBlend,
             )
@@ -9331,7 +9542,12 @@ function updateCombat(dt: number) {
         i.target.mesh.position.y +
         THREE.MathUtils.lerp(3.2, 1.8, launchClearance) +
         loftFactor * 0.5;
-      aim.y = lowAltitudeCorridor;
+      if (range > 28) {
+        aim.y = lowAltitudeCorridor;
+      } else {
+        const directBlend = THREE.MathUtils.smoothstep(range, 10, 28);
+        aim.y = THREE.MathUtils.lerp(i.target.mesh.position.y, lowAltitudeCorridor, directBlend);
+      }
       if (!i.mesh.userData.trajectoryProfileLogged) {
         i.mesh.userData.trajectoryProfileLogged = true;
         log(
@@ -9347,8 +9563,8 @@ function updateCombat(dt: number) {
       verticalBlend = i.mesh.userData.vlsLaunch
         ? THREE.MathUtils.smoothstep(
             i.age,
-            seaSkimmer ? 0.06 : 0.78,
-            seaSkimmer ? 0.24 : 1.85,
+            i.weapon === "RIM-165" ? 0.04 : seaSkimmer ? 0.06 : 0.78,
+            i.weapon === "RIM-165" ? 0.28 : seaSkimmer ? 0.24 : 1.85,
           )
         : 1,
       desired = verticalDirection
@@ -9361,12 +9577,12 @@ function updateCombat(dt: number) {
       turnSign = current.clone().cross(desired).y,
       angle = current.angleTo(desired),
       boosterSeparated = !!i.mesh.userData.boosterSeparated,
-      massFactor = boosterSeparated ? 1 : 0.68,
-      boostTurnFactor = seaSkimmer ? 14 : 0.62,
+      massFactor = boosterSeparated ? 1 : i.weapon === "RIM-165" ? 0.96 : 0.68,
+      boostTurnFactor = i.weapon === "RIM-165" ? 22 : seaSkimmer ? 14 : 0.62,
       turnLimit =
         profile.turnRate *
         dt *
-        (terminal ? 2.2 : i.age < profile.boost ? boostTurnFactor : 1) *
+        (terminal ? (i.weapon === "RIM-165" ? 3.2 : 2.2) : i.age < profile.boost ? boostTurnFactor : 1) *
         massFactor,
       turnDemand = THREE.MathUtils.clamp(
         angle / Math.max(0.001, turnLimit),
@@ -9377,7 +9593,7 @@ function updateCombat(dt: number) {
       direction = current.lerp(desired, blend).normalize(),
       rangeFraction = Math.min(1, i.distanceTraveled / profile.maxRange),
       commandedSpeed = profile.maxSpeed * (1 - rangeFraction * 0.1),
-      dragLoss = (0.18 + 0.72 * turnDemand) * (terminal ? 1.15 : 1) * dt,
+      dragLoss = (0.18 + 0.72 * turnDemand) * (terminal ? 1.15 : 1) * (i.weapon === "RIM-165" ? 0.45 : 1) * dt,
       nextSpeed = Math.max(
         profile.maxSpeed * 0.28,
         Math.min(
@@ -9391,6 +9607,29 @@ function updateCombat(dt: number) {
       (i.mesh.userData.energy ?? 1) - dragLoss * 0.028,
     );
     i.velocity.copy(direction.multiplyScalar(nextSpeed));
+    if (i.weapon === "RIM-165") {
+      const targetJinking = Boolean(i.target.mesh.userData.rcsJinkActive);
+      const rcsRes = speculativeRuntime.updateRim165Rcs(
+        i.mesh,
+        desired,
+        current,
+        i.age,
+        targetJinking,
+        elapsed,
+        dt,
+      );
+      if (rcsRes.rcsActive) {
+        i.velocity.addScaledVector(rcsRes.lateralDivert, dt * 2.2);
+      }
+      // Zero-Effort-Miss (ZEM) Hit-to-Kill PIF-PAF endgame divert inside 36u
+      if (range < 36) {
+        const closingTtg = THREE.MathUtils.clamp(range / (nextSpeed + i.target.velocity.length() + 1), 0, 0.25);
+        const zemTarget = i.target.mesh.position.clone().addScaledVector(i.target.velocity, closingTtg);
+        const zemDir = zemTarget.sub(i.mesh.position).normalize();
+        const zemSpeed = Math.max(nextSpeed, profile.maxSpeed * 1.18);
+        i.velocity.lerp(zemDir.multiplyScalar(zemSpeed), Math.min(1, dt * 11));
+      }
+    }
     i.mesh.position.addScaledVector(i.velocity, dt);
     i.distanceTraveled += nextSpeed * dt;
     i.mesh.userData.maxAltitude = Math.max(
@@ -9483,20 +9722,31 @@ function updateCombat(dt: number) {
       log(`RIM-67 MISS / SEEKER NO CAPTURE / TRACK ${trackId}`);
       return;
     }
-    if (interceptDistance < 2.5) {
+    if (interceptDistance < (i.weapon === "RIM-165" ? 4.4 : 2.5)) {
       const id = defenseSourceForTarget(i.target),
         launchShipId = i.mesh.userData.launchShipId as string | undefined,
-        trackQualityValue = launchShipId
+        rawTrackQuality = launchShipId
           ? fleetIntegration?.force.ships.get(launchShipId)?.localTracks.get(String(id))?.quality ?? 0.1
           : combatPicture.trackForTarget(id)?.quality ?? 0.1,
+        dustPenalty = speculativeRuntime.radarDegradationFor(i.target.mesh.position, elapsed),
+        trackQualityValue = Math.max(0.08, rawTrackQuality - (i.weapon === "RIM-165" ? dustPenalty * 0.25 : dustPenalty)),
         guidanceQuality =
           i.weapon === "RIM-67"
             ? i.mesh.userData.seekerAcquired
               ? Math.max(0.62, trackQualityValue)
               : 0.15
-            : i.illuminated
-              ? Math.max(0.55, trackQualityValue)
-              : trackQualityValue,
+            : i.weapon === "RIM-165"
+              ? Math.max(0.78, trackQualityValue)
+              : i.illuminated
+                ? Math.max(0.55, trackQualityValue)
+                : trackQualityValue,
+        targetRcsCfg = i.target.threatType && incomingProfiles[i.target.threatType]?.rcsManeuver,
+        rcsEvasionPenalty =
+          targetRcsCfg &&
+          Boolean(i.target.mesh.userData.rcsJinkActive) &&
+          i.weapon !== "RIM-165"
+            ? targetRcsCfg.pkPenaltyVsAeroSam
+            : 0,
         saturation = allDefenseTargets().filter(
           (m) =>
             m.phase !== "destroyed" &&
@@ -9509,17 +9759,18 @@ function updateCombat(dt: number) {
           .sub(i.mesh.position)
           .normalize(),
         approachCos = relativeClosing.normalize().dot(lineToTarget),
-        geometryFactor = 0.55 + 0.45 * Math.max(0, approachCos),
+        geometryFactor = i.weapon === "RIM-165" ? 0.88 + 0.12 * Math.max(0, approachCos) : 0.55 + 0.45 * Math.max(0, approachCos),
         energyFactor = 0.86 + 0.14 * (i.mesh.userData.energy ?? 1);
       const pk = Math.max(
         0.08,
         Math.min(
-          0.88,
+          i.weapon === "RIM-165" ? 0.94 : 0.88,
           (0.48 +
             guidanceQuality * 0.42 -
             saturation * 0.07 +
-            (i.weapon === "SM-2MR" ? 0.06 : 0) -
-            illuminationPenalty) *
+            (i.weapon === "RIM-165" ? 0.16 : i.weapon === "SM-2MR" ? 0.06 : 0) -
+            illuminationPenalty -
+            rcsEvasionPenalty) *
             geometryFactor *
             energyFactor,
         ),
@@ -9528,14 +9779,15 @@ function updateCombat(dt: number) {
         i.mesh.userData.launchSerial,
         defenseSourceSeed(id),
         i.age,
-        i.weapon === "RIM-67" ? 67 : i.weapon === "SM-2MR" ? 2 : 3,
+        i.weapon === "RIM-67" ? 67 : i.weapon === "SM-2MR" ? 2 : i.weapon === "RIM-165" ? 165 : 3,
       );
       retireInterceptor(i);
       if (roll < pk) {
+        if (i.weapon === "RIM-165") speculativeRuntime.recordRim165Intercept();
         settleEngagement(i, "hit");
         const destroyed = resolveAirDefenseHit(
           i.target,
-          i.weapon === "RIM-67" ? 74 : 66,
+          i.weapon === "RIM-165" ? 100 : i.weapon === "RIM-67" ? 74 : 66,
         );
         if (destroyed) {
           i.target.phase = "destroyed";
@@ -10262,12 +10514,60 @@ function updateIncomingMissile(m: Missile, dt: number) {
     profile.terminalSpeed,
     terminalFactor,
   );
+  if (profile.flashChaffPrecursor) {
+    const owned = speculativeRuntime.updateFlashveil(
+      m.mesh,
+      m.velocity,
+      profile,
+      defender.position,
+      elapsed,
+      dt,
+      setMissileAttitude,
+      () => {
+        m.phase = "destroyed";
+        m.mesh.visible = false;
+        m.path.visible = false;
+        if (m.mesh.userData.seekerFov) m.mesh.userData.seekerFov.visible = false;
+        if (m.mesh.userData.seekerLine) m.mesh.userData.seekerLine.visible = false;
+      },
+    );
+    if (owned) {
+      if (m.mesh.userData.seekerFov) m.mesh.userData.seekerFov.visible = false;
+      if (m.mesh.userData.seekerLine) m.mesh.userData.seekerLine.visible = false;
+      if (
+        speculativeDemoAutoFireArmed &&
+        speculativeDemoWaveSpawned &&
+        speculativeRuntime.getTelemetry(elapsed).flashveilFlashes >= 3
+      ) {
+        autoFire = true;
+        speculativeDemoAutoFireArmed = false;
+      }
+      return;
+    }
+  }
   const speed = THREE.MathUtils.lerp(
     m.velocity.length(),
     targetSpeed,
     Math.min(1, dt * 0.55),
   );
   m.velocity.copy(direction.multiplyScalar(speed));
+  if (profile.rcsManeuver) {
+    const intPositions = interceptors
+      .filter((item) => item.mesh.visible)
+      .map((item) => item.mesh.position);
+    const rcsOut = speculativeRuntime.updateP105Rcs(
+      m.mesh,
+      m.velocity,
+      profile,
+      defender.position,
+      intPositions,
+      elapsed,
+      dt,
+    );
+    if (rcsOut.jinkActive) {
+      m.velocity.addScaledVector(rcsOut.lateralAccel, dt * 1.15);
+    }
+  }
   m.mesh.position.addScaledVector(m.velocity, dt);
   if (profile.terminalDescentAt && range < profile.terminalDescentAt) {
     const altitudeCorrection = THREE.MathUtils.clamp(
@@ -10278,10 +10578,11 @@ function updateIncomingMissile(m: Missile, dt: number) {
     m.mesh.position.y += altitudeCorrection;
   }
   if (popUpActive && popUp) {
+    const climbRate = profile.clusterDispenser ? dt * 9.5 : dt * 1.2;
     const altitudeCorrection = THREE.MathUtils.clamp(
       commandedAltitude - m.mesh.position.y,
-      -dt * 1.2,
-      dt * 1.2,
+      -climbRate,
+      climbRate,
     );
     m.mesh.position.y = Math.min(
       popUp.peakAltitude,
@@ -10289,6 +10590,25 @@ function updateIncomingMissile(m: Missile, dt: number) {
     );
     if (m.mesh.position.y >= popUp.peakAltitude)
       m.velocity.y = Math.min(0, m.velocity.y);
+  }
+  if (profile.clusterDispenser && !m.mesh.userData.clusterDispensed) {
+    clusterMunitionRuntime.updateCarrierApproach(m.mesh, popUpActive, elapsed);
+    const curShipRange = m.mesh.position.distanceTo(defender.position);
+    if (curShipRange <= profile.clusterDispenser.dispenseRange) {
+      m.mesh.userData.clusterDispensed = true;
+      m.phase = "destroyed"; // empty carrier bus leaves SAM targeting while tumbling into the sea!
+      m.path.visible = false;
+      if (m.mesh.userData.seekerFov) m.mesh.userData.seekerFov.visible = false;
+      if (m.mesh.userData.shockCone) m.mesh.userData.shockCone.visible = false;
+      leakers++;
+      clusterMunitionRuntime.triggerDispense(
+        m.mesh,
+        m.mesh.position.clone(),
+        m.velocity.clone(),
+        profile.clusterDispenser,
+      );
+      return;
+    }
   }
   if (profile.trajectory === "sea-skimmer") {
     const radarAltimeterFloor = Math.max(0.06, profile.terminalAltitude * 0.75);
@@ -11579,6 +11899,70 @@ function tick(now: number) {
       (puff.material as THREE.MeshBasicMaterial).opacity = 0.32 * (1 - life);
     });
   });
+  if (damagePreviewParam && !damagePreviewApplied && running && ["light", "heavy", "destroyed"].includes(damagePreviewParam)) {
+    damagePreviewApplied = true;
+    defenderDamageController.applyPreset(damagePreviewParam, elapsed + 4.2);
+    if (damagePreviewParam === "destroyed") hullIntegrity = 0;
+    else if (damagePreviewParam === "heavy") hullIntegrity = 38;
+    else if (damagePreviewParam === "light") hullIntegrity = 76;
+  }
+  if (!damagePreviewApplied) {
+    const defenderSubHealth = new Map<string, number>(
+      subsystemList.map((s) => [s.id, s.health]),
+    );
+    const hullLost = Math.max(0, 100 - hullIntegrity);
+    defenderDamageController.syncDamageState({
+      hullIntegrity,
+      fireIntensity: Math.min(100, hullLost * 0.95 + defenderDamageController.breachCount * 10),
+      flooding: Math.min(100, hullLost * 0.85),
+      destroyed: hullIntegrity <= 0,
+      subsystemHealth: defenderSubHealth,
+      sensorFaceHealth: fixedSensorFaceHealth() ?? undefined,
+    });
+  }
+  defenderDamageController.update(elapsed, running ? realDt : 0, {
+    speedKnots: shipSpeedKnots,
+    headingRad: defender.rotation.y,
+    baseY: 0,
+  });
+  if (enemyPlatform && enemyPlatformDamageController) {
+    const eHullLost = Math.max(0, 100 - enemyPlatform.hullIntegrity);
+    enemyPlatformDamageController.syncDamageState({
+      hullIntegrity: enemyPlatform.hullIntegrity,
+      fireIntensity: Math.min(100, eHullLost * 0.95 + enemyPlatformDamageController.breachCount * 10),
+      flooding: Math.min(100, eHullLost * 0.85),
+      destroyed: enemyPlatform.destroyed,
+    });
+    enemyPlatformDamageController.update(elapsed, running ? realDt : 0, {
+      speedKnots: enemyPlatform.speedKnots,
+      headingRad: enemyPlatform.model.rotation.y,
+      baseY: 0,
+    });
+  }
+  telemetryBridge.set("shipDamageBreaches", String(defenderDamageController.breachCount));
+  telemetryBridge.set("shipDamageStage", defenderDamageController.stage);
+  telemetryBridge.set("shipListDeg", defenderDamageController.listDeg.toFixed(1));
+  telemetryBridge.set("enemyDamageBreaches", String(enemyPlatformDamageController?.breachCount ?? 0));
+  if (running) {
+    clusterMunitionRuntime.update(realDt);
+    speculativeRuntime.updateEffects(realDt, camera.position);
+    flashveilDazzleOverlay.style.opacity = speculativeRuntime.getDazzleIntensity().toFixed(3);
+  }
+  const specTel = speculativeRuntime.getTelemetry(elapsed);
+  telemetryBridge.set("flashveilFlashes", String(specTel.flashveilFlashes));
+  telemetryBridge.set("flashveilStage", specTel.flashveilStage);
+  telemetryBridge.set("flashveilDustClouds", String(specTel.flashveilDustClouds));
+  telemetryBridge.set("flashveilCiwsBlinded", String(specTel.flashveilCiwsBlinded));
+  telemetryBridge.set("flashveilRadarVeilActive", String(specTel.flashveilRadarVeilActive));
+  telemetryBridge.set("p105RcsBursts", String(specTel.p105RcsBursts));
+  telemetryBridge.set("rim165RcsBursts", String(specTel.rim165RcsBursts));
+  telemetryBridge.set("rim165Intercepts", String(specTel.rim165Intercepts));
+  telemetryBridge.set("clusterStage", clusterMunitionRuntime.getStage());
+  telemetryBridge.set("clusterActiveSubmunitions", String(clusterMunitionRuntime.getActiveSubmunitionCount()));
+  telemetryBridge.set("clusterActiveJets", String(clusterMunitionRuntime.getActiveJetCount()));
+  telemetryBridge.set("clusterCiwsKills", String(clusterMunitionRuntime.getCiwsKills()));
+  telemetryBridge.set("clusterTotalImpacts", String(clusterMunitionRuntime.getTotalImpacts()));
+  telemetryBridge.set("clusterSubsystemsHit", String(clusterSubsystemsHitCount));
   uiScheduler.tick(now, realDt);
   if (isNativeWebGpu && nativePostPipeline) {
     tagOpaqueHullLayers(scene);

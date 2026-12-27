@@ -492,6 +492,7 @@ export class FleetSceneIntegration {
       ship.magazines.rounds.set("RIM-67", entry.loadout?.["RIM-67"] ?? ship.definition.ammo.rim67);
       ship.magazines.rounds.set("SM-2MR", entry.loadout?.["SM-2MR"] ?? ship.definition.ammo.sm2mr);
       ship.magazines.rounds.set("SM-2ER", entry.loadout?.["SM-2ER"] ?? ship.definition.ammo.sm2er);
+      ship.magazines.rounds.set("RIM-165", entry.loadout?.["RIM-165"] ?? ship.definition.ammo.rim165 ?? 0);
       ship.magazines.ciws = entry.loadout?.ciws ?? ship.definition.ammo.ciws;
       ship.magazines.surfaceStrike = entry.loadout?.surfaceStrike ?? ship.definition.surfaceStrike?.magazine ?? 0;
       for (const id of ship.subsystemHealth.keys()) ship.subsystemHealth.set(id, 100);

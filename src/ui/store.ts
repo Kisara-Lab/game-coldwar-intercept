@@ -50,7 +50,7 @@ export interface HudThreatInspectorSnapshot {
 }
 
 export interface HudFireControlReadiness {
-  selectedWeapon: "RIM-67" | "SM-2MR" | "SM-2ER";
+  selectedWeapon: "RIM-67" | "SM-2MR" | "SM-2ER" | "RIM-165";
   ammoRim67: number;
   ammoSm2Mr: number;
   ammoSm2Er: number;

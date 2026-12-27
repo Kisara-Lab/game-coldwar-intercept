@@ -8,9 +8,12 @@ import { URAN } from "./uran.js";
 import { ASM1 } from "./asm1.js";
 import { RBS15 } from "./rbs15.js";
 import { EXOCET } from "./exocet.js";
+import { P95_HAILSTORM } from "./p95-hailstorm.js";
+import { P98_FLASHVEIL } from "./p98-flashveil.js";
+import { P105_SIDESTEP } from "./p105-sidestep.js";
 import type { ThreatDefinition, ThreatProfile } from "./types.js";
 
-export const THREAT_DEFINITIONS = [P15, P500, P700, KH22, HARPOON, NEPTUNE, URAN, ASM1, RBS15, EXOCET] as const;
+export const THREAT_DEFINITIONS = [P15, P500, P700, KH22, HARPOON, NEPTUNE, URAN, ASM1, RBS15, EXOCET, P95_HAILSTORM, P98_FLASHVEIL, P105_SIDESTEP] as const;
 
 export type EnemyType = (typeof THREAT_DEFINITIONS)[number]["id"];
 export const DEFAULT_THREAT_ID: EnemyType = P500.id;

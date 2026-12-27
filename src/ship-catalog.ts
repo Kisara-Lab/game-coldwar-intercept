@@ -65,7 +65,7 @@ export const LONG_BEACH_METADATA: Omit<ShipDefinition, "build"> = {
   launcher: {
     kind: "mk10",
     displayName: "MK 10",
-    compatibleWeapons: ["RIM-67", "SM-2MR", "SM-2ER"],
+    compatibleWeapons: ["RIM-67", "SM-2MR", "SM-2ER", "RIM-165"],
     azimuthRateDeg: 55,
     elevationRateDeg: 25,
     reloadSeconds: 1.8,
@@ -118,6 +118,7 @@ export const LONG_BEACH_METADATA: Omit<ShipDefinition, "build"> = {
     rim67: 6,
     sm2mr: 12,
     sm2er: 8,
+    rim165: 8,
     ciws: 1200,
     channels: 3,
     illuminators: 2,

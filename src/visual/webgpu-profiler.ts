@@ -38,6 +38,10 @@ export interface WebGpuProfiler {
     ssgiSupported: boolean;
     tileShadowEnabled: boolean;
     shadowResolution: string;
+    shadowGridLabel?: string;
+    tierLabel?: string;
+    froxelLabel?: string;
+    ssgiLabel?: string;
     waterReflEnabled?: boolean;
     waterReflMode?: string;
     features: WebGpuComputeFeatures;
@@ -160,6 +164,7 @@ export function createWebGpuProfiler(
   };
 
   let overlay: HTMLElement | null = null;
+  let overlayTitleEl: HTMLElement | null = null;
   let overlayStatsEl: HTMLElement | null = null;
   let overlayButtons: Record<UpscalerMode, HTMLButtonElement> | null = null;
   let overlaySsgiBtn: HTMLButtonElement | null = null;
@@ -193,7 +198,7 @@ export function createWebGpuProfiler(
     ].join(";");
     overlay.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;border-bottom:1px solid rgba(94,218,255,0.22);padding-bottom:4px">
-        <strong style="letter-spacing:1px;color:#6be6ff">WEBGPU PROFILER [P]</strong>
+        <strong id="gpuProfTitle" style="letter-spacing:1px;color:#6be6ff">WEBGPU PROFILER [P]</strong>
         <span id="gpuProfClose" style="cursor:pointer;opacity:0.75;padding:0 4px">×</span>
       </div>
       <div id="gpuProfUpscalers" style="display:flex;gap:4px;margin-bottom:6px">
@@ -211,6 +216,7 @@ export function createWebGpuProfiler(
       <pre id="gpuProfStats" style="margin:0;white-space:pre;font:inherit;color:#b8d7ea"></pre>
     `;
     document.body.appendChild(overlay);
+    overlayTitleEl = overlay.querySelector("#gpuProfTitle") as HTMLElement;
     overlayStatsEl = overlay.querySelector("#gpuProfStats") as HTMLElement;
     (overlay.querySelector("#gpuProfClose") as HTMLElement).onclick = () => {
       overlayVisible = false;
@@ -315,31 +321,40 @@ export function createWebGpuProfiler(
         overlaySsgiBtn.style.borderColor = meta.ssgiEnabled ? "#6be6ff" : "rgba(94,218,255,0.28)";
         overlaySsgiBtn.style.color = meta.ssgiEnabled ? "#ffffff" : "#9cc0d6";
       }
+      if (overlayTitleEl) {
+        const isEpicTitle = Boolean(meta.tierLabel?.includes("EPIC"));
+        overlayTitleEl.textContent = meta.tierLabel ? `${meta.tierLabel} [P]` : "WEBGPU PROFILER [P]";
+        overlayTitleEl.style.color = isEpicTitle ? "#ffd88a" : "#6be6ff";
+      }
       if (overlayShadowBtn) {
-        overlayShadowBtn.textContent = meta.tileShadowEnabled ? "TILE SHADOW: 4K" : "SHADOW: 2K";
+        const gridTag = meta.shadowGridLabel === "4x4" ? "8K (4x4)" : "4K";
+        overlayShadowBtn.textContent = meta.tileShadowEnabled ? `TILE SHADOW: ${gridTag}` : "SHADOW: 2K";
         overlayShadowBtn.style.background = meta.tileShadowEnabled ? "#1a567a" : "#0c2235";
         overlayShadowBtn.style.borderColor = meta.tileShadowEnabled ? "#6be6ff" : "rgba(94,218,255,0.28)";
         overlayShadowBtn.style.color = meta.tileShadowEnabled ? "#ffffff" : "#9cc0d6";
       }
       if (overlayWaterReflBtn) {
         const reflOn = Boolean(meta.waterReflEnabled);
-        overlayWaterReflBtn.textContent = reflOn ? "WATER REFL: PLANAR 0.5x" : "WATER REFL: LUT ONLY";
+        const reflScale = meta.waterReflMode?.includes("0.75X") ? "0.75x" : "0.5x";
+        overlayWaterReflBtn.textContent = reflOn ? `WATER REFL: PLANAR ${reflScale}` : "WATER REFL: LUT ONLY";
         overlayWaterReflBtn.style.background = reflOn ? "#1a567a" : "#0c2235";
         overlayWaterReflBtn.style.borderColor = reflOn ? "#6be6ff" : "rgba(94,218,255,0.28)";
         overlayWaterReflBtn.style.color = reflOn ? "#ffffff" : "#9cc0d6";
       }
       if (overlayStatsEl) {
         const particlesTotal = snapshot.particlesPhysicsMs + snapshot.particlesCompactMs;
+        const grid = meta.shadowGridLabel ?? "2x2";
         overlayStatsEl.textContent = [
+          `TIER    : ${meta.tierLabel ?? "WEBGPU ULTRA"}`,
           `ADAPTER : ${meta.adapterName || "WebGPU"}`,
           `FPS     : ${snapshot.fps.toFixed(1)} | SCALE: ${meta.internalScale.toFixed(2)}x (${meta.upscaler.toUpperCase()})`,
           `FRAME   : ${snapshot.frameMs.toFixed(2)} ms  (GPUTimer)`,
-          `FROXEL  : ${snapshot.froxelMs.toFixed(3)} ms  (120x68x48)`,
+          `FROXEL  : ${snapshot.froxelMs.toFixed(3)} ms  (${meta.froxelLabel ?? "120x68x48"})`,
           `HI-Z    : ${snapshot.hizMs.toFixed(3)} ms  (rg32float)`,
           `PARTICLE: ${particlesTotal.toFixed(3)} ms  (phy ${snapshot.particlesPhysicsMs.toFixed(3)} / cmp ${snapshot.particlesCompactMs.toFixed(3)})`,
-          `SSGI    : ${!meta.ssgiSupported ? "UNSUPPORTED" : meta.ssgiEnabled ? "ON (RECURRENT 0.5x)" : "OFF (GTAO FALLBACK)"}`,
+          `SSGI    : ${!meta.ssgiSupported ? "UNSUPPORTED" : meta.ssgiEnabled ? (meta.ssgiLabel ?? "ON (RECURRENT 0.5x)") : "OFF (GTAO FALLBACK)"}`,
           `WATER   : ${meta.waterReflMode ?? (meta.waterReflEnabled ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY")}`,
-          `SHADOW  : ${meta.tileShadowEnabled ? `TILE 2x2 (${meta.shadowResolution} FOLLOW)` : `SINGLE (${meta.shadowResolution})`}`,
+          `SHADOW  : ${meta.tileShadowEnabled ? `TILE ${grid} (${meta.shadowResolution} FOLLOW)` : `SINGLE (${meta.shadowResolution})`}`,
           `INDIRECT: ${meta.indirectEnabled ? `ON (${meta.indirectParticlesActive} alive)` : "OFF"}`,
           `BUNDLE  : ${meta.bundleGroupActive ? `ON (v${meta.bundleGroupVersion})` : "OFF"}`,
           `HW FLAGS: f16=${meta.features.shaderF16Enabled ? "ON" : "OFF"} sg=${meta.features.subgroupsEnabled ? `ON(${meta.features.subgroupMinSize}-${meta.features.subgroupMaxSize})` : "OFF"} tq=${meta.features.timestampQueryEnabled ? "ON" : "OFF"}`,

@@ -117,30 +117,34 @@ export function attachShipNocturnalLighting(
   const emitterOrb = new THREE.Mesh(track(new THREE.SphereGeometry(0.32, 10, 10)), housingMat);
   searchlightPivot.add(emitterOrb);
 
-  // Soft additive volumetric beam cone with longitudinal falloff alpha map
+  // Feathered dual-layer volumetric beam cone using grayscale RGB alphaMap
+  // (WebGPU alphaMap reads luminance/green channel cleanly so far end fades to zero with zero hard edges!)
   const beamCanvas = document.createElement("canvas");
   beamCanvas.width = 4;
   beamCanvas.height = 128;
   const beamCtx = beamCanvas.getContext("2d");
   if (beamCtx) {
+    beamCtx.fillStyle = "rgb(0,0,0)";
+    beamCtx.fillRect(0, 0, 4, 128);
     const grad = beamCtx.createLinearGradient(0, 0, 0, 128);
-    // In ConeGeometry UV, v=1 (top y=0 canvas) is apex, v=0 (bottom y=128 canvas) is wide open end
-    grad.addColorStop(0.0, "rgba(255,255,255,0.92)");
-    grad.addColorStop(0.28, "rgba(255,255,255,0.48)");
-    grad.addColorStop(0.75, "rgba(255,255,255,0.12)");
-    grad.addColorStop(1.0, "rgba(255,255,255,0.0)");
+    // In ConeGeometry UV, v=1 (y=0) is emitter apex, v=0 (y=128) is wide open far end
+    grad.addColorStop(0.0, "rgb(20,20,20)");
+    grad.addColorStop(0.06, "rgb(220,220,220)");
+    grad.addColorStop(0.28, "rgb(145,145,145)");
+    grad.addColorStop(0.62, "rgb(52,52,52)");
+    grad.addColorStop(0.88, "rgb(12,12,12)");
+    grad.addColorStop(1.0, "rgb(0,0,0)");
     beamCtx.fillStyle = grad;
     beamCtx.fillRect(0, 0, 4, 128);
   }
   const beamAlphaMap = track(new THREE.CanvasTexture(beamCanvas));
   const beamLen = 58;
-  const beamGeom = track(new THREE.ConeGeometry(6.4, beamLen, 20, 1, true));
-  // Align apex at origin (0,0,0), flaring out along +X
+  const beamGeom = track(new THREE.ConeGeometry(6.6, beamLen, 24, 1, true));
   beamGeom.rotateZ(Math.PI * 0.5);
   beamGeom.translate(beamLen * 0.5, 0, 0);
   const beamMat = track(
     new THREE.MeshBasicMaterial({
-      color: 0xd4eeff,
+      color: 0xcce8ff,
       alphaMap: beamAlphaMap,
       transparent: true,
       opacity: 0,
@@ -153,6 +157,25 @@ export function attachShipNocturnalLighting(
   beamMesh.rotation.z = -0.17; // dip slightly down onto the bow ocean
   beamMesh.visible = false;
   searchlightPivot.add(beamMesh);
+
+  const coreBeamGeom = track(new THREE.ConeGeometry(2.6, beamLen * 0.88, 20, 1, true));
+  coreBeamGeom.rotateZ(Math.PI * 0.5);
+  coreBeamGeom.translate(beamLen * 0.44, 0, 0);
+  const coreBeamMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xe6f4ff,
+      alphaMap: beamAlphaMap,
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    }),
+  );
+  const coreBeamMesh = new THREE.Mesh(coreBeamGeom, coreBeamMat);
+  coreBeamMesh.rotation.z = -0.17;
+  coreBeamMesh.visible = false;
+  searchlightPivot.add(coreBeamMesh);
 
   // Projected light pool sliding across the ocean ahead of the bow
   const searchPoolLight = new THREE.PointLight(0xd8eeff, 0, 96, 1.35);
@@ -173,6 +196,7 @@ export function attachShipNocturnalLighting(
       helipadLight.visible = false;
       searchPoolLight.visible = false;
       beamMesh.visible = false;
+      coreBeamMesh.visible = false;
       bridgeLight.intensity = 0;
       midDeckLight.intensity = 0;
       helipadLight.intensity = 0;
@@ -196,15 +220,18 @@ export function attachShipNocturnalLighting(
       emitterOrb.visible = true;
       searchPoolLight.visible = true;
       beamMesh.visible = true;
+      coreBeamMesh.visible = true;
       searchPoolLight.intensity = 3.8 * currentFactor;
       housingMat.opacity = 0.95 * currentFactor;
-      beamMat.opacity = 0.22 * currentFactor;
+      beamMat.opacity = 0.11 * currentFactor;
+      coreBeamMat.opacity = 0.17 * currentFactor;
       // Gentle naval sweep across the bow sector (±32°)
       searchlightPivot.rotation.y = Math.sin(elapsedSeconds * 0.38) * 0.56;
     } else {
       emitterOrb.visible = false;
       searchPoolLight.visible = false;
       beamMesh.visible = false;
+      coreBeamMesh.visible = false;
       searchPoolLight.intensity = 0;
     }
   }

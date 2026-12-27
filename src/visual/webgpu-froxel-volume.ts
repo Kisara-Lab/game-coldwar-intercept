@@ -40,9 +40,10 @@ export async function createWebGpuFroxelVolume(
   width = 120,
   height = 68,
   depth = 48,
-  options?: { enableF16?: boolean },
+  options?: { enableF16?: boolean; maxLights?: number },
 ): Promise<WebGpuFroxelVolume> {
   const device = renderer.backend.device;
+  const maxLights = Math.max(8, Math.min(64, Math.round(options?.maxLights ?? MAX_LIGHTS)));
   const usesF16 = Boolean(options?.enableF16 && device?.features?.has?.("shader-f16"));
   const volume = new Storage3DTexture(width, height, depth);
   volume.format = RGBAFormat;
@@ -64,7 +65,7 @@ export async function createWebGpuFroxelVolume(
       usage: usage.UNIFORM | usage.COPY_DST,
     });
     lightsBuffer = device.createBuffer({
-      size: MAX_LIGHTS * LIGHT_FLOATS * Float32Array.BYTES_PER_ELEMENT,
+      size: maxLights * LIGHT_FLOATS * Float32Array.BYTES_PER_ELEMENT,
       usage: usage.STORAGE | usage.COPY_DST,
     });
     const shaderModule = device.createShaderModule({ code: `
@@ -123,7 +124,7 @@ export async function createWebGpuFroxelVolume(
       let mistScale = max(0.35, params.sunColorMist.w);
       var density = (seaFog + marineLayer) * mistScale + cloudDensity;
 
-      let lightCount = min(u32(params.sunZLightCount.y), ${MAX_LIGHTS}u);
+      let lightCount = min(u32(params.sunZLightCount.y), ${maxLights}u);
       for (var smokeIndex = 0u; smokeIndex < lightCount; smokeIndex++) {
         let smokeLight = lights[smokeIndex];
         let warmSource = smokeLight.colorIntensity.r > smokeLight.colorIntensity.b * 1.2;
@@ -195,7 +196,7 @@ export async function createWebGpuFroxelVolume(
       ],
     });
     const params = new Float32Array(PARAM_FLOATS);
-    const lightData = new Float32Array(MAX_LIGHTS * LIGHT_FLOATS);
+    const lightData = new Float32Array(maxLights * LIGHT_FLOATS);
     const inverseProjection = new Matrix4();
 
     return {
@@ -216,7 +217,7 @@ export async function createWebGpuFroxelVolume(
         const sy = (sunDirection ? sunDirection.y : 30) / sunLength;
         const sz = (sunDirection ? sunDirection.z : 18) / sunLength;
         params.set([camera.near, camera.far, sx, sy], 36);
-        params.set([sz, Math.min(lights.length, MAX_LIGHTS), 0, 0], 40);
+        params.set([sz, Math.min(lights.length, maxLights), 0, 0], 40);
         const sunHex = atmosphere?.sunColorHex ?? 0xffa052;
         const ambHex = atmosphere?.ambientColorHex ?? 0x1c2938;
         const sr = ((sunHex >> 16) & 0xff) / 255;
@@ -228,7 +229,7 @@ export async function createWebGpuFroxelVolume(
         params.set([sr, sg, sb, atmosphere?.mistScale ?? 1.0], 44);
         params.set([ar, ag, ab, atmosphere?.nightMix ?? 0.0], 48);
         lightData.fill(0);
-        lights.slice(0, MAX_LIGHTS).forEach((light, index) => {
+        lights.slice(0, maxLights).forEach((light, index) => {
           light.getWorldPosition(worldPosition);
           const offset = index * LIGHT_FLOATS;
           lightData.set([worldPosition.x, worldPosition.y, worldPosition.z, light.distance], offset);

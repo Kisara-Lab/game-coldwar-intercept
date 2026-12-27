@@ -26,7 +26,7 @@ export interface NativeWebGpuDynamicSky {
   dispose(): void;
 }
 
-const SKY_VIEW_WGSL = `
+const buildSkyViewWgsl = (w: number, h: number, epic: boolean) => `
   struct SkyParams {
     sunDirAlt: vec4<f32>,
     moonDirAlt: vec4<f32>,
@@ -44,7 +44,6 @@ const SKY_VIEW_WGSL = `
   const PI = 3.14159265359;
   const BETA_R = vec3<f32>(0.005802, 0.013558, 0.033100);
   const BETA_M = vec3<f32>(0.003996, 0.003996, 0.003996);
-  // Chappuis ozone absorption band (~25 km peak) -> realistic magenta sunset & royal-indigo blue hour
   const BETA_OZONE = vec3<f32>(0.000650, 0.001881, 0.000085);
 
   fn hash21(p: vec2<f32>) -> f32 {
@@ -65,7 +64,6 @@ const SKY_VIEW_WGSL = `
 
   fn dirFromSkyViewUv(uv: vec2<f32>) -> vec3<f32> {
     let azimuth = (uv.x - 0.5) * 2.0 * PI;
-    // Non-linear Hillaire-style horizon-concentrated latitude mapping
     let signedV = uv.y * 2.0 - 1.0;
     let absV = abs(signedV);
     let elev = sign(signedV) * absV * absV * (PI * 0.5);
@@ -85,7 +83,6 @@ const SKY_VIEW_WGSL = `
   fn evalAtmosphericSky(dir: vec3<f32>) -> vec3<f32> {
     let sunDir = normalize(params.sunDirAlt.xyz);
     let moonDir = normalize(params.moonDirAlt.xyz);
-    let sunAlt = params.sunDirAlt.w;
     let nightMix = params.skyTopNight.w;
     let auroraAuto = params.skyHorizonAurora.w;
     let time = params.oceanDeepTime.w;
@@ -95,7 +92,6 @@ const SKY_VIEW_WGSL = `
     let horizonBand = exp(-abs(dir.y) * 6.5);
     let wideHorizon = exp(-abs(dir.y) * 2.4);
 
-    // Optical depth with Ozone Chappuis absorption along low sun angles
     let viewOptical = 1.0 / max(0.14, upY + 0.14);
     let sunOptical = 1.0 / max(0.08, max(sunDir.y, -0.06) + 0.18);
     let extinction = exp(-(BETA_R * 22.0 + BETA_M * 14.0 + BETA_OZONE * 38.0) * sunOptical * 0.42);
@@ -105,7 +101,6 @@ const SKY_VIEW_WGSL = `
     let sunMu = dot(dir, sunDir);
     let sunPosMu = max(sunMu, 0.0);
 
-    // Twilight & sunset belt (peaks when sun is between -8° and +14°)
     let dayFactor = 1.0 - smoothstep(0.08, 0.92, nightMix);
     let twilightWeight = smoothstep(-0.22, 0.03, sunDir.y) * (1.0 - smoothstep(0.12, 0.42, sunDir.y));
     let sunsetAzGlow = pow(max(0.0, sunMu * 0.5 + 0.5), 3.2);
@@ -116,36 +111,40 @@ const SKY_VIEW_WGSL = `
       + rayleigh * (0.10 + 0.14 * wideHorizon)
       + mie * 0.22 * max(0.08, params.sunColorInt.w * 0.22);
 
-    // Rich crimson/peach horizon glow near sunrise & sunset
     let crimsonBelt = extinction * vec3<f32>(1.25, 0.38, 0.22) * horizonBand * (0.28 + 0.95 * sunsetAzGlow) * twilightWeight;
-    // Ozone blue-hour indigo zenith boost when sun is just below horizon
     let blueHourWeight = smoothstep(-0.22, -0.06, sunDir.y) * (1.0 - smoothstep(-0.02, 0.10, sunDir.y));
     let blueHourBoost = vec3<f32>(0.04, 0.08, 0.26) * (0.45 + 0.55 * altFactor) * blueHourWeight;
     skyCol = skyCol + crimsonBelt * 0.48 + blueHourBoost * 0.55;
 
-    // Solar atmospheric halo (disk itself is added sharply in TSL sky shader)
     let sunVisible = smoothstep(-0.05, 0.04, sunDir.y);
     skyCol = skyCol + params.sunColorInt.rgb * pow(sunPosMu, 16.0) * (0.16 + 0.26 * horizonBand) * sunVisible * dayFactor;
 
-    // Lunar scattering glow at night (subtle silver rim, never blows out)
     let moonMu = max(dot(dir, moonDir), 0.0);
     let moonVisible = smoothstep(-0.05, 0.08, moonDir.y);
     skyCol = skyCol + params.moonColorInt.rgb * params.moonColorInt.w
       * (pow(moonMu, 24.0) * 0.16 + pow(moonMu, 4.0) * 0.024 * (0.5 + 0.5 * horizonBand))
       * moonVisible * nightMix;
 
-    // Subtle high-latitude northern aurora ribbon on midnight skies
     if (auroraAuto > 0.01 && dir.y > 0.02) {
       let aUv = dir.xz / max(0.22, dir.y + 0.15);
       let warp = noise2(aUv * 1.4 + vec2<f32>(time * 0.018, -time * 0.011)) * 1.6;
       let band1 = pow(max(0.0, sin(aUv.x * 2.1 + warp + time * 0.02) * 0.5 + 0.5), 5.0);
       let band2 = pow(max(0.0, cos(aUv.y * 1.7 - warp * 0.7) * 0.5 + 0.5), 6.0);
       let vertFade = smoothstep(0.04, 0.22, dir.y) * (1.0 - smoothstep(0.55, 0.90, dir.y));
+      ${epic ? `
+      // Dual-curtain EPIC Observatory aurora: emerald oxygen lower curtain -> crimson/violet upper emission
+      let warp2 = noise2(aUv * 2.3 + vec2<f32>(-time * 0.014, time * 0.016)) * 1.9;
+      let curtain2 = pow(max(0.0, sin(aUv.x * 3.1 - warp2 + time * 0.025 + 1.2) * 0.5 + 0.5), 6.0);
+      let upperMask = smoothstep(0.24, 0.52, dir.y) * (1.0 - smoothstep(0.68, 0.94, dir.y));
+      let lowCol = mix(vec3<f32>(0.05, 0.90, 0.50), vec3<f32>(0.18, 0.45, 0.98), band2);
+      let highCol = mix(vec3<f32>(0.56, 0.20, 0.92), vec3<f32>(0.88, 0.24, 0.54), band1);
+      skyCol = skyCol + lowCol * band1 * vertFade * auroraAuto * 0.88 + highCol * curtain2 * upperMask * auroraAuto * 0.62;
+      ` : `
       let aCol = mix(vec3<f32>(0.06, 0.82, 0.48), vec3<f32>(0.22, 0.40, 0.95), band2);
       skyCol = skyCol + aCol * band1 * vertFade * auroraAuto * 0.78;
+      `}
     }
 
-    // Smooth ground/ocean bounce below horizon
     if (dir.y < 0.0) {
       let oceanT = clamp(-dir.y * 3.5, 0.0, 1.0);
       let seaCol = mix(params.oceanShallowExposure.rgb, params.oceanDeepTime.rgb, oceanT);
@@ -158,15 +157,15 @@ const SKY_VIEW_WGSL = `
 
   @compute @workgroup_size(8, 8)
   fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= ${SKY_VIEW_W}u || id.y >= ${SKY_VIEW_H}u) { return; }
-    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(${SKY_VIEW_W}.0, ${SKY_VIEW_H}.0);
+    if (id.x >= ${w}u || id.y >= ${h}u) { return; }
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(${w}.0, ${h}.0);
     let dir = dirFromSkyViewUv(uv);
     let col = evalAtmosphericSky(dir);
     textureStore(skyViewOut, vec2<i32>(id.xy), vec4<f32>(col, 1.0));
   }
 `;
 
-const IBL_WGSL = `
+const buildIblWgsl = (w: number, h: number, epic: boolean) => `
   struct SkyParams {
     sunDirAlt: vec4<f32>,
     moonDirAlt: vec4<f32>,
@@ -202,15 +201,23 @@ const IBL_WGSL = `
 
   @compute @workgroup_size(8, 8)
   fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    if (id.x >= ${IBL_W}u || id.y >= ${IBL_H}u) { return; }
-    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(${IBL_W}.0, ${IBL_H}.0);
+    if (id.x >= ${w}u || id.y >= ${h}u) { return; }
+    let uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(${w}.0, ${h}.0);
     let n = dirFromEquirect(uv);
 
-    // 7-tap soft pre-filter of live Sky-View LUT for crisp glossy/metallic reflections
     let basisUp = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.y) < 0.92);
     let t = normalize(cross(basisUp, n));
     let b = cross(n, t);
     let spread = 0.24;
+    ${epic ? `
+    var acc = textureSampleLevel(skyViewIn, skySampler, skyViewUvFromDir(n), 0.0).rgb * 0.22;
+    for (var k = 0; k < 12; k++) {
+      let ang = f32(k) * 0.5235988;
+      let ring = select(spread * 0.55, spread, (k & 1) == 0);
+      let d = normalize(n + (t * cos(ang) + b * sin(ang)) * ring);
+      acc = acc + textureSampleLevel(skyViewIn, skySampler, skyViewUvFromDir(d), 0.0).rgb * 0.065;
+    }
+    ` : `
     var acc = textureSampleLevel(skyViewIn, skySampler, skyViewUvFromDir(n), 0.0).rgb * 0.34;
     acc = acc + textureSampleLevel(skyViewIn, skySampler, skyViewUvFromDir(normalize(n + t * spread)), 0.0).rgb * 0.11;
     acc = acc + textureSampleLevel(skyViewIn, skySampler, skyViewUvFromDir(normalize(n - t * spread)), 0.0).rgb * 0.11;
@@ -218,8 +225,8 @@ const IBL_WGSL = `
     acc = acc + textureSampleLevel(skyViewIn, skySampler, skyViewUvFromDir(normalize(n - b * spread)), 0.0).rgb * 0.11;
     acc = acc + textureSampleLevel(skyViewIn, skySampler, skyViewUvFromDir(normalize(n + (t + b) * (spread * 0.7))), 0.0).rgb * 0.11;
     acc = acc + textureSampleLevel(skyViewIn, skySampler, skyViewUvFromDir(normalize(n - (t + b) * (spread * 0.7))), 0.0).rgb * 0.11;
+    `}
 
-    // Add soft sun/moon specular lobe for metallic naval superstructures
     let sunDir = normalize(params.sunDirAlt.xyz);
     let moonDir = normalize(params.moonDirAlt.xyz);
     let sunLobe = pow(max(dot(n, sunDir), 0.0), 16.0) * smoothstep(-0.04, 0.08, sunDir.y) * 1.45;
@@ -230,11 +237,19 @@ const IBL_WGSL = `
   }
 `;
 
-export async function createNativeWebGpuDynamicSky(renderer: any): Promise<NativeWebGpuDynamicSky> {
+export async function createNativeWebGpuDynamicSky(
+  renderer: any,
+  options?: { epic?: boolean },
+): Promise<NativeWebGpuDynamicSky> {
   const device = renderer.backend.device;
   const usage = (globalThis as any).GPUBufferUsage;
+  const isEpic = Boolean(options?.epic);
+  const skyW = isEpic ? 384 : SKY_VIEW_W;
+  const skyH = isEpic ? 216 : SKY_VIEW_H;
+  const iblW = isEpic ? 256 : IBL_W;
+  const iblH = isEpic ? 128 : IBL_H;
 
-  const skyViewLut = new StorageTexture(SKY_VIEW_W, SKY_VIEW_H);
+  const skyViewLut = new StorageTexture(skyW, skyH);
   skyViewLut.format = RGBAFormat;
   skyViewLut.type = HalfFloatType;
   skyViewLut.minFilter = LinearFilter;
@@ -243,9 +258,9 @@ export async function createNativeWebGpuDynamicSky(renderer: any): Promise<Nativ
   skyViewLut.wrapT = ClampToEdgeWrapping;
   skyViewLut.colorSpace = NoColorSpace;
   skyViewLut.generateMipmaps = false;
-  skyViewLut.name = "Dynamic WebGPU Sky-View LUT";
+  skyViewLut.name = isEpic ? "EPIC WebGPU Sky-View LUT (384x216)" : "Dynamic WebGPU Sky-View LUT";
 
-  const iblTexture = new StorageTexture(IBL_W, IBL_H);
+  const iblTexture = new StorageTexture(iblW, iblH);
   iblTexture.format = RGBAFormat;
   iblTexture.type = HalfFloatType;
   iblTexture.minFilter = LinearFilter;
@@ -274,8 +289,8 @@ export async function createNativeWebGpuDynamicSky(renderer: any): Promise<Nativ
     usage: usage.UNIFORM | usage.COPY_DST,
   });
 
-  const skyModule = device.createShaderModule({ code: SKY_VIEW_WGSL });
-  const iblModule = device.createShaderModule({ code: IBL_WGSL });
+  const skyModule = device.createShaderModule({ code: buildSkyViewWgsl(skyW, skyH, isEpic) });
+  const iblModule = device.createShaderModule({ code: buildIblWgsl(iblW, iblH, isEpic) });
   const [skyInfo, iblInfo] = await Promise.all([
     skyModule.getCompilationInfo(),
     iblModule.getCompilationInfo(),
@@ -400,13 +415,13 @@ export async function createNativeWebGpuDynamicSky(renderer: any): Promise<Nativ
     const skyPass = encoder.beginComputePass();
     skyPass.setPipeline(skyPipeline);
     skyPass.setBindGroup(0, skyBindGroup);
-    skyPass.dispatchWorkgroups(Math.ceil(SKY_VIEW_W / 8), Math.ceil(SKY_VIEW_H / 8));
+    skyPass.dispatchWorkgroups(Math.ceil(skyW / 8), Math.ceil(skyH / 8));
     skyPass.end();
 
     const iblPass = encoder.beginComputePass();
     iblPass.setPipeline(iblPipeline);
     iblPass.setBindGroup(0, iblBindGroup);
-    iblPass.dispatchWorkgroups(Math.ceil(IBL_W / 8), Math.ceil(IBL_H / 8));
+    iblPass.dispatchWorkgroups(Math.ceil(iblW / 8), Math.ceil(iblH / 8));
     iblPass.end();
 
     device.queue.submit([encoder.finish()]);

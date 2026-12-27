@@ -23,12 +23,14 @@ export function updateRegisteredAssetDetailLods(
   root: THREE.Object3D,
   cameraPosition: THREE.Vector3,
   quality: AssetDetailQuality = "ultra",
+  distanceMultiplier = 1,
 ) {
+  const safeMult = Math.max(0.25, distanceMultiplier);
   root.traverse((object) => {
     const registration = object.userData.assetDetailLod as AssetDetailLodRegistration | undefined;
     if (!registration) return;
     object.getWorldPosition(scratchWorldPosition);
-    const distance = scratchWorldPosition.distanceTo(cameraPosition);
+    const distance = scratchWorldPosition.distanceTo(cameraPosition) / safeMult;
     let highVisible = distance < registration.nearDistance;
     let mediumVisible = registration.exclusiveTiers
       ? distance >= registration.nearDistance && distance < registration.mediumDistance

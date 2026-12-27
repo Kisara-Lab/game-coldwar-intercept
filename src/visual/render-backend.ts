@@ -18,17 +18,34 @@ export interface BootstrappedRenderer {
   readonly ultraError: string;
   readonly adapterName: string;
   readonly adapterInfo: { subgroupMinSize?: number; subgroupMaxSize?: number } | null;
+  readonly epicRiskAccepted: boolean;
+  readonly epicRiskGatePending: boolean;
+  readonly epicCapabilityWarnings: readonly string[];
+}
+
+export function isWebGpuTier(tier: GraphicsTier): boolean {
+  return tier === "webgpu-ultra" || tier === "webgpu-epic";
+}
+
+export function hasUrlEpicForceOverride(): boolean {
+  const params = new URLSearchParams(location.search);
+  for (const key of ["epicForce", "acceptEpicRisk"]) {
+    const val = params.get(key)?.toLowerCase();
+    if (val === "1" || val === "true" || val === "on") return true;
+  }
+  return false;
 }
 
 export function resolveRequestedGraphicsTier(settingsTier: GraphicsTier): GraphicsTier {
   const params = new URLSearchParams(location.search);
   const explicitTier = params.get("tier") ?? params.get("graphicsTier");
+  if (explicitTier === "webgpu-epic" || explicitTier === "epic" || explicitTier === "observatory") return "webgpu-epic";
   if (explicitTier === "webgpu-ultra" || explicitTier === "ultra") return "webgpu-ultra";
   if (explicitTier === "high-quality" || explicitTier === "high") return "high-quality";
   if (explicitTier === "standard" || explicitTier === "low") return "standard";
   const flag = params.get("webgpuUltra");
   if (flag === "on" || flag === "true" || flag === "1") return "webgpu-ultra";
-  if (flag === "off" || flag === "false" || flag === "0") return settingsTier === "webgpu-ultra" ? "high-quality" : settingsTier;
+  if (flag === "off" || flag === "false" || flag === "0") return isWebGpuTier(settingsTier) ? "high-quality" : settingsTier;
   return settingsTier;
 }
 
@@ -46,11 +63,17 @@ function replaceCanvasInPlace(canvas: HTMLCanvasElement): HTMLCanvasElement {
 export async function bootstrapRenderer(
   initialCanvas: HTMLCanvasElement,
   settingsTier: GraphicsTier,
+  options?: { epicRiskAccepted?: boolean },
 ): Promise<BootstrappedRenderer> {
   const requestedTier = resolveRequestedGraphicsTier(settingsTier);
+  const epicRiskAccepted = Boolean(options?.epicRiskAccepted || hasUrlEpicForceOverride());
+  const wantsEpic = requestedTier === "webgpu-epic";
+  const epicRiskGatePending = wantsEpic && !epicRiskAccepted;
+  const effectiveTargetTier: GraphicsTier = epicRiskGatePending ? "webgpu-ultra" : requestedTier;
+  const epicCapabilityWarnings: string[] = [];
   const displayPixelRatio = Math.min(devicePixelRatio, 2);
 
-  if (requestedTier === "webgpu-ultra") {
+  if (isWebGpuTier(effectiveTargetTier)) {
     const gpu = (navigator as Navigator & { gpu?: any }).gpu;
     if (!gpu) {
       const webglRenderer = createWebGlRenderer(initialCanvas, displayPixelRatio);
@@ -66,6 +89,9 @@ export async function bootstrapRenderer(
         ultraError: "WebGPU is unavailable in this browser",
         adapterName: "",
         adapterInfo: null,
+        epicRiskAccepted,
+        epicRiskGatePending,
+        epicCapabilityWarnings: wantsEpic ? ["WEBGPU_UNAVAILABLE"] : [],
       };
     }
 
@@ -73,6 +99,9 @@ export async function bootstrapRenderer(
     try {
       adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
       if (!adapter) adapter = await gpu.requestAdapter();
+      if (!adapter && wantsEpic && epicRiskAccepted) {
+        adapter = await gpu.requestAdapter({ forceFallbackAdapter: true });
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const webglRenderer = createWebGlRenderer(initialCanvas, displayPixelRatio);
@@ -88,6 +117,9 @@ export async function bootstrapRenderer(
         ultraError: `WebGPU adapter request failed: ${message}`,
         adapterName: "",
         adapterInfo: null,
+        epicRiskAccepted,
+        epicRiskGatePending,
+        epicCapabilityWarnings: wantsEpic ? ["ADAPTER_REQUEST_FAILED"] : [],
       };
     }
 
@@ -105,6 +137,9 @@ export async function bootstrapRenderer(
         ultraError: "No WebGPU adapter was found",
         adapterName: "",
         adapterInfo: null,
+        epicRiskAccepted,
+        epicRiskGatePending,
+        epicCapabilityWarnings: wantsEpic ? ["NO_WEBGPU_ADAPTER"] : [],
       };
     }
 
@@ -112,10 +147,44 @@ export async function bootstrapRenderer(
     let adapterInfo: { subgroupMinSize?: number; subgroupMaxSize?: number } | null = null;
     try {
       const info = (adapter as unknown as {
-        info?: { vendor?: string; architecture?: string; description?: string; subgroupMinSize?: number; subgroupMaxSize?: number };
+        info?: {
+          vendor?: string;
+          architecture?: string;
+          description?: string;
+          isFallbackAdapter?: boolean;
+          subgroupMinSize?: number;
+          subgroupMaxSize?: number;
+        };
       }).info;
       adapterName = info?.description || [info?.vendor, info?.architecture].filter(Boolean).join(" ") || "WebGPU Adapter";
       adapterInfo = info ? { subgroupMinSize: info.subgroupMinSize, subgroupMaxSize: info.subgroupMaxSize } : null;
+      if (wantsEpic) {
+        const isFallback = Boolean(info?.isFallbackAdapter || (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter);
+        if (isFallback || /swiftshader|llvmpipe|warp|software/i.test(adapterName)) {
+          epicCapabilityWarnings.push("FALLBACK_SOFTWARE_ADAPTER");
+        }
+        const features = adapter.features as { has?: (name: string) => boolean } | undefined;
+        if (features?.has) {
+          if (!features.has("shader-f16")) epicCapabilityWarnings.push("NO_SHADER_F16");
+          if (!features.has("subgroups")) epicCapabilityWarnings.push("NO_SUBGROUPS");
+        }
+        const limits = adapter.limits as {
+          maxTextureDimension2D?: number;
+          maxTextureArrayLayers?: number;
+          maxStorageBufferBindingSize?: number;
+        } | undefined;
+        if (limits) {
+          if (Number(limits.maxTextureDimension2D ?? 0) < 4096) {
+            epicCapabilityWarnings.push("LOW_MAX_TEXTURE_2D(<4096)");
+          }
+          if (Number(limits.maxTextureArrayLayers ?? 0) < 16) {
+            epicCapabilityWarnings.push("LOW_ARRAY_LAYERS(<16)");
+          }
+          if (Number(limits.maxStorageBufferBindingSize ?? 0) < 128 * 1024 * 1024) {
+            epicCapabilityWarnings.push("LOW_STORAGE_BINDING(<128MB)");
+          }
+        }
+      }
     } catch {
       adapterName = "WebGPU Adapter";
     }
@@ -147,11 +216,14 @@ export async function bootstrapRenderer(
         webgpuRenderer,
         renderer: webgpuRenderer,
         requestedTier,
-        activeTier: "webgpu-ultra",
+        activeTier: effectiveTargetTier,
         ultraStatus: "active",
         ultraError: "",
         adapterName,
         adapterInfo,
+        epicRiskAccepted,
+        epicRiskGatePending,
+        epicCapabilityWarnings,
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -171,6 +243,9 @@ export async function bootstrapRenderer(
         ultraError: message,
         adapterName,
         adapterInfo,
+        epicRiskAccepted,
+        epicRiskGatePending,
+        epicCapabilityWarnings,
       };
     }
   }
@@ -188,6 +263,9 @@ export async function bootstrapRenderer(
     ultraError: "",
     adapterName: "",
     adapterInfo: null,
+    epicRiskAccepted,
+    epicRiskGatePending: false,
+    epicCapabilityWarnings: [],
   };
 }
 
@@ -210,6 +288,7 @@ export function showRendererReloadPrompt(targetTier: GraphicsTier, isZh: boolean
   const banner = document.createElement("div");
   banner.id = "rendererReloadBanner";
   banner.setAttribute("role", "status");
+  const isEpic = targetTier === "webgpu-epic";
   banner.style.cssText = [
     "position:fixed",
     "left:50%",
@@ -220,18 +299,20 @@ export function showRendererReloadPrompt(targetTier: GraphicsTier, isZh: boolean
     "align-items:center",
     "gap:12px",
     "padding:10px 14px",
-    "background:rgba(7,18,30,0.94)",
-    "border:1px solid rgba(94,218,255,0.55)",
+    isEpic ? "background:rgba(20,14,6,0.96)" : "background:rgba(7,18,30,0.94)",
+    isEpic ? "border:1px solid rgba(255,210,122,0.72)" : "border:1px solid rgba(94,218,255,0.55)",
     "box-shadow:0 12px 32px rgba(0,0,0,0.45)",
-    "color:#d8f1ff",
+    isEpic ? "color:#ffe8b8" : "color:#d8f1ff",
     "font:12px/1.4 'IBM Plex Mono',monospace",
     "backdrop-filter:blur(8px)",
   ].join(";");
-  const tierLabel = targetTier === "webgpu-ultra"
-    ? "NATIVE WEBGPU ULTRA"
-    : targetTier === "high-quality"
-      ? "WEBGL2 HIGH QUALITY"
-      : "WEBGL2 STANDARD";
+  const tierLabel = isEpic
+    ? "EPIC • NORTH ATLANTIC OBSERVATORY"
+    : targetTier === "webgpu-ultra"
+      ? "NATIVE WEBGPU ULTRA"
+      : targetTier === "high-quality"
+        ? "WEBGL2 HIGH QUALITY"
+        : "WEBGL2 STANDARD";
   const text = document.createElement("span");
   text.textContent = isZh
     ? `切换至 ${tierLabel} 需要重载页面以初始化对应渲染后端。`
@@ -240,12 +321,16 @@ export function showRendererReloadPrompt(targetTier: GraphicsTier, isZh: boolean
   reloadBtn.type = "button";
   reloadBtn.id = "rendererReloadConfirm";
   reloadBtn.textContent = isZh ? "立即重载切换" : "RELOAD NOW";
-  reloadBtn.style.cssText = "padding:6px 12px;border:1px solid #5edaff;background:#123c58;color:#e9f8ff;cursor:pointer;font:inherit;";
+  reloadBtn.style.cssText = isEpic
+    ? "padding:6px 12px;border:1px solid #ffd88a;background:#4a3510;color:#fff2d1;cursor:pointer;font:inherit;"
+    : "padding:6px 12px;border:1px solid #5edaff;background:#123c58;color:#e9f8ff;cursor:pointer;font:inherit;";
   reloadBtn.onclick = () => {
     const url = new URL(location.href);
     url.searchParams.delete("tier");
     url.searchParams.delete("graphicsTier");
     url.searchParams.delete("webgpuUltra");
+    url.searchParams.delete("epicForce");
+    url.searchParams.delete("acceptEpicRisk");
     location.assign(url.toString());
   };
   const laterBtn = document.createElement("button");

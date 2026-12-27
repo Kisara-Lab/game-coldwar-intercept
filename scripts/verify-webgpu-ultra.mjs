@@ -7,40 +7,61 @@ const browser = await chromium.launch({
 });
 const page = await browser.newPage({ viewport: { width: 1120, height: 700 } });
 const errors = [];
-page.on("console", message => { if (message.type() === "error") errors.push(message.text()); });
-page.on("pageerror", error => errors.push(error.message));
+page.on("console", (message) => { if (message.type() === "error") errors.push(message.text()); });
+page.on("pageerror", (error) => errors.push(error.message));
 
 try {
-  await page.goto(process.env.APP_URL ?? "http://127.0.0.1:5173/", { waitUntil: "domcontentloaded", timeout: 15_000 });
-  await page.locator("#sbWebGpuUltra").check();
-  await page.locator("#sbStartPureAir").click();
+  const base = process.env.APP_URL ?? "http://127.0.0.1:5173/";
+  const sep = base.includes("?") ? "&" : "?";
+  await page.goto(`${base}${sep}tier=webgpu-ultra`, { waitUntil: "domcontentloaded", timeout: 20_000 });
   await page.waitForFunction(() => {
     const status = document.querySelector("#scene")?.dataset.webGpuUltraStatus;
     return status === "active" || status === "unsupported" || status === "failed";
-  }, null, { timeout: 15_000 });
+  }, null, { timeout: 20_000 });
+  await page.locator("#sbStartPureAir").click();
   await page.waitForFunction(() => document.querySelector("#scene")?.dataset.highQualityEnvironment === "true", null, { timeout: 15_000 });
-  const result = await page.locator("#scene").evaluate(canvas => ({
+  const result = await page.locator("#scene").evaluate((canvas) => ({
     requested: canvas.dataset.webGpuUltraRequested,
     status: canvas.dataset.webGpuUltraStatus,
     backend: canvas.dataset.webGpuUltraBackend,
     detail: canvas.dataset.webGpuUltraCloudDetail,
-    scatter: canvas.dataset.webGpuUltraScatter,
-    depth: canvas.dataset.webGpuUltraDepth,
     volume: canvas.dataset.webGpuUltraCloudVolume,
+    depth: canvas.dataset.webGpuUltraDepth,
     temporal: canvas.dataset.webGpuUltraTemporal,
-    cloudShadows: canvas.dataset.webGpuUltraCloudShadows,
+    lighting: canvas.dataset.webGpuUltraLighting,
     froxel: canvas.dataset.webGpuUltraFroxel,
-    reprojection: canvas.dataset.webGpuUltraReprojection,
-    velocity: canvas.dataset.webGpuUltraVelocity,
+    hiz: canvas.dataset.webGpuUltraHiZ,
+    ocean: canvas.dataset.webGpuUltraOcean,
+    atmosphere: canvas.dataset.webGpuUltraAtmosphere,
     adapter: canvas.dataset.webGpuUltraAdapter,
     error: canvas.dataset.webGpuUltraError,
     highQuality: canvas.dataset.highQualityEnvironment,
   }));
   result.errors = errors;
   console.log(JSON.stringify(result, null, 2));
-  const validActive = result.status === "active" && result.backend === "WEBGL2_WEBGPU_COMPUTE" && result.detail === "COMPUTE_FBM_128" && result.scatter === "COMPUTE_SCATTER_ATLAS_128" && result.depth === "GTAO_DEPTH_RECONSTRUCTED" && result.volume === "COMPUTE_VOLUME_64X32X64" && result.temporal === "TAAU_FULL_SCENE_0.85X" && result.cloudShadows === "VOLUME_PROJECTED_3_LAYER" && result.froxel === "FROXEL_80X45X32_DYNAMIC_8" && result.reprojection === "TAA_VELOCITY_DEPTH_CLAMP" && result.velocity === "OBJECT_PREVIOUS_MVP_RG16F";
-  const validFallback = ["unsupported", "failed"].includes(result.status) && result.backend === "WEBGL2" && result.detail === "OFF" && result.scatter === "OFF" && result.depth === "OFF" && result.volume === "OFF" && result.temporal === "OFF" && result.cloudShadows === "OFF" && result.froxel === "OFF" && result.reprojection === "OFF" && result.velocity === "OFF" && Boolean(result.error);
-  if (errors.length || result.requested !== "true" || result.highQuality !== "true" || (!validActive && !validFallback)) process.exitCode = 1;
+  const validActive =
+    result.status === "active" &&
+    result.backend === "WEBGPU_NATIVE" &&
+    result.detail === "STORAGE_FBM_128_ZERO_READBACK" &&
+    result.volume === "STORAGE3D_64X32X64_ZERO_READBACK" &&
+    result.depth === "OPAQUE_LAYER_DEPTH_NATIVE" &&
+    /^NATIVE_TRAA_1\.00?X$/.test(result.temporal ?? "") &&
+    result.lighting === "NATIVE_CLUSTERED_LIGHTING" &&
+    result.froxel === "STORAGE3D_120X68X48_24_LIGHT" &&
+    result.hiz === "MIN_MAX_DEPTH_STORAGE_ZERO_READBACK";
+  const validFallback =
+    ["unsupported", "failed"].includes(result.status) &&
+    result.backend === "WEBGL2" &&
+    result.detail === "OFF" &&
+    result.volume === "OFF" &&
+    result.depth === "OFF" &&
+    result.temporal === "OFF" &&
+    result.froxel === "OFF" &&
+    result.hiz === "OFF" &&
+    Boolean(result.error);
+  if (errors.length || result.requested !== "true" || result.highQuality !== "true" || (!validActive && !validFallback)) {
+    process.exitCode = 1;
+  }
 } finally {
   await browser.close();
 }

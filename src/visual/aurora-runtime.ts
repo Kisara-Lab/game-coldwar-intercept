@@ -21,7 +21,8 @@ export interface AuroraRuntime {
 
 interface AuroraRuntimeOptions {
   scene: THREE.Scene;
-  renderer: THREE.WebGLRenderer;
+  renderer: THREE.WebGLRenderer | any;
+  nativeWebGpu?: boolean;
   highQualityEnvironment: HighQualityEnvironment;
   ocean: OceanSurface;
   ambientSky: THREE.HemisphereLight;
@@ -34,7 +35,7 @@ interface AuroraRuntimeOptions {
 }
 
 export function createAuroraRuntime(options: AuroraRuntimeOptions): AuroraRuntime {
-  const environment = createAuroraEnvironment();
+  const environment = createAuroraEnvironment({ nativeWebGpu: options.nativeWebGpu });
   options.scene.add(environment.object);
   const field = document.createElement("label");
   field.className = "sandbox-toggle aurora-toggle";

@@ -21,23 +21,14 @@ import {
   WebGPURenderer,
 } from "three/webgpu";
 import { Fn, If, Loop, cameraPosition, color, cross, dot, exp, float, fract, instanceIndex, int, metalness, mix, mrt, mul, normalView, normalWorld, normalize, output, pass, perspectiveDepthToViewZ, positionLocal, positionWorld, positionWorldDirection, pow, screenUV, smoothstep, storage, texture, texture3D, uniform, uv, vec2, vec3, vec4, velocity } from "three/tsl";
-import { TiledLighting } from "three/addons/lighting/TiledLighting.js";
+import { ClusteredLighting } from "three/addons/lighting/ClusteredLighting.js";
 import { ao } from "three/addons/tsl/display/GTAONode.js";
 import { ssr } from "three/addons/tsl/display/SSRNode.js";
-import { traaPass } from "three/addons/tsl/display/TRAAPassNode.js";
+import { traa } from "three/addons/tsl/display/TRAANode.js";
 import { createWebGpuOceanSpectrum } from "./webgpu-ocean-spectrum";
 import { createWebGpuAtmosphereLuts } from "./webgpu-atmosphere-luts";
 import { createWebGpuHiZRuntime, type WebGpuHiZRuntime } from "./webgpu-hiz";
 import { createWebGpuFroxelVolume } from "./webgpu-froxel-volume";
-
-class StableTiledLighting extends TiledLighting {
-  createNode(lights: any[] = []) {
-    const node = super.createNode(lights) as any;
-    const originalCacheKey = node.customCacheKey.bind(node);
-    node.customCacheKey = () => node._compute ? originalCacheKey() : `tiled-init-${node.maxLights}-${node.tileSize}`;
-    return node;
-  }
-}
 
 const canvas = document.querySelector("#webgpu-lab") as HTMLCanvasElement;
 const status = document.querySelector("#status") as HTMLElement;
@@ -60,8 +51,8 @@ async function startWebGpuLab() {
       camera.position.set(34, 8.5, 38);
       camera.lookAt(0, 2.5, 0);
     }
-    const renderer = new WebGPURenderer({ canvas, antialias: true });
-    renderer.lighting = new StableTiledLighting();
+    const renderer = new WebGPURenderer({ canvas, antialias: false });
+    renderer.lighting = new ClusteredLighting(1024, 32, 24, 64);
     renderer.toneMapping = ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.05;
     renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
@@ -225,7 +216,7 @@ if (ssrTest) {
   hullMaterial.metalness = 0;
   (deck.material as MeshStandardNodeMaterial).metalness = 0;
 }
-seaMaterial.emissiveNode = mul(seaMaterial.colorNode, 0.26);
+seaMaterial.emissiveNode = mul(vec3(0.08, 0.14, 0.16), 0.26);
 const sea = new Mesh(new PlaneGeometry(420, 420, 256, 256), seaMaterial);
 sea.rotation.x = -Math.PI / 2;
 scene.add(sea);
@@ -234,14 +225,14 @@ const particleCount = 32768;
 const positionAttribute = new StorageBufferAttribute(particleCount, 3);
 const velocityAttribute = new StorageBufferAttribute(particleCount, 3);
 const ageAttribute = new StorageBufferAttribute(particleCount, 1);
-const positions = storage(positionAttribute, "vec3", particleCount);
-const velocities = storage(velocityAttribute, "vec3", particleCount);
-const ages = storage(ageAttribute, "float", particleCount);
+const positions = storage(positionAttribute, "vec3");
+const velocities = storage(velocityAttribute, "vec3");
+const ages = storage(ageAttribute, "float");
 const deltaTime = uniform(1 / 60);
 const initializeParticles = Fn(() => {
   const index = float(instanceIndex);
   const angle = index.mul(2.399963).mod(6.283185);
-  const spread = fract(index.mul(0.618034)).pow(1.7);
+  const spread = pow(fract(index.mul(0.618034)), 1.7);
   const phase = fract(index.mul(0.754877));
   const launchSpeed = mix(float(6.5), float(12), fract(index.mul(0.414214)));
   const radialSpeed = mix(float(0.45), float(3.8), spread);
@@ -263,7 +254,7 @@ const updateParticles = Fn(() => {
   position.addAssign(velocity.mul(deltaTime));
   If(age.greaterThan(1.55), () => {
     const angle = index.mul(2.399963).add(simulationTime.mul(0.21)).mod(6.283185);
-    const spread = fract(index.mul(0.618034)).pow(1.7);
+    const spread = pow(fract(index.mul(0.618034)), 1.7);
     const radialSpeed = mix(float(0.45), float(3.8), spread);
     const launchSpeed = mix(float(6.5), float(12), fract(index.mul(0.414214)));
     position.assign(vec3(18, 0.12, -12));
@@ -281,11 +272,15 @@ const particles = new Points(particleGeometry, particleMaterial);
 particles.frustumCulled = false;
 scene.add(particles);
 await renderer.computeAsync(initializeParticles);
-const temporalPass = traaPass(scene, camera);
-temporalPass.setMRT(mrt({ output, velocity }));
 const traaEnabled = query.get("traa") !== "off";
 const baselinePass = pass(scene, camera);
-baselinePass.setMRT(mrt({ output, normal: normalView, metalness }));
+baselinePass.setMRT(mrt({ output, normal: normalView, metalness, velocity }));
+const temporalNode = traa(
+  baselinePass.getTextureNode("output"),
+  baselinePass.getTextureNode("depth"),
+  baselinePass.getTextureNode("velocity"),
+  camera,
+);
 const gtaoMode = query.get("gtao") ?? "on";
 const gtaoEnabled = gtaoMode !== "off";
 const geometryPass = pass(scene, camera);
@@ -298,28 +293,178 @@ gtaoPass.resolutionScale = 0.5;
 gtaoPass.samples.value = 16;
 gtaoPass.radius.value = 1.8;
 gtaoPass.thickness.value = 1.6;
-gtaoPass.distanceExponent.value = 1.5;
-gtaoPass.distanceFallOff.value = 0.92;
 gtaoPass.scale.value = 2.1;
 const postProcessing = new PostProcessing(renderer);
 const boundedAo = gtaoPass.getTextureNode().mul(0.32).add(0.68);
-const colorPass = traaEnabled ? temporalPass : baselinePass;
+const colorPass = traaEnabled ? temporalNode : baselinePass.getTextureNode("output");
 const ssrMode = query.get("ssr") ?? "off";
 const hizMode = query.get("hiz") ?? "off";
-const hizEnabled = hizMode === "on" || hizMode === "depth-debug" || hizMode === "range-debug";
-let hizRuntime: WebGpuHiZRuntime | null = hizEnabled ? await createWebGpuHiZRuntime(renderer, canvas.width, canvas.height, camera.near, camera.far) : null;
+const mdiMode = query.get("mdi") === "on";
+const mdiCount = Math.max(16, Math.min(4096, Number(query.get("mdiCount") ?? 256) || 256));
+const hizEnabled = mdiMode || hizMode === "on" || hizMode === "depth-debug" || hizMode === "range-debug";
+let hizRuntime: WebGpuHiZRuntime | null = hizEnabled ? await createWebGpuHiZRuntime(renderer, canvas.width, canvas.height, camera.near, camera.far, { enableSubgroups: true }) : null;
 const hizTexture = hizRuntime ? texture(hizRuntime.texture) : null;
+
+// Experimental GPU-Driven Hi-Z + Frustum Culling benchmark (?mdi=on)
+let mdiCullRuntime: {
+  run(viewProj: Float32Array, hizGpuView: any): void;
+  readStats(): Promise<{ visible: number; ms: number }>;
+  dispose(): void;
+} | null = null;
+const mdiSupported = Boolean(device.features?.has?.("chromium-experimental-multi-draw-indirect"));
+const mdiSubgroups = Boolean(device.features?.has?.("subgroups"));
+if (mdiMode && hizRuntime) {
+  const usage = (globalThis as any).GPUBufferUsage;
+  const mapMode = (globalThis as any).GPUMapMode;
+  const spheres = new Float32Array(mdiCount * 4);
+  for (let i = 0; i < mdiCount; i++) {
+    const gx = (i % 16) - 8;
+    const gz = Math.floor(i / 16) - 8;
+    // Place fleet across both near visible, behind hull occluded, and behind camera frustum zones.
+    spheres[i * 4] = gx * 9.5;
+    spheres[i * 4 + 1] = 2.0 + (i % 3) * 0.8;
+    spheres[i * 4 + 2] = gz * 9.5;
+    spheres[i * 4 + 3] = 3.2;
+  }
+  const sphereBuffer = device.createBuffer({ size: spheres.byteLength, usage: usage.STORAGE | usage.COPY_DST });
+  device.queue.writeBuffer(sphereBuffer, 0, spheres);
+  const visibleBuffer = device.createBuffer({ size: mdiCount * 4, usage: usage.STORAGE });
+  const indirectBuffer = device.createBuffer({ size: 16, usage: usage.STORAGE | usage.COPY_DST | usage.COPY_SRC });
+  const uniformBuffer = device.createBuffer({ size: 80, usage: usage.UNIFORM | usage.COPY_DST });
+  const readBuffer = device.createBuffer({ size: 16, usage: usage.COPY_DST | usage.MAP_READ });
+  const hasTq = Boolean(device.features?.has?.("timestamp-query"));
+  const qs = hasTq ? device.createQuerySet({ type: "timestamp", count: 2 }) : null;
+  const qsResolve = hasTq ? device.createBuffer({ size: 16, usage: usage.QUERY_RESOLVE | usage.COPY_SRC }) : null;
+  const qsRead = hasTq ? device.createBuffer({ size: 16, usage: usage.COPY_DST | usage.MAP_READ }) : null;
+
+  const cullShader = device.createShaderModule({
+    code: `
+      ${mdiSubgroups ? "enable subgroups;" : ""}
+      struct Params { viewProj: mat4x4<f32>, info: vec4<f32> };
+      struct Indirect { count: atomic<u32>, inst: u32, first: u32, base: u32 };
+      @group(0) @binding(0) var<storage, read> spheres: array<vec4<f32>>;
+      @group(0) @binding(1) var<storage, read_write> visibleIds: array<u32>;
+      @group(0) @binding(2) var<storage, read_write> indirect: Indirect;
+      @group(0) @binding(3) var<uniform> params: Params;
+      @group(0) @binding(4) var hizTex: texture_2d<f32>;
+
+      @compute @workgroup_size(64)
+      fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+        let total = u32(params.info.x);
+        var visible = 0u;
+        if (id.x < total) {
+          let s = spheres[id.x];
+          let clip = params.viewProj * vec4<f32>(s.xyz, 1.0);
+          if (clip.w > 0.1) {
+            let ndc = clip.xyz / clip.w;
+            let margin = s.w / max(clip.w, 1.0) * 2.0;
+            let inFrustum = abs(ndc.x) <= 1.0 + margin && abs(ndc.y) <= 1.0 + margin && ndc.z >= 0.0 && ndc.z <= 1.0;
+            if (inFrustum) {
+              let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+              let mipDim = textureDimensions(hizTex, 2);
+              let coord = clamp(vec2<i32>(uv * vec2<f32>(mipDim)), vec2<i32>(0), vec2<i32>(mipDim) - vec2<i32>(1));
+              let hizRange = textureLoad(hizTex, coord, 2).rg;
+              let nearDist = clip.w - s.w;
+              // Occluded only if sphere near face is strictly behind conservative max depth.
+              if (hizRange.y <= 0.001 || nearDist <= hizRange.y + 4.0) {
+                visible = 1u;
+              }
+            }
+          }
+        }
+        ${mdiSubgroups ? `
+        let sgOff = subgroupExclusiveAdd(visible);
+        let sgCnt = subgroupAdd(visible);
+        var sgBase = 0u;
+        if (subgroupElect() && sgCnt > 0u) {
+          sgBase = atomicAdd(&indirect.count, sgCnt);
+        }
+        sgBase = subgroupBroadcastFirst(sgBase);
+        if (visible == 1u) {
+          visibleIds[sgBase + sgOff] = id.x;
+        }
+        ` : `
+        if (visible == 1u) {
+          let slot = atomicAdd(&indirect.count, 1u);
+          visibleIds[slot] = id.x;
+        }
+        `}
+      }
+    `,
+  });
+  const cullPipeline = device.createComputePipeline({ layout: "auto", compute: { module: cullShader, entryPoint: "main" } });
+  const resetArgs = new Uint32Array([0, 1, 0, 0]);
+  const paramsData = new Float32Array(20);
+  let lastCullMs = 0;
+
+  mdiCullRuntime = {
+    run(viewProj, hizGpuView) {
+      paramsData.set(viewProj, 0);
+      paramsData.set([mdiCount, 0, 0, 0], 16);
+      device.queue.writeBuffer(uniformBuffer, 0, paramsData);
+      device.queue.writeBuffer(indirectBuffer, 0, resetArgs);
+      const bg = device.createBindGroup({
+        layout: cullPipeline.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: { buffer: sphereBuffer } },
+          { binding: 1, resource: { buffer: visibleBuffer } },
+          { binding: 2, resource: { buffer: indirectBuffer } },
+          { binding: 3, resource: { buffer: uniformBuffer } },
+          { binding: 4, resource: hizGpuView },
+        ],
+      });
+      const enc = device.createCommandEncoder();
+      const pass = enc.beginComputePass(qs ? {
+        timestampWrites: { querySet: qs, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
+      } : undefined);
+      pass.setPipeline(cullPipeline);
+      pass.setBindGroup(0, bg);
+      pass.dispatchWorkgroups(Math.ceil(mdiCount / 64));
+      pass.end();
+      if (qs && qsResolve && qsRead) {
+        enc.resolveQuerySet(qs, 0, 2, qsResolve, 0);
+        enc.copyBufferToBuffer(qsResolve, 0, qsRead, 0, 16);
+      }
+      device.queue.submit([enc.finish()]);
+    },
+    async readStats() {
+      const enc = device.createCommandEncoder();
+      enc.copyBufferToBuffer(indirectBuffer, 0, readBuffer, 0, 16);
+      device.queue.submit([enc.finish()]);
+      await readBuffer.mapAsync(mapMode.READ);
+      const visible = new Uint32Array(readBuffer.getMappedRange())[0];
+      readBuffer.unmap();
+      if (qsRead) {
+        try {
+          await qsRead.mapAsync(mapMode.READ);
+          const ts = new BigUint64Array(qsRead.getMappedRange());
+          if (ts[1] >= ts[0] && ts[0] > 0n) lastCullMs = Number(ts[1] - ts[0]) / 1_000_000;
+          qsRead.unmap();
+        } catch { /* ignore */ }
+      }
+      return { visible, ms: lastCullMs };
+    },
+    dispose() {
+      sphereBuffer.destroy();
+      visibleBuffer.destroy();
+      indirectBuffer.destroy();
+      uniformBuffer.destroy();
+      readBuffer.destroy();
+      qs?.destroy();
+      qsResolve?.destroy();
+      qsRead?.destroy();
+    },
+  };
+}
 const ssrPass = ssr(
   baselinePass.getTextureNode("output"),
   baselinePass.getTextureNode("depth"),
-  baselinePass.getTextureNode("normal"),
-  baselinePass.getTextureNode("metalness"),
-  camera,
+  baselinePass.getTextureNode("normal").rgb,
+  { metalnessNode: baselinePass.getTextureNode("metalness").r, camera },
 );
 ssrPass.resolutionScale = 0.5;
 ssrPass.maxDistance.value = 36;
 ssrPass.thickness.value = 0.45;
-ssrPass.opacity.value = 0.72;
 const ssrTexture = ssrPass.getTextureNode();
 const baseComposite = gtaoEnabled ? colorPass.mul(boundedAo) : colorPass;
 const froxelComposite = froxelVolume ? Fn(() => {
@@ -389,6 +534,10 @@ canvas.dataset.ssr = ssrMode === "debug" ? "DEBUG_FIXED_STEP_OUTPUT" : ssrMode =
 canvas.dataset.hiz = hizRuntime ? `MIN_MAX_DEPTH_COMPUTE_${hizRuntime.levels}_LEVEL` : "OFF";
 canvas.dataset.hizSpace = hizRuntime ? `LINEAR_VIEW_DISTANCE_${camera.near}_${camera.far}` : "OFF";
 canvas.dataset.hizConsumer = hizTexture ? "TSL_ZERO_READBACK_MIP_SAMPLING" : "NONE";
+canvas.dataset.mdiMode = mdiMode ? (mdiSupported ? "EXPERIMENTAL_MDI_HIZ_CULL" : "INDIRECT_FALLBACK_HIZ_CULL") : "OFF";
+canvas.dataset.mdiSupported = String(mdiSupported);
+canvas.dataset.mdiSubgroups = String(mdiSubgroups);
+canvas.dataset.mdiTotalInstances = mdiMode ? String(mdiCount) : "0";
 canvas.dataset.depthOcclusion = "SHARED_RENDERER_DEPTH";
 canvas.dataset.tslOcean = "FFT_JACOBIAN_KELVIN_WAKE_SPLASH_RING";
 canvas.dataset.splashInput = "LOCAL_EVENT_DISPLACEMENT_FOAM";
@@ -424,6 +573,19 @@ status.textContent = `WEBGPU NATIVE\nFFT OCEAN + BRUNETON SKY\nSTORAGE PARTICLES
             hizRuntime.update(sourceDepth, sourceDepth.sampleCount);
             hizUpdates++;
             canvas.dataset.hizUpdates = String(hizUpdates);
+            if (mdiCullRuntime && hizUpdates === 3) {
+              camera.updateMatrixWorld();
+              const vp = camera.projectionMatrix.clone().multiply(camera.matrixWorldInverse);
+              const hizGpuTex = (renderer.backend as any).get(hizRuntime.texture)?.texture;
+              if (hizGpuTex) {
+                mdiCullRuntime.run(new Float32Array(vp.elements), hizGpuTex.createView());
+                void mdiCullRuntime.readStats().then(({ visible, ms }) => {
+                  canvas.dataset.mdiVisibleInstances = String(visible);
+                  canvas.dataset.mdiCulledRatio = (((mdiCount - visible) / mdiCount) * 100).toFixed(1);
+                  canvas.dataset.mdiCullMs = ms.toFixed(4);
+                });
+              }
+            }
             if (hizUpdates === 2 && !hizReadbackPending) {
               hizReadbackPending = true;
               void Promise.all([hizRuntime.readLastRange(), hizRuntime.readBaseCenter()]).then(([range, center]) => {

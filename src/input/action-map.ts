@@ -15,6 +15,7 @@ export interface ActionMapOptions {
   onCycleNetwork: (shiftKey: boolean) => void;
   onCycleTarget: (direction: -1 | 1) => void;
   onLaunchSam: () => void;
+  onToggleGpuProfiler?: () => void;
   onPick: (clientX: number, clientY: number) => void;
 }
 
@@ -75,6 +76,12 @@ export function createActionMap(options: ActionMapOptions): { dispose(): void } 
       if (keyLower === "n" && !event.ctrlKey && !event.metaKey && !event.altKey) {
         if (options.isBlockingModalOpen()) return;
         options.onCycleNetwork(event.shiftKey);
+        return;
+      }
+
+      if (keyLower === "p" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (options.isBlockingModalOpen()) return;
+        options.onToggleGpuProfiler?.();
         return;
       }
 

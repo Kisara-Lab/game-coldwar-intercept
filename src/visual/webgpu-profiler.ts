@@ -1,0 +1,341 @@
+import { GPUTimer, type WebGPURenderer } from "three/webgpu";
+import type { UpscalerMode } from "../ui/settings";
+import type { WebGpuComputeFeatures } from "./webgpu-features";
+
+export interface GpuTimestampPassHook {
+  readonly querySet: any;
+  readonly beginIndex: number;
+  readonly endIndex: number;
+  commit(encoder: any): void;
+}
+
+export interface GpuProfilerSnapshot {
+  frameMs: number;
+  particlesPhysicsMs: number;
+  particlesCompactMs: number;
+  froxelMs: number;
+  hizMs: number;
+  fps: number;
+  sampleCount: number;
+}
+
+export interface WebGpuProfiler {
+  readonly supported: boolean;
+  readonly renderTimer: GPUTimer | null;
+  readonly particlesTimer: GPUTimer | null;
+  readonly snapshot: GpuProfilerSnapshot;
+  createPassTimer(label: "froxel" | "hiz" | "particlesCompact"): GpuTimestampPassHook | null;
+  recordRenderMs(ms: number): void;
+  recordParticlesPhysicsMs(ms: number): void;
+  recordFpsTick(nowMs: number): void;
+  toggleOverlay(): void;
+  setOverlayVisible(visible: boolean): void;
+  isOverlayVisible(): boolean;
+  updateHud(meta: {
+    upscaler: UpscalerMode;
+    internalScale: number;
+    ssgiEnabled: boolean;
+    ssgiSupported: boolean;
+    tileShadowEnabled: boolean;
+    shadowResolution: string;
+    features: WebGpuComputeFeatures;
+    adapterName: string;
+    indirectParticlesActive: number;
+    indirectEnabled: boolean;
+    bundleGroupActive: boolean;
+    bundleGroupVersion: number;
+    onSelectUpscaler: (mode: UpscalerMode) => void;
+    onToggleSsgi?: () => void;
+    onToggleTileShadow?: () => void;
+  }): void;
+  dispose(): void;
+}
+
+const SLOTS = 3; // Ring buffer slots for zero-stall async timestamp readback
+const QUERY_PAIRS_PER_SLOT = 4; // froxel, hiz, particlesCompact, spare
+const QUERIES_PER_SLOT = QUERY_PAIRS_PER_SLOT * 2;
+const RESOLVE_STRIDE_BYTES = 256; // WebGPU spec requires resolveQuerySet destinationOffset aligned to 256 bytes
+const LABEL_PAIR: Record<"froxel" | "hiz" | "particlesCompact", number> = {
+  froxel: 0,
+  hiz: 1,
+  particlesCompact: 2,
+};
+
+function ema(prev: number, next: number, alpha = 0.16): number {
+  if (!Number.isFinite(next) || next < 0 || next > 1000) return prev;
+  return prev === 0 ? next : prev * (1 - alpha) + next * alpha;
+}
+
+export function createWebGpuProfiler(
+  renderer: WebGPURenderer,
+  features: WebGpuComputeFeatures,
+): WebGpuProfiler {
+  const device = (renderer.backend as unknown as { device?: any }).device;
+  const supported = Boolean(features.timestampQueryEnabled && device);
+  const renderTimer = supported ? new GPUTimer(renderer) : null;
+  const particlesTimer = supported ? new GPUTimer(renderer) : null;
+
+  const usage = (globalThis as any).GPUBufferUsage;
+  const mapMode = (globalThis as any).GPUMapMode;
+
+  const slots: Array<{
+    querySet: any;
+    resolveBuffer: any;
+    readBuffer: any;
+    inFlight: boolean;
+    dirty: boolean;
+    usedPairs: Set<number>;
+  }> = [];
+
+  if (supported && usage && mapMode) {
+    for (let i = 0; i < SLOTS; i++) {
+      const querySet = device.createQuerySet({ type: "timestamp", count: QUERIES_PER_SLOT });
+      const byteSize = QUERY_PAIRS_PER_SLOT * RESOLVE_STRIDE_BYTES;
+      const resolveBuffer = device.createBuffer({
+        size: byteSize,
+        usage: usage.QUERY_RESOLVE | usage.COPY_SRC,
+      });
+      const readBuffer = device.createBuffer({
+        size: byteSize,
+        usage: usage.COPY_DST | usage.MAP_READ,
+      });
+      slots.push({
+        querySet,
+        resolveBuffer,
+        readBuffer,
+        inFlight: false,
+        dirty: false,
+        usedPairs: new Set(),
+      });
+    }
+  }
+
+  let slotCursor = 0;
+  let lastFpsStamp = performance.now();
+  let fpsAccumFrames = 0;
+  let disposed = false;
+
+  const snapshot: GpuProfilerSnapshot = {
+    frameMs: 0,
+    particlesPhysicsMs: 0,
+    particlesCompactMs: 0,
+    froxelMs: 0,
+    hizMs: 0,
+    fps: 0,
+    sampleCount: 0,
+  };
+
+  const pollReadback = (slotIndex: number) => {
+    const slot = slots[slotIndex];
+    if (!slot || slot.inFlight || !slot.dirty || disposed) return;
+    slot.inFlight = true;
+    const pairsSnapshot = [...slot.usedPairs];
+    slot.usedPairs.clear();
+    slot.dirty = false;
+    void slot.readBuffer.mapAsync(mapMode.READ)
+      .then(() => {
+        if (disposed) return;
+        const times = new BigUint64Array(slot.readBuffer.getMappedRange());
+        for (const pair of pairsSnapshot) {
+          const base = (pair * RESOLVE_STRIDE_BYTES) / 8;
+          const start = times[base];
+          const end = times[base + 1];
+          if (end >= start && start > 0n) {
+            const ms = Number(end - start) / 1_000_000;
+            if (pair === LABEL_PAIR.froxel) snapshot.froxelMs = ema(snapshot.froxelMs, ms);
+            else if (pair === LABEL_PAIR.hiz) snapshot.hizMs = ema(snapshot.hizMs, ms);
+            else if (pair === LABEL_PAIR.particlesCompact) snapshot.particlesCompactMs = ema(snapshot.particlesCompactMs, ms);
+          }
+        }
+        snapshot.sampleCount++;
+      })
+      .catch(() => { /* ignore transient lost/unmapped readbacks */ })
+      .finally(() => {
+        try { slot.readBuffer.unmap(); } catch { /* ignore */ }
+        slot.inFlight = false;
+      });
+  };
+
+  let overlay: HTMLElement | null = null;
+  let overlayStatsEl: HTMLElement | null = null;
+  let overlayButtons: Record<UpscalerMode, HTMLButtonElement> | null = null;
+  let overlaySsgiBtn: HTMLButtonElement | null = null;
+  let overlayShadowBtn: HTMLButtonElement | null = null;
+  let overlayVisible = new URLSearchParams(location.search).get("gpuStats") === "on";
+  let currentUpscalerHandler: ((mode: UpscalerMode) => void) | null = null;
+  let currentSsgiHandler: (() => void) | null = null;
+  let currentShadowHandler: (() => void) | null = null;
+
+  const ensureOverlay = () => {
+    if (overlay) return;
+    overlay = document.createElement("aside");
+    overlay.id = "gpuProfilerOverlay";
+    overlay.hidden = !overlayVisible;
+    overlay.style.cssText = [
+      "position:fixed",
+      "left:344px",
+      "top:106px",
+      "z-index:11500",
+      "min-width:300px",
+      "padding:10px 12px",
+      "background:rgba(4,13,22,0.84)",
+      "border:1px solid rgba(94,218,255,0.45)",
+      "box-shadow:0 10px 28px rgba(0,0,0,0.45)",
+      "color:#d8f1ff",
+      "font:11px/1.45 'IBM Plex Mono',monospace",
+      "backdrop-filter:blur(8px)",
+      "pointer-events:auto",
+    ].join(";");
+    overlay.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;border-bottom:1px solid rgba(94,218,255,0.22);padding-bottom:4px">
+        <strong style="letter-spacing:1px;color:#6be6ff">WEBGPU PROFILER [P]</strong>
+        <span id="gpuProfClose" style="cursor:pointer;opacity:0.75;padding:0 4px">×</span>
+      </div>
+      <div id="gpuProfUpscalers" style="display:flex;gap:4px;margin-bottom:6px">
+        <button type="button" data-upscaler="traa" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">TRAA 1.0x</button>
+        <button type="button" data-upscaler="taau" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">TAAU 0.75x</button>
+        <button type="button" data-upscaler="fsr1" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">FSR1 0.75x</button>
+      </div>
+      <div id="gpuProfQualityToggles" style="display:flex;gap:4px;margin-bottom:6px">
+        <button type="button" id="gpuProfSsgiBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">SSGI: ON</button>
+        <button type="button" id="gpuProfShadowBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">TILE SHADOW: 4K</button>
+      </div>
+      <pre id="gpuProfStats" style="margin:0;white-space:pre;font:inherit;color:#b8d7ea"></pre>
+    `;
+    document.body.appendChild(overlay);
+    overlayStatsEl = overlay.querySelector("#gpuProfStats") as HTMLElement;
+    (overlay.querySelector("#gpuProfClose") as HTMLElement).onclick = () => {
+      overlayVisible = false;
+      if (overlay) overlay.hidden = true;
+    };
+    const btnTraa = overlay.querySelector('[data-upscaler="traa"]') as HTMLButtonElement;
+    const btnTaau = overlay.querySelector('[data-upscaler="taau"]') as HTMLButtonElement;
+    const btnFsr1 = overlay.querySelector('[data-upscaler="fsr1"]') as HTMLButtonElement;
+    overlayButtons = { traa: btnTraa, taau: btnTaau, fsr1: btnFsr1 };
+    (["traa", "taau", "fsr1"] as UpscalerMode[]).forEach((mode) => {
+      overlayButtons![mode].onclick = () => currentUpscalerHandler?.(mode);
+    });
+    overlaySsgiBtn = overlay.querySelector("#gpuProfSsgiBtn") as HTMLButtonElement;
+    overlayShadowBtn = overlay.querySelector("#gpuProfShadowBtn") as HTMLButtonElement;
+    overlaySsgiBtn.onclick = () => currentSsgiHandler?.();
+    overlayShadowBtn.onclick = () => currentShadowHandler?.();
+  };
+
+  if (overlayVisible) ensureOverlay();
+
+  return {
+    supported,
+    renderTimer,
+    particlesTimer,
+    snapshot,
+    createPassTimer(label) {
+      if (!supported || slots.length === 0) return null;
+      const pair = LABEL_PAIR[label];
+      const slotIndex = slotCursor;
+      const slot = slots[slotIndex];
+      if (slot.inFlight || slot.readBuffer.mapState !== "unmapped") return null;
+      return {
+        querySet: slot.querySet,
+        beginIndex: pair * 2,
+        endIndex: pair * 2 + 1,
+        commit(encoder) {
+          slot.usedPairs.add(pair);
+          slot.dirty = true;
+          const offset = pair * RESOLVE_STRIDE_BYTES;
+          encoder.resolveQuerySet(slot.querySet, pair * 2, 2, slot.resolveBuffer, offset);
+          encoder.copyBufferToBuffer(slot.resolveBuffer, offset, slot.readBuffer, offset, 16);
+          if (label === "hiz" || slot.usedPairs.size >= 2) {
+            slotCursor = (slotCursor + 1) % slots.length;
+            // Defer mapAsync until after the caller submits the finished command buffer.
+            queueMicrotask(() => pollReadback(slotIndex));
+          }
+        },
+      };
+    },
+    recordRenderMs(ms) {
+      snapshot.frameMs = ema(snapshot.frameMs, ms);
+      snapshot.sampleCount++;
+    },
+    recordParticlesPhysicsMs(ms) {
+      snapshot.particlesPhysicsMs = ema(snapshot.particlesPhysicsMs, ms);
+    },
+    recordFpsTick(nowMs) {
+      fpsAccumFrames++;
+      const dt = nowMs - lastFpsStamp;
+      if (dt >= 400) {
+        snapshot.fps = (fpsAccumFrames * 1000) / dt;
+        fpsAccumFrames = 0;
+        lastFpsStamp = nowMs;
+      }
+    },
+    toggleOverlay() {
+      overlayVisible = !overlayVisible;
+      ensureOverlay();
+      if (overlay) overlay.hidden = !overlayVisible;
+    },
+    setOverlayVisible(visible) {
+      overlayVisible = visible;
+      if (visible) ensureOverlay();
+      if (overlay) overlay.hidden = !visible;
+    },
+    isOverlayVisible() {
+      return overlayVisible;
+    },
+    updateHud(meta) {
+      currentUpscalerHandler = meta.onSelectUpscaler;
+      currentSsgiHandler = meta.onToggleSsgi ?? null;
+      currentShadowHandler = meta.onToggleTileShadow ?? null;
+      if (!overlayVisible) return;
+      ensureOverlay();
+      if (overlay) overlay.hidden = false;
+      if (overlayButtons) {
+        (["traa", "taau", "fsr1"] as UpscalerMode[]).forEach((mode) => {
+          const active = meta.upscaler === mode;
+          overlayButtons![mode].style.background = active ? "#1a567a" : "#0c2235";
+          overlayButtons![mode].style.borderColor = active ? "#6be6ff" : "rgba(94,218,255,0.28)";
+          overlayButtons![mode].style.color = active ? "#ffffff" : "#9cc0d6";
+        });
+      }
+      if (overlaySsgiBtn) {
+        const ssgiLabel = !meta.ssgiSupported ? "SSGI: N/A" : meta.ssgiEnabled ? "SSGI: ON" : "SSGI: OFF (GTAO)";
+        overlaySsgiBtn.textContent = ssgiLabel;
+        overlaySsgiBtn.disabled = !meta.ssgiSupported;
+        overlaySsgiBtn.style.background = meta.ssgiEnabled ? "#1a567a" : "#0c2235";
+        overlaySsgiBtn.style.borderColor = meta.ssgiEnabled ? "#6be6ff" : "rgba(94,218,255,0.28)";
+        overlaySsgiBtn.style.color = meta.ssgiEnabled ? "#ffffff" : "#9cc0d6";
+      }
+      if (overlayShadowBtn) {
+        overlayShadowBtn.textContent = meta.tileShadowEnabled ? "TILE SHADOW: 4K" : "SHADOW: 2K";
+        overlayShadowBtn.style.background = meta.tileShadowEnabled ? "#1a567a" : "#0c2235";
+        overlayShadowBtn.style.borderColor = meta.tileShadowEnabled ? "#6be6ff" : "rgba(94,218,255,0.28)";
+        overlayShadowBtn.style.color = meta.tileShadowEnabled ? "#ffffff" : "#9cc0d6";
+      }
+      if (overlayStatsEl) {
+        const particlesTotal = snapshot.particlesPhysicsMs + snapshot.particlesCompactMs;
+        overlayStatsEl.textContent = [
+          `ADAPTER : ${meta.adapterName || "WebGPU"}`,
+          `FPS     : ${snapshot.fps.toFixed(1)} | SCALE: ${meta.internalScale.toFixed(2)}x (${meta.upscaler.toUpperCase()})`,
+          `FRAME   : ${snapshot.frameMs.toFixed(2)} ms  (GPUTimer)`,
+          `FROXEL  : ${snapshot.froxelMs.toFixed(3)} ms  (120x68x48)`,
+          `HI-Z    : ${snapshot.hizMs.toFixed(3)} ms  (rg32float)`,
+          `PARTICLE: ${particlesTotal.toFixed(3)} ms  (phy ${snapshot.particlesPhysicsMs.toFixed(3)} / cmp ${snapshot.particlesCompactMs.toFixed(3)})`,
+          `SSGI    : ${!meta.ssgiSupported ? "UNSUPPORTED" : meta.ssgiEnabled ? "ON (RECURRENT 0.5x)" : "OFF (GTAO FALLBACK)"}`,
+          `SHADOW  : ${meta.tileShadowEnabled ? `TILE 2x2 (${meta.shadowResolution} FOLLOW)` : `SINGLE (${meta.shadowResolution})`}`,
+          `INDIRECT: ${meta.indirectEnabled ? `ON (${meta.indirectParticlesActive} alive)` : "OFF"}`,
+          `BUNDLE  : ${meta.bundleGroupActive ? `ON (v${meta.bundleGroupVersion})` : "OFF"}`,
+          `HW FLAGS: f16=${meta.features.shaderF16Enabled ? "ON" : "OFF"} sg=${meta.features.subgroupsEnabled ? `ON(${meta.features.subgroupMinSize}-${meta.features.subgroupMaxSize})` : "OFF"} tq=${meta.features.timestampQueryEnabled ? "ON" : "OFF"}`,
+        ].join("\n");
+      }
+    },
+    dispose() {
+      disposed = true;
+      for (const slot of slots) {
+        try { slot.querySet.destroy(); } catch { /* ignore */ }
+        try { slot.resolveBuffer.destroy(); } catch { /* ignore */ }
+        try { slot.readBuffer.destroy(); } catch { /* ignore */ }
+      }
+      overlay?.remove();
+      overlay = null;
+    },
+  };
+}

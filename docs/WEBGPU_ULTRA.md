@@ -1,74 +1,95 @@
-# WebGPU Ultra
+# WebGPU Ultra (Native WebGPURenderer + TSL)
 
-> Current main implementation notes · reviewed 2026-10-24.<br>
-> Package/HUD remain v1.21.1. This describes the implemented hybrid backend, not the contents of a historical v1.0.0 tag; see [release boundaries](../CHANGELOG.md).
+> Updated for `three@0.188.0` and `three-gpu-pathtracer@0.0.31` native WebGPU Ultra migration.
 
-`WEBGPU ULTRA` is an opt-in rendering tier. It does not replace the stable WebGL 2 renderer.
+`WEBGPU ULTRA` runs on the **native `WebGPURenderer` + TSL + `PostProcessing` pipeline**, with zero CPU readback during rendering. Standard (`standard`) and High Quality (`high-quality`) continue to use `THREE.WebGLRenderer` + `EffectComposer`.
 
-The first implementation uses a hybrid backend:
+## Boot-Time Backend Selection & Safe Fallback
 
-- WebGL 2 renders the scene and the established SSAO/GTAO, bloom, LUT and cinematic atmosphere passes.
-- WebGPU Compute generates a 128 x 128 five-octave cloud detail field on a high-performance adapter.
-- The generated texture is injected into the ray-marched cloud density function.
-- A 64 x 32 x 64 WebGPU density volume stores cloud body, erosion and sun-direction transmittance; Ultra clouds ray march this shared field with 32 view samples and volumetric self-shadowing.
-- Cloud motion uses absolute simulation time rather than frame increments, while stable screen-space ray offsets avoid frame-to-frame sampling shimmer.
-- The ocean integrates three height layers of the same volume into a wind-advected cloud-shadow field without CPU readback.
-- A full-scene temporal reconstruction pass renders Ultra at 0.85x internal resolution and resolves to a full-resolution half-float history target. An eight-sample Halton jitter, per-object previous-MVP velocity prepass, linear-distance disocclusion rejection, silhouette rejection, reactive masks, variance-aware 3x3 neighborhood clipping, Catmull-Rom current-frame reconstruction and bounded RCAS-style sharpening stabilize ships, aircraft, missiles, antennas, ocean and clouds without unrestricted ghost trails. A production screenshot gate rejected 0.70x because fine antennas and foam lost unacceptable detail; that scale remains blocked until the native WebGPU reconstruction kernel is stronger.
-- An 80 x 45 x 32 WebGPU froxel grid is packed into a 640 x 180 atlas for the hybrid WebGL compositor. A low-density ambient medium and the strongest eight visible point lights are injected asynchronously; warm high-energy transients outrank small persistent navigation lights without adding a permanent full-screen milk haze.
-- A six-level minimum-depth Hi-Z pyramid drives half-resolution object-space AO and short-range contact shadows. Screen-space sea reflection remains an explicit validation mode until moving-camera hull-ghost rejection passes; it is not enabled during normal Ultra play.
-- Ultra ocean uses a deterministic 64 x 64 Tessendorf/Phillips directional spectrum. WebGPU storage buffers evolve three complex fields and execute six horizontal plus six vertical radix-2 butterfly stages for each of 16 looped frames. A compute packing pass derives the full displacement Jacobian and writes the atlas; WebGL then interpolates adjacent frames without per-frame GPU-to-CPU readback. The CPU implementation remains an explicit initialization fallback and unit-test baseline.
-- The ocean shader consumes horizontal displacement, height and Jacobian compression separately, with a reduced Gerstner residual for sub-spectrum detail. Vessel wakes use a speed-scaled Kelvin wedge and turbulent centerline rooted at the actual stern rather than transparent scene lines.
-- Ocean impacts enter a shared eight-event ring buffer. Air-launched missiles that strike the sea now generate expanding displacement and foam rings through the ocean surface instead of weapon-owned flat ring meshes.
-- A 131,072-slot WebGPU storage buffer simulates water spray, ballistic debris, drifting chaff and falling flares. Compute owns gravity, drag, turbulence, sea-surface bounce and lifetime integration; the current hybrid renderer reads only the written span at 12 Hz into a compact WebGL point-display bridge, so the CPU never integrates individual particles. This bridge is explicit technical debt until the scene renderer itself moves to WebGPU and can draw the storage buffer directly.
-- A Bruneton-derived spherical-atmosphere precomputation produces three independent WebGPU LUTs: 256 x 64 optical transmittance, 128 x 64 single scattering and 128 x 64 multiple scattering. The integration uses Earth/atmosphere radii, Rayleigh and Mie scale heights, spectral extinction and phase functions; the sky shader applies a bounded radiance mapping so the physical horizon transition does not wash out ships or the ocean under ACES. `bruneton=off` is the fixed-camera A/B control.
-- Forward+ uses a 32 x 18 x 24 view-space cluster grid and accepts the strongest 64 existing scene point lights. WebGPU compute assigns explosion, missile-exhaust, flare and navigation-light radiance to clusters; the hybrid surface resolver selects the depth slice from the real scene depth texture and adds bounded local bounce before color grading. The same light samples feed froxel scattering, but the two consumers remain distinct. A cluster failure is isolated and reported without taking the rest of Ultra offline. This is a hybrid depth-aware resolver, not a claim that Three.js PBR materials have already migrated to a native WebGPU renderer.
-- Particle emission subscribes to existing combat events: ocean impacts, explosion resolution, ship/platform chaff deployment and aircraft countermeasure ejection. Sensor-visible decoy entities, RCS/IR signatures and weapon guidance remain authoritative in their existing simulation runtimes; visual particles never participate in hit or seeker calculations.
-- `particleValidation=spray`, `debris` or `chaff` creates deterministic low-load visual gates. `gpuParticles=off` provides an A/B control without disabling the underlying combat event.
-- Dedicated `oceanValidation=stern` and `oceanValidation=splash` views provide fixed, low-load visual gates. `verification-ultra-ocean-stern-wake.png` versus `verification-ultra-ocean-stern-no-wake.png` proves stern origin, aft direction and speed response; `verification-ultra-ocean-splash.png` proves a smooth circular surface-impact wave without grid-shaped interpolation artifacts.
-- Missile sea impacts and the one-time `disabled` to `crashed` aircraft transition feed the same ocean event interface. Vertical spray and droplets intentionally remain a GPU-particle-stage responsibility rather than flat billboard substitutes.
-- Camera cuts, fast rotation, large translation, resize and Ultra shutdown invalidate history immediately. High-motion pixels reduce history weight while disocclusions reject history using depth.
-- A second compute output stores layered scattering, shaft weighting and extinction for the Ultra atmosphere pass.
-- GTAO's independently rendered depth texture is linearized into view-space distance so Ultra fog respects scene geometry instead of applying a uniform screen haze.
-- Unsupported or failed WebGPU initialization falls back to the normal high-quality WebGL path without changing simulation state.
+- Launch Ultra directly via URL (`?tier=webgpu-ultra`, `?graphicsTier=webgpu-ultra`, or `?webgpuUltra=on`) or via persisted `userSettings.graphicsTier === "webgpu-ultra"`.
+- `src/visual/render-backend.ts` probes `navigator.gpu` and `requestAdapter()` before binding a context to `#scene`.
+- If WebGPU is unavailable or `WebGPURenderer.init()` fails, the app falls back immediately on the same page load to WebGL2 High Quality (replacing `#scene` in-place if needed) and reports `data-web-gpu-ultra-status="unsupported" | "failed"` with `data-web-gpu-ultra-error`.
+- Switching across the WebGL2 <-> WebGPU Ultra boundary in the Settings modal or Sandbox saves the setting and presents a one-click reload confirmation banner.
 
-Runtime diagnostics are exposed on `#scene`:
+## Native Zero-Readback Architecture
 
-- `data-web-gpu-ultra-status`: `idle`, `initializing`, `active`, `unsupported` or `failed`
-- `data-web-gpu-ultra-backend`: `WEBGL2` or `WEBGL2_WEBGPU_COMPUTE`
-- `data-web-gpu-ultra-cloud-detail`: `OFF` or `COMPUTE_FBM_128`
-- `data-web-gpu-ultra-scatter`: `OFF` or `COMPUTE_SCATTER_ATLAS_128`
-- `data-web-gpu-ultra-depth`: `OFF` or `GTAO_DEPTH_RECONSTRUCTED`
-- `data-web-gpu-ultra-cloud-volume`: `OFF` or `COMPUTE_VOLUME_64X32X64`
-- `data-web-gpu-ultra-temporal`: `OFF` or `TAAU_FULL_SCENE_0.85X`
-- `data-web-gpu-ultra-internal-scale`: `1.00` or `0.85`
-- `data-web-gpu-ultra-hi-z`: `OFF` or `MIN_DEPTH_6_LEVEL`
-- `data-web-gpu-ultra-hi-z-consumers`: `0`, `2` normally, or `3` during explicit SSR validation
-- `data-web-gpu-ultra-velocity`: `OFF` or `OBJECT_PREVIOUS_MVP_RG16F`
-- `data-web-gpu-ultra-cloud-shadows`: `OFF` or `VOLUME_PROJECTED_3_LAYER`
-- `data-web-gpu-ultra-reprojection`: `OFF` or `TAA_VELOCITY_DEPTH_CLAMP`
-- `data-web-gpu-ultra-froxel`: `OFF` or `FROXEL_80X45X32_DYNAMIC_8`
-- `data-web-gpu-ultra-ocean`: `GERSTNER` or `FFT_16X64`
-- `data-web-gpu-ultra-ocean-compute`: `COMPUTE_RADIX2`, `CPU_RADIX2_FALLBACK` or `OFF`
-- `data-web-gpu-ultra-ocean-ranges` exposes displacement, height and Jacobian channel ranges; the active verifier rejects empty or collapsed spectra.
-- `data-web-gpu-particles`: `OFF` or `COMPUTE_STORAGE_131072`
-- `data-web-gpu-ultra-atmosphere`: `OFF` or `COMPUTE_BRUNETON_3_LUT`
-- `data-web-gpu-ultra-atmosphere-ranges`: RGB dynamic ranges for transmittance, single-scattering and multiple-scattering LUTs
-- `data-web-gpu-ultra-clustered`: `OFF` or `FORWARD_PLUS_32X18X24_64`
-- `data-web-gpu-ultra-clustered-lights`, `data-web-gpu-ultra-clustered-occupied`, `data-web-gpu-ultra-clustered-updates` and `data-web-gpu-ultra-clustered-error` expose allocation health and isolated failure state.
-- `data-web-gpu-particle-active`, `data-web-gpu-particle-emitted`, `data-web-gpu-particle-updates` and `data-web-gpu-particle-bridge-hz` expose particle occupancy and update health.
-- `data-web-gpu-ultra-history-valid`, `data-web-gpu-ultra-history-frames` and `data-web-gpu-ultra-history-resets` expose accumulation and invalidation state.
-- `data-web-gpu-ultra-adapter` and `data-web-gpu-ultra-error`
+- **Forward+ Lighting**: `ClusteredLighting(1024, 32, 24, 64)` directly shades real scene `PointLight`s.
+- **Ocean (`src/visual/ocean.ts`, `src/visual/webgpu-ocean-spectrum.ts`)**: 16-frame `64x64` Tessendorf/Phillips FFT displacement & Jacobian foam atlas stored in a renderer-owned `StorageTexture` (`zeroReadback = true`), blended with Gerstner residual, stern Kelvin wake, 8-slot impact splash rings, 3-layer volumetric cloud shadows, aurora reflection, and exponential fog in TSL.
+- **Sky & Clouds (`src/visual/high-quality-environment.ts`, `src/visual/webgpu-atmosphere-luts.ts`)**: Bruneton 3-LUT atmosphere (`transmittance`, `singleScattering`, `multipleScattering`) in renderer-owned `StorageTexture`s, plus 16 ray-marched volumetric clouds sampling renderer-owned `128x128` FBM detail (`StorageTexture`) and `64x32x64` cloud volume (`Storage3DTexture`).
+- **Aurora (`src/visual/aurora-environment.ts`)**: Three layered TSL aurora curtain domes.
+- **Missile Trails (`src/visual/threat-particles.ts`)**: TSL `PointsNodeMaterial` exhaust/smoke/sea-mist trails.
+- **Combat GPU Particles (`src/visual/webgpu-particles.ts`)**: 131,072-slot `StorageBufferAttribute` ring buffer integrated via TSL compute and rendered directly via `PointsNodeMaterial` (spray, debris, chaff, flare; shared scene depth; zero CPU readback bridge).
+- **3D Froxel Scattering (`src/visual/webgpu-froxel-volume.ts`)**: `120x68x48` `Storage3DTexture` updated with active camera, `sunDirection`, and up to 24 live scene point lights.
+- **Hi-Z Pyramid (`src/visual/webgpu-hiz.ts`)**: `rg32float` min/max depth `StorageTexture` mip chain built from opaque hull depth (layer 1) and sampled directly in TSL for conservative AO and short-range sun-direction contact shadows.
+- **Post-Processing (`src/visual/webgpu-postprocessing.ts`)**: Native `PostProcessing` graph with switchable `TRAANode` (`1.0x`) / `TAAUNode` (`0.75x`) / `FSR1Node` (`0.75x`), half-resolution full-scene `SSGINode` (`0.5x`, `sliceCount=2`, `stepCount=8`, `giIntensity=6.5`, `radius=18`, `rg11b10ufloat-renderable` gated) paired with full-resolution Layer-1 opaque-hull `TemporalReprojectNode` + `RecurrentDenoiseNode` (`alphaSource="ao"`, `GTAONode` fallback via `?ssgi=off`), Hi-Z AO/contact shadows, opt-in `SSRNode` (`?ssr=on` only), 3D Froxel integration, `BloomNode`, 28-step radial God Rays, missile-chase chromatic aberration, 16³ ocean cinematic LUT, and vignette.
+- **Tiled Directional Shadows (`src/visual/webgpu-tile-shadow.ts`)**: Native `TileShadowNode` (`2×2` tiles × `2048` = effective `4096×4096`) with a tightened `[-180, 180]` frustum (~`8.8 cm/texel` vs baseline `24.4 cm/texel`), light-space texel-snapped flagship tracking (`sun.target` added to scene), and `?tileShadow=off` fallback to baseline `2048×2048` (`[-250, 250]`). Includes a targeted `updateShadow` wrapper that temporarily hides `isBundleGroup` objects during layered `ArrayCamera` depth passes (workaround for `three@0.188.0` `WebGPUBackend.finishRender()` calling `currentPass.executeBundles()` when `currentPass` is `null`).
+- **Photo Studio (`src/visual/cinematic-capture/pathtracer-engine.ts`)**: Uses native `WebGPUPathTracer` from `three-gpu-pathtracer/webgpu` when running on `WebGPURenderer`; WebGL2 tiers route Photo Studio to `CinematicCaptureEngine`.
 
-Run `npm run verify:webgpu-ultra` to verify either the active compute path or an explicit safe fallback. The verifier is strictly serial and launches one Chromium renderer.
+## Removed Legacy Hybrid Bridge Modules
 
-Run `npm run verify:webgpu-ultra-active` on a WebGPU-capable machine to require an actual adapter and both compute outputs. It fails instead of accepting fallback.
+- `src/visual/webgpu-clustered-lighting.ts` (replaced by `ClusteredLighting`)
+- `src/visual/temporal-reconstruction-pass.ts` (replaced by native `TRAANode`)
+- `src/visual/hiz-screen-space-pass.ts` (replaced by `webgpu-hiz.ts` + TSL consumers)
+- `src/visual/volumetric-light-samples.ts` (replaced by direct `PointLight` collection into `webgpu-froxel-volume.ts`)
 
-Run `npm run capture:webgpu-ocean` for a strictly serial FFT/Gerstner and wake/no-wake visual comparison. Query parameters `oceanFFT=off` and `oceanWake=off` are validation-only controls; normal Ultra enables both.
+## Runtime Diagnostics (`#scene` dataset)
 
-Run `npm run verify:webgpu-particles` to require the real WebGPU storage-buffer path and a non-empty deterministic chaff burst. Run `npm run capture:webgpu-particles` for strictly serial spray, debris and chaff on/off comparisons.
+- `data-web-gpu-ultra-status`: `idle`, `active`, `unsupported`, or `failed`
+- `data-web-gpu-ultra-backend`: `WEBGL2` or `WEBGPU_NATIVE`
+- `data-web-gpu-ultra-cloud-detail`: `OFF` or `STORAGE_FBM_128_ZERO_READBACK`
+- `data-web-gpu-ultra-cloud-volume`: `OFF` or `STORAGE3D_64X32X64_ZERO_READBACK`
+- `data-web-gpu-ultra-depth`: `OFF` or `OPAQUE_LAYER_DEPTH_NATIVE`
+- `data-web-gpu-ultra-temporal`: `OFF` or `NATIVE_TRAA_1.0X`
+- `data-web-gpu-ultra-lighting`: `WEBGL2_FORWARD` or `NATIVE_CLUSTERED_LIGHTING`
+- `data-web-gpu-ultra-clustered`: `OFF` or `NATIVE_CLUSTERED_1024_32_24_64`
+- `data-web-gpu-ultra-froxel`: `OFF` or `STORAGE3D_120X68X48_24_LIGHT`
+- `data-web-gpu-ultra-ocean`: `GERSTNER` or `FFT_16X64_TSL_ZERO_READBACK`
+- `data-web-gpu-ultra-ocean-compute`: `OFF` or `COMPUTE_RADIX2_ZERO_READBACK`
+- `data-web-gpu-ultra-atmosphere`: `OFF` or `COMPUTE_BRUNETON_3_LUT_ZERO_READBACK`
+- `data-web-gpu-particles`: `OFF` or `STORAGE_131072_ZERO_READBACK`
+- `data-web-gpu-ultra-hi-z`: `OFF` or `MIN_MAX_DEPTH_STORAGE_ZERO_READBACK`
+- `data-web-gpu-ultra-ssgi`: `OFF`, `GTAO_FALLBACK`, or `SSGI_RECURRENT_0.5X`
+- `data-web-gpu-ultra-tile-shadow`: `OFF`, `SINGLE_2048`, or `TILE_2X2_4096_FOLLOW`
+- `data-web-gpu-ultra-shadow-res`: `2048x2048` or `4096x4096`
+- `data-web-gpu-rendered-frames`: frame counter for the native async `PostProcessing` loop
 
-Run `npm run capture:webgpu-bruneton` for a strictly serial simplified-sky/Bruneton comparison. The active Ultra verifier also rejects missing or collapsed atmosphere LUTs.
+## GPU-Driven & Hardware Acceleration Features
 
-Run `npm run verify:webgpu-clustered` to require a real explosion light, non-empty cluster allocation and an error-free WebGPU path. Run `npm run capture:webgpu-clustered` for the fixed explosion on/off comparison. Both scripts keep one renderer process at a time.
+- **Switchable Upscaler Stack (`src/visual/webgpu-postprocessing.ts`)**: Live-switchable `TRAA` (`1.0x`), `TAAU` (`0.75x` Lanczos2 + `SharpenNode` RCAS), and `FSR1` (`0.75x` EASU + RCAS) via Settings modal (`#cfgUpscaler`), Profiler HUD buttons, or `?upscaler=traa|taau|fsr1&scale=0.67~1.0`.
+- **GPU-Driven Particle Compaction & Indirect Draw (`src/visual/webgpu-particles.ts`)**: Alive particles are compacted on the GPU (using `subgroupExclusiveAdd` + `subgroupAdd` when supported) into `compactIndices`, writing exact alive count into `IndirectStorageBufferAttribute` so `drawIndirect` draws zero dead vertices.
+- **`BundleGroup` (`src/main.ts`)**: Static arctic coast backdrop geometry is wrapped in `BundleGroup` (`static = true`) for `GPURenderBundle` replay on WebGPU, invalidated via `needsUpdate = true` on visibility change.
+- **Feature-Gated `shader-f16` & `subgroups` (`src/visual/webgpu-features.ts`)**: Automatically enabled where supported across Froxel volume (`f16`), Hi-Z pyramid reduction (`subgroups`), ocean FFT packing (`f16`), and particle compaction (`subgroups`), with `?f16=off` / `?subgroups=off` A/B controls and automatic `f32`/scalar fallbacks.
+- **Real-Time GPU Profiler (`src/visual/webgpu-profiler.ts`)**: Combines `three@0.188.0` `GPUTimer` with 3-slot 256-byte-aligned `GPUQuerySet("timestamp")` readback rings for `frameMs`, `froxelMs`, `hizMs`, and `particlesMs`, plus live toggle buttons for Upscalers, `SSGI`, and `TILE SHADOW`. Press **`P`** or pass `?gpuStats=on` to toggle the overlay HUD.
+- **Visual Quality Controls**: Persistent `ssgiEnabled` and `tileShadowEnabled` settings (both default `true`) exposed in the Settings modal (`#cfgSsgi`, `#cfgTileShadow`), `[P]` GPU Profiler HUD, and URL overrides (`?ssgi=on|off`, `?tileShadow=on|off`, `?ssgiGi=<n>`, `?ssgiScale=<n>`, `?tileShadowDebug=on`).
 
-Future renderer work is direct storage-buffer particle drawing and material-native Forward+ after a full `WebGPURenderer` switch. A parallel WebGPU overlay was rejected because WebGL depth attachments cannot be shared with its canvas; it would render particles through hulls, ocean and clouds. The renderer switch remains separate because the current GLSL post-processing stack is not directly compatible.
+## Verification & Benchmark Commands
+
+- `npm run verify:webgpu-ultra` (verifies native active or safe WebGL2 fallback under SwiftShader)
+- `npm run verify:webgpu-ultra-active` (requires native WebGPU active path & zero errors)
+- `npm run verify:webgpu-particles` (verifies zero-readback 131,072-slot GPU particle path)
+- `npm run verify:webgpu-clustered` (verifies native `ClusteredLighting` with live explosion point lights)
+- `npm run verify:webgpu-migration-lab` (lightweight `/webgpu-lab.html` regression gate, including `?hiz=on&mdi=on` Hi-Z culling benchmark)
+- `npm run verify:webgpu-ssgi-tileshadow` (4-way A/B daylight flagship comparison + 2× crops, combat launch, aurora night, `TRAA`/`TAAU`/`FSR1` matrix, and runtime HUD/Settings toggle checks)
+- `npm run bench:webgpu` (serial A/B benchmark across `TRAA 1.0x`, `TAAU 0.75x`, `FSR1 0.75x`, `f16`/`subgroups` off baseline, and `/webgpu-lab.html` Hi-Z culling)
+
+### Latest Measured AMD RDNA-3 SSGI + TileShadow 4-Way A/B (1280×720, `TRAA 1.0x`, 0 errors)
+
+| Case | SSGI | TileShadow | Shadow Res | Frame ms | FPS | Mean Luma | Diff ≥4 vs Base |
+|---|---|---|---|---:|---:|---:|---:|
+| `baseline` | `GTAO_FALLBACK` | `SINGLE_2048` | `2048x2048` | 23.34 | 38.8 | 78.64 | 0.00% |
+| `tileShadow` | `GTAO_FALLBACK` | `TILE_2X2_4096_FOLLOW` | `4096x4096` | 20.21 | 50.8 | 78.63 | 9.93% |
+| `ssgi` | `SSGI_RECURRENT_0.5X` | `SINGLE_2048` | `2048x2048` | 17.35 | 55.7 | 78.20 | 5.87% |
+| `full` | `SSGI_RECURRENT_0.5X` | `TILE_2X2_4096_FOLLOW` | `4096x4096` | 20.24 | 54.0 | 78.27 | 10.17% |
+
+Combat (`baseline` 19.99 ms / luma 79.29 vs `full` 24.17 ms / luma 81.54, `0%` clipped white), Aurora night (`baseline` 25.47 ms / luma 55.69 vs `full` 24.94 ms / luma 54.97, `0%` clipped white), upscaler matrix with `SSGI + TileShadow` (`traa` 25.24 ms, `taau` 28.38 ms, `fsr1` 28.37 ms) all passed with 0 errors.
+
+### Latest Measured AMD RDNA-3 Benchmark (1280×720, 0 errors)
+
+| Case | Upscaler | Scale | f16 | subgroups | Frame ms | Froxel ms | Hi-Z ms | FPS | Indirect | Bundle |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `traa-1.0-hw` | `traa` | `1.00` | `true` | `true` | 23.39 | 0.086 | 0.024 | 43.7 | `true` | `ON_V0` |
+| `taau-0.75-hw` | `taau` | `0.75` | `true` | `true` | 23.45 | 0.051 | 0.034 | 40.3 | `true` | `ON_V0` |
+| `fsr1-0.75-hw` | `fsr1` | `0.75` | `true` | `true` | 22.81 | 0.064 | 0.069 | 43.0 | `true` | `ON_V0` |
+| `taau-0.75-sw` | `taau` | `0.75` | `false` | `false` | 20.73 | 0.042 | 0.037 | 42.8 | `true` | `ON_V0` |
+
+Experimental `/webgpu-lab.html?hiz=on&mdi=on&mdiCount=256` on AMD RDNA-3 (`chromium-experimental-multi-draw-indirect` not exposed by default, automatic indirect fallback): **256 → 130 visible (49.2% culled)**, **0.0040 ms** GPU cull pass time (`subgroups: true`, 0 errors).

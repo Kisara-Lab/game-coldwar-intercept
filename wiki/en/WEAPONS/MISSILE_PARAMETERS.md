@@ -1,6 +1,6 @@
 # Missile Parameter Catalog
 
-> Incoming-threat table updated against main · 2026-10-24 (Unreleased); other tables retain their earlier snapshot.
+> Data stamp: v1.22.0 · 2026-12-27 (includes speculative weapons `P-95 / P-98 / P-105 / RIM-165`).
 
 [Weapons](README.md) | [中文](../../WEAPONS/MISSILE_PARAMETERS.md)
 
@@ -42,6 +42,9 @@ All distances, altitudes, and speeds below are simulation world units. They are 
 | [ASM-1](ASM1_TYPE80.md) | Sea-skimming | 0.4 / 0.14 | 5.8 / 6.4 | 130 | 11 | 360 | 0.13 | 22 | 18 | 0.08 |
 | [RBS-15 Mk. II](RBS15_MK2.md) | Sea-skimming | 0.3 / 0.1 | 5.8 / 6.4 | 130 | 11 | 460 | 0.17 | 22 | 24 | 0.08 |
 | [MM38 Exocet](MM38_EXOCET.md) | Sea-skimming | 0.3 / 0.1 | 5.8 / 6.4 | 130 | 11 | 340 | 0.13 | 22 | 20 | 0.08 |
+| [P-95 Hailstorm](P95_HAILSTORM.md) | Cluster pop-up | 1.4 / 1.1 | 9.4 / 10.2 | 185 | 9.5 | 520 | 0.68 | 38 | 16/hit | 0.20 |
+| [P-98 Flashveil](P98_FLASHVEIL.md) | High precursor | 4.5 / 3.2 | 10.6 / 9.2 | 195 | 10 | 480 | 0.78 | 28 | 0 (EW) | 0.25 |
+| [P-105 Sidestep](P105_SIDESTEP.md) | RCS sea-skim | 2.2 / 1.6 | 12.2 / 13.8 | 195 | 26 | 520 | 0.52 | 34 | 36 | 0.35 |
 
 The five additions support sandbox and scenario JSON `in-flight` waves only, without physical launch platforms or aircraft. HOJ, pop-up and weaving are disabled. Default range means spawn distance, not real-world maximum range. Individual pages separate public references from game assumptions and limits; RBS-15 Mk. II postdates the default Cold War scenario.
 
@@ -54,5 +57,8 @@ Harpoon selects from three skim entries and one pop-up entry. Pop-up begins at 4
 | RIM-67 | 20 / 750 | 12.5 | 5.2 | 3.1 | 18 | 180 |
 | SM-2MR | 15 / 450 | 13.5 | 4.4 | 3.6 | 22 | 100 |
 | SM-2ER | 22 / 900 | 14.2 | 6.2 | 3.3 | 16 | 190 |
+| [RIM-165](RIM165_SIDETHRUST.md) | 10 / 620 | 16.4 | 3.2 | 5.4 | 52 | 210 |
+
+`RIM-165` carries `hasRcsDivert: true` and `hitToKill: true` (damage base `100`) and is prioritized against `P-105 Sidestep`.
 
 These are flight envelopes, not automatic launch ranges. Organic track quality, fire-control channels, illuminators, magazine state, launcher state, and doctrine remain mandatory.

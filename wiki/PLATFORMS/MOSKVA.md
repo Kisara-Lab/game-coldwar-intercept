@@ -1,8 +1,8 @@
 # Moskva
 
-> Data snapshot: v1.0.0 · 2026-07-26
+> 文档数据戳：v1.22.0 · 2026-12-27
 
-苏联侧水面平台，使用独立目录、模型、传感器、反舰武器和 GCI/海上目标指示语义。苏联平台不接入 Link 16；其协同来自 `src/soviet-c2/` 的时代化模型。视觉资产验证：`verification-moskva-asset-ultra.png`。
+苏联侧水面平台，v1.22.0 起采用独立高精 CAD 建模（`src/models/ships/moskva/`）与四档 LOD（`256→2048px` PBR）：实心苏式金字塔前桅、16 座白盖 P-500 Bazalt 倾斜发射筒（双联摇架挂载、双端爆轰与抛飞白盖）、倾斜圆镜 3R41 Top Dome、旋转 Top Steer / Top Pair 雷达与圆形转鼓式 S-300F 发射井逐井战损。苏联平台不接入 Link 16；其协同来自 `src/soviet-c2/` 的时代化模型。视觉资产验证：`verification-moskva-asset-ultra.png`。
 
 ## 平台、传感器与攻击系统
 
@@ -23,4 +23,4 @@
 
 苏联海上目标区、舰队命令和齐射计划只是带误差的 C2 输入。P-500 必须预留具体筒位、等待火控、打开实体盖板并物理释放；AAR 保存报告、命令、波次、发射平台、计划到达和实际导弹对象。
 
-源码：`src/platforms/models/moskva.ts`、`src/platforms/runtime.ts`、`src/soviet-c2/`。
+源码：`src/models/ships/moskva/`、`src/platforms/models/moskva.ts`、`src/platforms/runtime.ts`、`src/soviet-c2/`、`src/visual/ship-damage-system.ts`。

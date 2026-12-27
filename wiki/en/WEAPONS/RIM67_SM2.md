@@ -13,3 +13,5 @@ Source: `src/interceptor-data.ts`, `src/ship-defense/`, launcher runtime.
 
 Legal launch requires channel reservation, launcher queue, cell/open-door/separation event and ammunition decrement before missile creation. No `SHIP SAM AUTO LAUNCH` bypass is valid. Verify with launcher logs and Tacview object birth.
 
+See also the speculative RCS divert interceptor [RIM-165](RIM165_SIDETHRUST.md).
+

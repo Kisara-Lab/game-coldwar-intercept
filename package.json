@@ -1,7 +1,7 @@
 {
   "name": "codewar-intercept",
   "private": true,
-  "version": "1.21.1",
+  "version": "1.22.0",
   "type": "module",
   "license": "PolyForm-Noncommercial-1.0.0",
   "scripts": {
@@ -210,7 +210,8 @@
     "verify:ship-models-lod": "node scripts/verify-ship-models-lod.mjs",
     "verify:launch-effects": "node scripts/verify-launch-effects.mjs",
     "verify:lobby-ui": "node scripts/verify-lobby-ui.mjs",
-    "verify:scenario-editor": "node scripts/verify-scenario-editor-catalogs.mjs"
+    "verify:scenario-editor": "node scripts/verify-scenario-editor-catalogs.mjs",
+    "capture:wiki-speculative-weapons": "node scripts/capture-wiki-speculative-weapons.mjs"
   },
   "dependencies": {
     "three": "^0.188.0",

@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" role="img" aria-label="P-105 Sidestep dual-view sea-skim profile and top-down 28G RCS lateral evasion envelope">
+  <defs>
+    <linearGradient id="bg105" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#051118"/>
+      <stop offset="100%" stop-color="#081c26"/>
+    </linearGradient>
+    <pattern id="grid105" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M 36 0 L 0 0 0 36" fill="none" stroke="#113040" stroke-width="0.8"/>
+    </pattern>
+  </defs>
+
+  <rect width="960" height="440" fill="url(#bg105)"/>
+  <!-- Header -->
+  <text x="48" y="34" fill="#4ae0ff" font-family="ui-monospace,Consolas,monospace" font-size="14" font-weight="700" letter-spacing="1.6">P-105 SIDESTEP // 28G RCS LATERAL-DIVERT ENVELOPE</text>
+  <text x="912" y="34" text-anchor="end" fill="#6398ad" font-family="ui-monospace,Consolas,monospace" font-size="11" letter-spacing="1.2">SPECULATIVE · GAME-SCALED</text>
+  <line x1="48" y1="45" x2="912" y2="45" stroke="#4ae0ff" stroke-opacity="0.45" stroke-width="1"/>
+
+  <!-- Left Panel: Side Profile (x=48..568) -->
+  <rect x="48" y="64" width="520" height="296" fill="url(#grid105)" stroke="#1d4d63" stroke-width="1.2"/>
+  <text x="60" y="84" fill="#9ee7fa" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">SIDE PROFILE // SEA-SKIM APPROACH</text>
+  <line x1="48" y1="336" x2="568" y2="336" stroke="#3aa4c4" stroke-width="1.6"/>
+  <rect x="48" y="336" width="520" height="24" fill="#0b2d3c"/>
+
+  <!-- Range ticks 520->0 across x=72..524 -->
+  <g stroke="#1b4b5e" stroke-dasharray="4 4" stroke-width="1">
+    <line x1="363" y1="92" x2="363" y2="336"/>
+    <line x1="476" y1="92" x2="476" y2="336"/>
+  </g>
+  <g fill="#6ea6ba" font-family="ui-monospace,Consolas,monospace" font-size="10" text-anchor="middle">
+    <text x="72" y="380">520</text>
+    <text x="218" y="380">350</text>
+    <text x="363" y="380" fill="#4ae0ff">185</text>
+    <text x="476" y="380" fill="#ffd28a">55</text>
+    <text x="524" y="380" fill="#e8fbff">0</text>
+  </g>
+  <text x="308" y="400" fill="#7cb8cd" font-family="ui-monospace,Consolas,monospace" font-size="10" text-anchor="middle">RANGE TO SHIP (WORLD UNITS)</text>
+
+  <!-- Trajectory -->
+  <path d="M 72,306 Q 160,298 250,308 T 363,310 L 524,316" fill="none" stroke="#4ae0ff" stroke-width="3"/>
+  <circle cx="72" cy="306" r="4.5" fill="#06131b" stroke="#4ae0ff" stroke-width="2"/>
+  <circle cx="363" cy="310" r="5" fill="#4ae0ff"/>
+  <circle cx="476" cy="314" r="5" fill="#ffd28a"/>
+
+  <!-- Ship -->
+  <g transform="translate(502,315)">
+    <polygon points="0,21 5,14 48,14 54,21" fill="#2e5868" stroke="#7bd6f0" stroke-width="1.2"/>
+    <rect x="16" y="5" width="16" height="9" fill="#2e5868" stroke="#7bd6f0" stroke-width="1"/>
+  </g>
+
+  <g font-family="ui-monospace,Consolas,monospace" font-size="10">
+    <text x="82" y="286" fill="#d0f4ff" font-weight="700">alt 2.2 · spd 12.2 · RCS 0.52</text>
+    <text x="357" y="232" text-anchor="end" fill="#4ae0ff" font-weight="700">RCS ARMED (r=185)</text>
+    <text x="357" y="246" text-anchor="end" fill="#90c2d4">alt 1.6 · spd 13.8 · 26°/s</text>
+    <text x="470" y="182" text-anchor="end" fill="#ffd28a" font-weight="700">EVADE GATE (r=55)</text>
+    <text x="470" y="196" text-anchor="end" fill="#90c2d4">28G pulse vs incoming SAM</text>
+  </g>
+
+  <!-- Right Panel: Top-Down 28G RCS Lateral Evasion (x=592..912) -->
+  <rect x="592" y="64" width="320" height="296" fill="url(#grid105)" stroke="#1d4d63" stroke-width="1.2"/>
+  <text x="604" y="84" fill="#9ee7fa" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">TOP-DOWN // 28G RCS JINK</text>
+
+  <!-- Ship at top -->
+  <polygon points="752,102 742,124 762,124" fill="#2e5868" stroke="#7bd6f0" stroke-width="1.4"/>
+  <text x="772" y="118" fill="#e0f7ff" font-family="ui-monospace,Consolas,monospace" font-size="10">TARGET SHIP</text>
+
+  <!-- Aero SAM miss cone -->
+  <path d="M 752,124 L 672,262 L 832,262 Z" fill="#ff5a5f" fill-opacity="0.12" stroke="#ff6b6b" stroke-dasharray="4 4"/>
+  <text x="752" y="280" text-anchor="middle" fill="#ff9e9e" font-family="ui-monospace,Consolas,monospace" font-size="9.5">AERO SAM: −38% PK · CIWS CAP 0.38</text>
+
+  <!-- Lateral Jink Path -->
+  <path d="M 752,338 C 752,300 662,286 676,244 C 690,204 826,198 814,162 C 804,136 766,136 752,124" fill="none" stroke="#4ae0ff" stroke-width="3"/>
+  <!-- Cyan RCS Plume puffs -->
+  <line x1="676" y1="244" x2="634" y2="244" stroke="#4ae0ff" stroke-width="5" stroke-opacity="0.72" stroke-linecap="round"/>
+  <line x1="814" y1="162" x2="862" y2="162" stroke="#4ae0ff" stroke-width="5" stroke-opacity="0.72" stroke-linecap="round"/>
+  <text x="610" y="232" fill="#7ceeff" font-family="ui-monospace,Consolas,monospace" font-size="9">28G BURST</text>
+  <text x="824" y="150" fill="#7ceeff" font-family="ui-monospace,Consolas,monospace" font-size="9">0.55s / 0.45s</text>
+
+  <!-- RIM-165 intercept arrow -->
+  <path d="M 752,124 L 784,180" fill="none" stroke="#34d399" stroke-width="2.2" stroke-dasharray="4 3"/>
+  <circle cx="786" cy="183" r="4" fill="#34d399"/>
+  <text x="794" y="190" fill="#6ee7b7" font-family="ui-monospace,Consolas,monospace" font-size="9" font-weight="700">RIM-165</text>
+
+  <!-- Footer Specs -->
+  <rect x="48" y="382" width="864" height="0" opacity="0"/>
+  <text x="592" y="382" fill="#c2dfe9" font-family="ui-monospace,Consolas,monospace" font-size="10">DMG 36 · BURN-THROUGH 34 · SOURCE: in-flight only</text>
+  <text x="592" y="398" fill="#82b4c6" font-family="ui-monospace,Consolas,monospace" font-size="9.5">src/threats/p105-sidestep.ts</text>
+</svg>

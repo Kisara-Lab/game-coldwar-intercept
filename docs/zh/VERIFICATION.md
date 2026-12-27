@@ -1,7 +1,7 @@
 # 验证与发布
 
-> 当前 main 验证入口 · 核对日期：2026-10-24。<br>
-> 最近发布标签为 v1.21.1；下列命令说明验证范围，不代表本次运行过所有用例。
+> 文档数据戳：v1.22.0 · 2026-12-27。<br>
+> `package.json` 与 HUD 为 `1.22.0`；下列命令说明验证范围，不代表本次运行过所有用例。
 
 [返回 README](../../README.md) | [机制手册](SIMULATION.md) | [架构与扩展](ARCHITECTURE.md) | [操作与 AAR](OPERATIONS.md)
 
@@ -27,8 +27,12 @@ npm run build
 | 数据链 | `verify:link11`, `verify:link16`, `verify:datalink-era-runtime` |
 | 苏联 C2 | `verify:soviet-gci-runtime`, `verify:soviet-maritime-runtime`, `verify:soviet-salvo-runtime` |
 | AAR/ACMI | `verify:acmi-export`, `verify:fleet-aar`, `verify:datalink-aar` |
-| WebGPU Ultra | `verify:webgpu-ultra`, `verify:webgpu-ultra-active` |
-| 文档与发现入口 | `verify:docs`, `verify:seo` |
+| WebGPU Ultra & EPIC | `verify:webgpu-ultra`, `verify:webgpu-ultra-active`, `verify:webgpu-ssgi-tileshadow`, `verify:webgpu-water-reflections`, `verify:night-sky-milkyway`, `verify:webgpu-epic-observatory` |
+| 动态时间与相机/赏景 | `verify:time-of-day`, `verify:camera-scenic-ui` |
+| 舰船建模、战损与发射特效 | `verify:ship-models-lod`, `verify:ship-damage-visuals`, `verify:launch-effects` |
+| 空想武器 | `verify:speculative-weapons`, `verify:p95-hailstorm` |
+| 任务大厅与场景编辑器 | `verify:lobby-ui`, `verify:scenario-editor`, `verify:scenario-system`, `verify:scenario-triggers`, `verify:scenario-objectives` |
+| 文档与发现入口 | `verify:docs`, `verify:seo`, `verify:seo:built` |
 | 尺度与雷达 | `verify:world-scale`, `verify:radar-model`, `verify:radar-doppler`, `verify:fleet-radar-scale` |
 | 被动传感器与 CEC | `verify:passive-sensors`, `verify:cec-runtime`, `verify:cec-engagement` |
 | ARM 生命周期与交战结算 | `verify:arm-emitter-health`, `verify:air-engagement-settlement` |
@@ -65,7 +69,7 @@ npm run build
 
 - [ ] 中文入口与子文档无乱码，内部链接有效。
 - [ ] 英文入口与中文结构一致，明确其维护状态。
-- [ ] 按目标版本同步 `package.json`、锁文件与 HUD；当前基线为 `1.21.1`。
+- [ ] 按目标版本同步 `package.json`、锁文件与 HUD；当前基线为 `1.22.0`。
 - [ ] 将已验证的 Unreleased 改动整理到目标版本的 `CHANGELOG.md`，记录边界与已知问题。
 - [ ] 生产构建通过。
 - [ ] 舰队实体发射、联合空战、AAR/ACMI 和默认单舰回归通过。

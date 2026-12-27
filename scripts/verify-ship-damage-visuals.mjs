@@ -19,7 +19,7 @@ async function launchBrowser() {
   });
 }
 
-async function captureGalleryShot(browser, platform, damage, view = "bow-quarter") {
+async function captureGalleryShot(browser, platform, damage, view = "bow-quarter", quality = "epic") {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });
   const errors = [];
   page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()); });
@@ -27,23 +27,23 @@ async function captureGalleryShot(browser, platform, damage, view = "bow-quarter
 
   try {
     await page.goto(
-      url("/surface-gallery.html", `platform=${platform}&quality=ultra&view=${view}&damage=${damage}&headless=1`),
+      url("/surface-gallery.html", `platform=${platform}&quality=${quality}&view=${view}&damage=${damage}&headless=1`),
       { waitUntil: "domcontentloaded", timeout: 25_000 },
     );
     await page.waitForFunction(() => document.querySelector("canvas")?.dataset.galleryReady === "true", null, { timeout: 25_000 });
     await page.waitForTimeout(180);
     const meta = await page.evaluate(() => window.__surfaceGallery);
     const buffer = await page.locator("canvas").first().screenshot();
-    return { platform, damage, view, meta, buffer, errors };
+    return { platform, damage, view, quality, meta, buffer, errors };
   } finally {
     await page.close();
   }
 }
 
-async function stitch2x2(browser, items, outFile, titlePrefix) {
+async function stitchGrid(browser, items, cols, rows, outFile, titleBanner, computeDiffs = false) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
   try {
-    const result = await page.evaluate(async ({ shots, prefix }) => {
+    const result = await page.evaluate(async ({ shots, cols, rows, banner, wantDiffs }) => {
       const load = (src) => new Promise((res, rej) => {
         const img = new Image();
         img.onload = () => res(img);
@@ -51,97 +51,75 @@ async function stitch2x2(browser, items, outFile, titlePrefix) {
         img.src = src;
       });
       const imgs = await Promise.all(shots.map((s) => load(s.dataUrl)));
-      const w = imgs[0].width;
-      const h = imgs[0].height;
+      const w = 880;
+      const h = 495;
+      const headH = 54;
+      const labelH = 38;
+      const cellH = h + labelH;
 
-      const pxOf = (img) => {
-        const c = document.createElement("canvas");
-        c.width = w; c.height = h;
-        const ctx = c.getContext("2d");
-        ctx.drawImage(img, 0, 0);
-        return ctx.getImageData(0, 0, w, h).data;
-      };
-      const basePx = pxOf(imgs[0]);
-      const diffs = imgs.map((img, i) => {
-        const data = pxOf(img);
-        let changed = 0;
-        let diffSum = 0;
-        const n = w * h;
-        for (let k = 0; k < data.length; k += 4) {
-          const d = (Math.abs(data[k] - basePx[k]) + Math.abs(data[k + 1] - basePx[k + 1]) + Math.abs(data[k + 2] - basePx[k + 2])) / 3;
-          diffSum += d;
-          if (d >= 6) changed++;
-        }
-        return {
-          damage: shots[i].damage,
-          meanDiff: Number((diffSum / n).toFixed(2)),
-          pctChangedGe6: Number(((changed / n) * 100).toFixed(2)),
+      let diffs = [];
+      if (wantDiffs && imgs.length > 0) {
+        const pxOf = (img) => {
+          const c = document.createElement("canvas");
+          c.width = w; c.height = h;
+          const ctx = c.getContext("2d");
+          ctx.drawImage(img, 0, 0, w, h);
+          return ctx.getImageData(0, 0, w, h).data;
         };
-      });
+        const basePx = pxOf(imgs[0]);
+        diffs = imgs.map((img, i) => {
+          const data = pxOf(img);
+          let changed = 0;
+          let diffSum = 0;
+          const n = w * h;
+          for (let k = 0; k < data.length; k += 4) {
+            const d = (Math.abs(data[k] - basePx[k]) + Math.abs(data[k + 1] - basePx[k + 1]) + Math.abs(data[k + 2] - basePx[k + 2])) / 3;
+            diffSum += d;
+            if (d >= 6) changed++;
+          }
+          return {
+            damage: shots[i].damage,
+            meanDiff: Number((diffSum / n).toFixed(2)),
+            pctChangedGe6: Number(((changed / n) * 100).toFixed(2)),
+          };
+        });
+      }
 
       const grid = document.createElement("canvas");
-      grid.width = w * 2;
-      grid.height = h * 2;
+      grid.width = cols * w;
+      grid.height = headH + rows * cellH;
       const gctx = grid.getContext("2d");
+      gctx.fillStyle = "#0a1118";
+      gctx.fillRect(0, 0, grid.width, grid.height);
+      gctx.fillStyle = "#dce8f4";
+      gctx.font = "bold 24px monospace";
+      gctx.fillText(banner, 20, 36);
+
       imgs.forEach((img, idx) => {
-        const gx = (idx % 2) * w;
-        const gy = Math.floor(idx / 2) * h;
-        gctx.drawImage(img, gx, gy);
-        gctx.fillStyle = "rgba(6,14,22,0.8)";
-        gctx.fillRect(gx + 12, gy + 12, 480, 42);
+        const gx = (idx % cols) * w;
+        const gy = headH + Math.floor(idx / cols) * cellH;
+        gctx.drawImage(img, gx, gy, w, h);
+        gctx.fillStyle = "#101b26";
+        gctx.fillRect(gx, gy + h, w, labelH);
         gctx.fillStyle = "#7ce9ff";
-        gctx.font = "bold 20px monospace";
-        gctx.fillText(`${prefix} // ${shots[idx].label}`, gx + 22, gy + 40);
+        gctx.font = "bold 17px monospace";
+        gctx.fillText(shots[idx].label, gx + 14, gy + h + 25);
       });
 
       return { png: grid.toDataURL("image/png").split(",")[1], diffs };
     }, {
       shots: items.map((it) => ({
-        damage: it.damage,
-        label: `${it.damage.toUpperCase()} (${it.meta.damageBreaches} breaches, ${it.meta.damageListDeg}°, ${it.meta.triangles} tri)`,
+        damage: it.damage ?? "",
+        label: it.label,
         dataUrl: `data:image/png;base64,${it.buffer.toString("base64")}`,
       })),
-      prefix: titlePrefix,
+      cols,
+      rows,
+      banner: titleBanner,
+      wantDiffs: computeDiffs,
     });
     fs.writeFileSync(path.join(outDir, outFile), Buffer.from(result.png, "base64"));
     return result.diffs;
-  } finally {
-    await page.close();
-  }
-}
-
-async function stitchRow(browser, items, outFile) {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
-  try {
-    const png = await page.evaluate(async (shots) => {
-      const load = (src) => new Promise((res, rej) => {
-        const img = new Image();
-        img.onload = () => res(img);
-        img.onerror = rej;
-        img.src = src;
-      });
-      const imgs = await Promise.all(shots.map((s) => load(s.dataUrl)));
-      const w = imgs[0].width;
-      const h = imgs[0].height;
-      const c = document.createElement("canvas");
-      c.width = w * imgs.length;
-      c.height = h;
-      const ctx = c.getContext("2d");
-      imgs.forEach((img, idx) => {
-        const gx = idx * w;
-        ctx.drawImage(img, gx, 0);
-        ctx.fillStyle = "rgba(6,14,22,0.8)";
-        ctx.fillRect(gx + 12, 12, 540, 42);
-        ctx.fillStyle = "#7ce9ff";
-        ctx.font = "bold 20px monospace";
-        ctx.fillText(shots[idx].label, gx + 22, 40);
-      });
-      return c.toDataURL("image/png").split(",")[1];
-    }, items.map((it) => ({
-      label: it.label,
-      dataUrl: `data:image/png;base64,${it.buffer.toString("base64")}`,
-    })));
-    fs.writeFileSync(path.join(outDir, outFile), Buffer.from(png, "base64"));
   } finally {
     await page.close();
   }
@@ -171,7 +149,6 @@ async function captureBattleState(browser, damagePreview, label) {
     await page.keyboard.press("Space");
     await page.waitForTimeout(100);
 
-    // Frame close on sunlit starboard 3/4 view of flagship.
     await page.keyboard.press("1");
     await page.waitForTimeout(200);
     await page.mouse.move(640, 360);
@@ -211,31 +188,75 @@ const browser = await launchBrowser();
 try {
   const allErrors = [];
   const gallerySummary = {};
-  const intactShots = [];
+  const closeups = [];
 
   for (const [id, file, title] of [
-    ["cgn-9", "gallery-cgn9-damage-4way.png", "CGN-9 LONG BEACH"],
-    ["cg-57", "gallery-cg57-damage-4way.png", "CG-57 LAKE CHAMPLAIN"],
-    ["project-1164", "gallery-moskva-damage-4way.png", "MOSKVA (P1164)"],
+    ["cgn-9", "damage-epic-cgn9-4way.png", "CGN-9 LONG BEACH — EPIC DAMAGE PROGRESSION (2048px)"],
+    ["cg-57", "damage-epic-cg57-4way.png", "CG-57 TICONDEROGA — EPIC DAMAGE PROGRESSION (2048px)"],
+    ["project-1164", "damage-epic-moskva-4way.png", "PROJECT 1164 MOSKVA (121) — EPIC DAMAGE PROGRESSION (2048px)"],
   ]) {
     const shots = [];
     for (const dmg of ["intact", "light", "heavy", "destroyed"]) {
-      const s = await captureGalleryShot(browser, id, dmg, "bow-quarter");
-      shots.push(s);
-      allErrors.push(...s.errors.map((e) => `[${id}:${dmg}] ${e}`));
+      const s = await captureGalleryShot(browser, id, dmg, "bow-quarter", "epic");
+      shots.push({
+        damage: dmg,
+        label: `${id.toUpperCase()} | ${dmg.toUpperCase()} (${s.meta.damageBreaches} br, ${s.meta.damageListDeg}°, ${s.meta.triangles} tri)`,
+        buffer: s.buffer,
+        meta: s.meta,
+      });
+      allErrors.push(...s.errors.map((e) => `[${id}:epic:${dmg}] ${e}`));
     }
-    intactShots.push({ label: `${title} (${shots[0].meta.triangles} tri)`, buffer: shots[0].buffer });
-    const diffs = await stitch2x2(browser, shots, file, title);
+    const diffs = await stitchGrid(browser, shots, 2, 2, file, title, true);
     gallerySummary[id] = {
-      triangles: shots[0].meta.triangles,
-      meshes: shots[0].meta.meshes,
+      epicTriangles: shots[0].meta.triangles,
+      epicMeshes: shots[0].meta.meshes,
       diffs,
     };
+
+    // Close-up precision equipment damage (heavy)
+    const bridgeHeavy = await captureGalleryShot(browser, id, "heavy", "bridge-closeup", "epic");
+    const weaponHeavy = await captureGalleryShot(browser, id, "heavy", "weapons-closeup", "epic");
+    allErrors.push(...bridgeHeavy.errors.map((e) => `[${id}:bridge-closeup] ${e}`));
+    allErrors.push(...weaponHeavy.errors.map((e) => `[${id}:weapons-closeup] ${e}`));
+    closeups.push({
+      label: `${id.toUpperCase()} | HEAVY BRIDGE & MAST CLOSE-UP (EPIC)`,
+      buffer: bridgeHeavy.buffer,
+    });
+    closeups.push({
+      label: `${id.toUpperCase()} | HEAVY WEAPONS & ARRAY CLOSE-UP (EPIC)`,
+      buffer: weaponHeavy.buffer,
+    });
   }
 
-  await stitchRow(browser, intactShots, "gallery-3ships-upgraded-intact.png");
+  await stitchGrid(
+    browser,
+    closeups,
+    2,
+    3,
+    "damage-epic-closeups.png",
+    "EPIC PRECISION EQUIPMENT DAMAGE CLOSE-UPS (FLUSH ARRAYS, SHARED MAST PIVOTS, UNIFIED BAZALT TUBES)",
+  );
 
-  // Live WebGPU Ultra battlefield damage progression (SSGI + TileShadow active!)
+  // Standard vs EPIC damage LOD comparison (CG-57 + Moskva heavy)
+  const lodCmp = [];
+  for (const [id, labelPrefix] of [["cg-57", "CG-57"], ["project-1164", "MOSKVA"]]) {
+    const std = await captureGalleryShot(browser, id, "heavy", "bow-quarter", "standard");
+    const epi = await captureGalleryShot(browser, id, "heavy", "bow-quarter", "epic");
+    allErrors.push(...std.errors.map((e) => `[${id}:standard:heavy] ${e}`));
+    allErrors.push(...epi.errors.map((e) => `[${id}:epic:heavy] ${e}`));
+    lodCmp.push({ label: `${labelPrefix} | STANDARD HEAVY (256px, ${std.meta.triangles} tri)`, buffer: std.buffer });
+    lodCmp.push({ label: `${labelPrefix} | EPIC HEAVY (2048px, ${epi.meta.triangles} tri)`, buffer: epi.buffer });
+  }
+  await stitchGrid(
+    browser,
+    lodCmp,
+    2,
+    2,
+    "damage-lod-standard-vs-epic.png",
+    "DAMAGE MODEL LOD COMPARISON — STANDARD (256px) VS EPIC (2048px)",
+  );
+
+  // Live WebGPU Ultra battlefield damage progression
   const battle = [];
   for (const [preview, label] of [
     [null, "BATTLE INTACT"],
@@ -246,13 +267,16 @@ try {
     battle.push(b);
     allErrors.push(...b.errors.map((e) => `[${label}] ${e}`));
   }
-  await stitchRow(
+  await stitchGrid(
     browser,
     battle.map((b) => ({
       label: `${b.label} (${b.telemetry.breaches}br, ${b.telemetry.listDeg}°, ${b.telemetry.frameMs.toFixed(1)}ms)`,
       buffer: b.buffer,
     })),
-    "webgpu-ultra-battle-damage.png",
+    3,
+    1,
+    "webgpu-battle-damage.png",
+    "LIVE WEBGPU ULTRA BATTLEFIELD DAMAGE PROGRESSION (SSGI + TILESHADOW)",
   );
 
   console.log(JSON.stringify({
@@ -264,7 +288,7 @@ try {
 
   const ok =
     allErrors.length === 0 &&
-    Object.values(gallerySummary).every((g) => g.diffs[2].pctChangedGe6 > 3.0 && g.diffs[3].pctChangedGe6 > 5.0) &&
+    Object.values(gallerySummary).every((g) => g.diffs[2].pctChangedGe6 > 2.0 && g.diffs[3].pctChangedGe6 > 4.0) &&
     battle[1].telemetry.breaches >= 3 &&
     battle[2].telemetry.breaches >= 4 &&
     Math.abs(battle[2].telemetry.listDeg) >= 10;

@@ -90,6 +90,7 @@ import { registerForceAssignment } from "./fleet/engagement-runtime";
 import type { ForceEngagementAssignment } from "./fleet/types";
 import { createTacticalNetworkRuntime } from "./visual/tactical-network-runtime";
 import { registerAssetDetailLod, updateRegisteredAssetDetailLods } from "./visual/asset-detail-lod";
+import { graphicsTierToShipQuality, setActiveShipModelQuality } from "./models/ship-detail-config";
 import { AFTERNOON_SUN_DIRECTION } from "./visual/sunlight";
 import { environmentPresetFor, type LightingEnvironmentPreset } from "./visual/environment-presets";
 import {
@@ -288,6 +289,7 @@ const bootedRenderer = await bootstrapRenderer(initialCanvas, initialSettings.gr
 });
 const isNativeWebGpu = bootedRenderer.mode === "webgpu";
 const isEpicObservatory = isNativeWebGpu && bootedRenderer.activeTier === "webgpu-epic";
+setActiveShipModelQuality(graphicsTierToShipQuality(bootedRenderer.activeTier));
 const canvas = bootedRenderer.canvas;
 const renderer: any = bootedRenderer.renderer;
 setThreatParticleBackend(isNativeWebGpu ? "webgpu" : "webgl2");
@@ -634,6 +636,7 @@ let activeShip = defaultShip,
   defender = activeShip.build();
 function registerShipAssetLod(ship: THREE.Group) {
   const high = ship.userData.highDetail as THREE.Group | undefined,
+    epic = ship.userData.epicDetail as THREE.Group | undefined,
     medium = ship.userData.mediumDetail as THREE.Group | undefined,
     low = ship.userData.lowDetail as THREE.Group | undefined,
     persistent = ship.userData.detail as THREE.Object3D[] | undefined;
@@ -642,6 +645,7 @@ function registerShipAssetLod(ship: THREE.Group) {
     nearDistance: 270,
     mediumDistance: 340,
     high: [high],
+    epic: epic ? [epic] : undefined,
     medium: [medium],
     low: [low],
     persistentUntilMedium: persistent,
@@ -1027,11 +1031,12 @@ const clusterMunitionRuntime = new ClusterMunitionRuntime({
   onSubmunitionImpact: (event) => {
     if (!event.hitShip) return;
     hullIntegrity = Math.max(0, hullIntegrity - event.hullDamage);
-    // Create physical micro-breaches selectively so maxBreaches isn't overwhelmed.
+    // Create compact physical micro-breaches selectively so maxBreaches isn't overwhelmed.
     if (clusterMunitionRuntime.getTotalImpacts() % 4 === 1) {
       defenderDamageController.recordImpact(event.localPoint, event.kind === "efp" ? 32 : 22, {
         isLocal: true,
         spawnParticles: true,
+        isMicro: true,
       });
     }
     // Mission-kill: heavy topside subsystem stripping across radars, fire-control, CIWS, ECM & launchers!
@@ -2646,11 +2651,12 @@ function createPlatformDamage(
       },
     });
   }
+  const midDeckY = Number(platform.model.userData.damageRig?.midDeckY ?? 3.0);
   const targetPoint = localImpact
-    ? localImpact.clone().setY(Math.max(2.2, localImpact.y))
+    ? localImpact.clone().setY(Math.max(1.2, localImpact.y))
     : new THREE.Vector3(
         THREE.MathUtils.clamp(((serial % 3) - 1) * 12, -20, 20),
-        5.2 + (serial % 2) * 1.8,
+        serial % 2 ? midDeckY - 0.6 : midDeckY + 1.8,
         serial % 2 ? 3.6 : -3.6,
       );
   enemyPlatformDamageController.recordImpact(targetPoint, severity, { isLocal: true, spawnParticles: true });
@@ -12528,11 +12534,13 @@ function tick(now: number) {
   telemetryBridge.set("environmentSunScreen", `${sunScreen.x.toFixed(3)},${sunScreen.y.toFixed(3)},${sunScreen.z.toFixed(3)}`);
   telemetryBridge.set("environmentGodRayStrength", godRayStrength.toFixed(2));
   telemetryBridge.set("environmentSunVisible", String(sunVisible));
-  const assetDetailQuality = webGpuUltraInput.checked
-    ? "ultra"
-    : highQualityEnvironmentEnabled
-      ? "high"
-      : "low";
+  const assetDetailQuality = isEpicObservatory
+    ? "epic"
+    : webGpuUltraInput.checked
+      ? "ultra"
+      : highQualityEnvironmentEnabled
+        ? "high"
+        : "low";
   updateRegisteredAssetDetailLods(scene, camera.position, assetDetailQuality, isEpicObservatory ? 2.0 : 1.0);
   telemetryBridge.set("assetDetailQuality", assetDetailQuality);
   updateShipLights();
@@ -12610,6 +12618,7 @@ function tick(now: number) {
       fireIntensity: Math.min(100, eHullLost * 0.95 + enemyPlatformDamageController.breachCount * 10),
       flooding: Math.min(100, eHullLost * 0.85),
       destroyed: enemyPlatform.destroyed,
+      subsystemHealth: enemyPlatform.subsystemHealth,
     });
     enemyPlatformDamageController.update(elapsed, running ? realDt : 0, {
       speedKnots: enemyPlatform.speedKnots,

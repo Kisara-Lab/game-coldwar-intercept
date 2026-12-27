@@ -96,6 +96,9 @@ import { initializeWebGpuUltra, type FroxelLightInput, type WebGpuUltraResult, t
 import { TemporalReconstructionPass } from "./visual/temporal-reconstruction-pass";
 import { collectVolumetricLightSamples } from "./visual/volumetric-light-samples";
 import { createNightSubjectFill } from "./visual/night-subject-fill";
+import { BvhPathTracerEngine } from "./visual/cinematic-capture/pathtracer-engine";
+import { sunDirectionToAnglesDeg } from "./visual/cinematic-capture/physical-sky-env";
+import { PhotoStudioController } from "./visual/cinematic-capture/capture-ui";
 import { DynamicScoreRuntime } from "./audio/dynamic-score-runtime";
 import { TacticalAudioBus } from "./audio/tactical-audio-bus";
 import {
@@ -5745,6 +5748,62 @@ controlButton(
   () => commandBus.dispatch({ type: "sim/end-exercise" }),
   mastheadFlow,
 );
+
+const cinematicCaptureEngine = new BvhPathTracerEngine();
+let wasRunningBeforePhoto = false;
+const photoStudio = new PhotoStudioController({
+  isZh: () => userSettings.language === "zh-CN",
+  getInitialSunAngles: () => sunDirectionToAnglesDeg(activeLightingPreset.sunDirection),
+  detectBackend: () => cinematicCaptureEngine.detectBackend(),
+  onStartCapture: (settings, signal, onProgress, onPreview) =>
+    cinematicCaptureEngine.capture({
+      renderer,
+      scene,
+      camera,
+      settings,
+      signal,
+      onProgress,
+      onPreview,
+    }),
+  onClose: () => {
+    if (wasRunningBeforePhoto && !scenarioBriefingLocked) {
+      running = true;
+      activeGuidanceRuntime?.setPaused(false);
+    }
+    syncPauseBadge();
+  },
+});
+const openPhotoStudio = () => {
+  if (photoStudio.isOpen()) return;
+  wasRunningBeforePhoto = running;
+  running = false;
+  activeGuidanceRuntime?.setPaused(true);
+  syncPauseBadge();
+  void photoStudio.open();
+};
+const flowPhotoButton = controlButton(
+  "PHOTO",
+  openPhotoStudio,
+  mastheadFlow,
+);
+flowPhotoButton.id = "flowPhotoStudio";
+flowPhotoButton.title = "Experimental Cinematic Photo Studio (P)";
+
+window.addEventListener("keydown", (e) => {
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+  if (e.key === "Escape" && photoStudio.isOpen()) {
+    e.preventDefault();
+    photoStudio.close();
+  } else if ((e.key === "p" || e.key === "P") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (photoStudio.isOpen()) {
+      photoStudio.close();
+    } else if (!scenarioBriefingLocked) {
+      e.preventDefault();
+      openPhotoStudio();
+    }
+  }
+});
 
 const settingsModal = document.createElement("div");
 settingsModal.className = "restart-confirm-modal";

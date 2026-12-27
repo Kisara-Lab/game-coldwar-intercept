@@ -66,18 +66,18 @@ export function createP95HailstormModel() {
 
   // 1. Stepped ogive radome + EO/MMW seeker aperture + pitot probe (z: -5.7 to -2.4)
   const radomePoints = [
-    new THREE.Vector2(0.02, 0),
-    new THREE.Vector2(0.18, -0.35),
-    new THREE.Vector2(0.46, -1.1),
-    new THREE.Vector2(0.76, -2.05),
-    new THREE.Vector2(0.94, -2.85),
-    new THREE.Vector2(radius, -3.3),
+    new THREE.Vector2(radius, 0),
+    new THREE.Vector2(0.94, 0.45),
+    new THREE.Vector2(0.76, 1.25),
+    new THREE.Vector2(0.46, 2.2),
+    new THREE.Vector2(0.18, 2.95),
+    new THREE.Vector2(0.02, 3.3),
   ];
   const noseGeo = new THREE.LatheGeometry(radomePoints, 28);
-  noseGeo.rotateX(Math.PI / 2);
+  noseGeo.rotateX(-Math.PI / 2);
   const nose = new THREE.Mesh(noseGeo, noseMat);
   nose.name = "radar-radome";
-  nose.position.z = -5.7;
+  nose.position.z = -2.4;
   nose.castShadow = true;
   coreGroup.add(nose);
 

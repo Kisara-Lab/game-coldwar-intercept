@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" role="img" aria-label="AIM-54X-CEC high-loft trajectory and CEC network-native midcourse relay">
+  <defs>
+    <linearGradient id="bg54" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#051118"/>
+      <stop offset="100%" stop-color="#0a1c2b"/>
+    </linearGradient>
+    <linearGradient id="cecZone" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.06"/>
+      <stop offset="50%" stop-color="#22d3ee" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.05"/>
+    </linearGradient>
+    <pattern id="grid54" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#123040" stroke-width="0.8"/>
+    </pattern>
+  </defs>
+
+  <rect width="960" height="440" fill="url(#bg54)"/>
+  <rect x="64" y="62" width="846" height="306" fill="url(#grid54)" stroke="#1d4d63" stroke-width="1.2"/>
+
+  <text x="64" y="34" fill="#67e8f9" font-family="ui-monospace,Consolas,monospace" font-size="14" font-weight="700" letter-spacing="1.6">AIM-54X-CEC PHOENIX // HIGH-LOFT &amp; NETWORK-NATIVE RELAY</text>
+  <text x="910" y="34" text-anchor="end" fill="#6398ad" font-family="ui-monospace,Consolas,monospace" font-size="11" letter-spacing="1.2">SPECULATIVE · CEC-ENABLED ERA</text>
+  <line x1="64" y1="45" x2="910" y2="45" stroke="#67e8f9" stroke-opacity="0.45" stroke-width="1"/>
+
+  <!-- Altitude axis (0..240 -> y=368..62, 1.275 px/unit) -->
+  <g fill="#6ea6ba" font-family="ui-monospace,Consolas,monospace" font-size="10" text-anchor="end">
+    <text x="56" y="371">0</text>
+    <text x="56" y="294">60</text>
+    <text x="56" y="218">120</text>
+    <text x="56" y="141">180</text>
+    <text x="56" y="103">210</text>
+  </g>
+  <text x="20" y="215" fill="#7cb8cd" font-family="ui-monospace,Consolas,monospace" font-size="10" transform="rotate(-90 20 215)" text-anchor="middle" letter-spacing="1">ALTITUDE (WORLD UNITS)</text>
+
+  <!-- Range axis (0..1500 -> x=84..894, 0.54 px/unit) -->
+  <!-- r=360: 278, r=1280: 775, r=1380: 829, r=1450: 867 -->
+  <g fill="#6ea6ba" font-family="ui-monospace,Consolas,monospace" font-size="10" text-anchor="middle">
+    <text x="84" y="408">0 (F-14A)</text>
+    <text x="278" y="408">360</text>
+    <text x="462" y="408">700</text>
+    <text x="678" y="408">1100</text>
+    <text x="775" y="408" fill="#ffd28a">1280</text>
+    <text x="867" y="408" fill="#67e8f9">1450</text>
+  </g>
+  <text x="489" y="428" fill="#7cb8cd" font-family="ui-monospace,Consolas,monospace" font-size="10" text-anchor="middle" letter-spacing="1">SLANT RANGE (WORLD UNITS)</text>
+
+  <!-- CEC Midcourse Relay Corridor -->
+  <rect x="278" y="62" width="497" height="306" fill="url(#cecZone)"/>
+  <line x1="278" y1="62" x2="278" y2="368" stroke="#22d3ee" stroke-dasharray="4 4" stroke-opacity="0.55"/>
+  <line x1="775" y1="62" x2="775" y2="368" stroke="#ffd28a" stroke-dasharray="4 4" stroke-opacity="0.65"/>
+
+  <!-- Historical AIM-54A max marker -->
+  <line x1="829" y1="220" x2="829" y2="368" stroke="#94a3b8" stroke-dasharray="4 3" stroke-width="1.3"/>
+  <text x="826" y="328" text-anchor="end" fill="#cbd5e1" font-family="ui-monospace,Consolas,monospace" font-size="9.5">AIM-54A MAX (1380)</text>
+
+  <!-- High-Loft Trajectory Curve (loft alt 210 -> y=100) -->
+  <path d="M 84,302 C 138,195 202,100 278,100 L 660,100 C 722,100 752,148 775,204 L 867,298" fill="none" stroke="#67e8f9" stroke-width="3.2" stroke-linecap="round"/>
+
+  <!-- Active Seeker Cone (170 range, 55° FOV) -->
+  <polygon points="775,204 888,248 844,332" fill="#ffd28a" fill-opacity="0.20" stroke="#ffd28a" stroke-width="1.2"/>
+  <circle cx="775" cy="204" r="5" fill="#ffd28a"/>
+  <text x="772" y="182" text-anchor="end" fill="#ffd28a" font-family="ui-monospace,Consolas,monospace" font-size="10" font-weight="700">ACTIVE SEEKER (170 / 55°)</text>
+
+  <!-- CEC Sensor Relay Nodes (E-2C + CG-57) -->
+  <g stroke="#22d3ee" stroke-dasharray="3 4" stroke-opacity="0.72" stroke-width="1.4">
+    <line x1="418" y1="262" x2="480" y2="104"/>
+    <line x1="560" y1="340" x2="590" y2="104"/>
+  </g>
+  <rect x="358" y="254" width="120" height="24" rx="4" fill="#0b2838" stroke="#22d3ee"/>
+  <text x="418" y="270" text-anchor="middle" fill="#b8f3ff" font-family="ui-monospace,Consolas,monospace" font-size="10" font-weight="700">E-2C HAWKEYE</text>
+
+  <rect x="498" y="332" width="124" height="24" rx="4" fill="#0b2838" stroke="#22d3ee"/>
+  <text x="560" y="348" text-anchor="middle" fill="#b8f3ff" font-family="ui-monospace,Consolas,monospace" font-size="10" font-weight="700">CG-57 / CGN-9</text>
+
+  <text x="525" y="84" text-anchor="middle" fill="#67e8f9" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">CEC MEASUREMENT-LEVEL MIDCOURSE HANDOFF (LOFT ALT 210)</text>
+
+  <!-- Shooter & Target -->
+  <circle cx="84" cy="302" r="5" fill="#67e8f9"/>
+  <text x="94" y="322" fill="#d0f4ff" font-family="ui-monospace,Consolas,monospace" font-size="10" font-weight="700">F-14A LAUNCH</text>
+  <text x="94" y="336" fill="#90c2d4" font-family="ui-monospace,Consolas,monospace" font-size="9.5">(may crank/turn cold)</text>
+  <circle cx="867" cy="298" r="5.5" fill="#ff6b6b" stroke="#ffd2d2" stroke-width="1.5"/>
+
+  <!-- Specs Box -->
+  <rect x="82" y="78" width="182" height="90" rx="5" fill="#071822" fill-opacity="0.9" stroke="#245c73"/>
+  <text x="92" y="96" fill="#67e8f9" font-family="ui-monospace,Consolas,monospace" font-size="10" font-weight="700">AIM-54X-CEC SPECS</text>
+  <g fill="#c2dfe9" font-family="ui-monospace,Consolas,monospace" font-size="9.5">
+    <text x="92" y="112">• Range : 12 – 1450</text>
+    <text x="92" y="126">• Speed : 19 · Turn 17°/s</text>
+    <text x="92" y="140">• Boost/Sus: 6s / 24s</text>
+    <text x="92" y="154">• Max Flight: 110 s</text>
+  </g>
+</svg>

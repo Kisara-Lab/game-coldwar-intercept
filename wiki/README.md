@@ -19,7 +19,8 @@
 - IRST、ESM、被动航迹、EMCON 三态和被动航迹融合。
 - Link 11、Link 16 年代层与渐进式断链。
 - `cec-enabled` 时代的 Long Beach、CG-57、E-2C 测量级 CEC。
-- 合法舰载防空闭环：航迹 → 火控 → 交战队列 → 通道 → 弹药 → VLS/发射架 → 物理离舰。
+- 合法舰载防空闭环：航迹 → 火控 → 交战队列 → 通道 → 弹药 → 逐单元 Mk 41 / Mk 10 发射器 → 物理离舰与分家族发射特效。
+- **v1.22.0 新增**：原生 WebGPU Ultra / **`EPIC • North Atlantic Observatory`** 画质、24 小时动态时间与 4K 银河星空、平面水反、三舰独立 CAD 建模（4 档 LOD）与 3D 实体战损、**4 款空想武器**（[P-95 Hailstorm](WEAPONS/P95_HAILSTORM.md) / [P-98 Flashveil](WEAPONS/P98_FLASHVEIL.md) / [P-105 Sidestep](WEAPONS/P105_SIDESTEP.md) / [RIM-165](WEAPONS/RIM165_SIDETHRUST.md)）、沉浸式左侧任务大厅、精简顶栏与**可视化场景编辑器**（[SCENARIO_EDITOR](SCENARIOS/SCENARIO_EDITOR.md)）。
 - F-14、Tu-16K、A-6E、MiG-29、E-2C 与 Tu-126 空中平台。
 - AAR/Tacview 遥测、场景 JSON 校验/编译和可复用场景平台。
 
@@ -29,4 +30,4 @@
 
 ## 反辐射能力与后续方向
 
-反辐射作战与反辐射导弹已具备基础实体回路（独立 emitter、ESM/IRST、SEAD、AGM-45/AGM-88 寻的生命周期）；拖曳诱饵、更完整的 CEC 网络协同和沙盒场景编辑器仍属于后续扩展。
+反辐射作战与反辐射导弹已具备基础实体回路（独立 emitter、ESM/IRST、SEAD、AGM-45/AGM-88 寻的生命周期）；**可视化场景编辑器**已于 v1.22.0 上线（见 [SCENARIO_EDITOR](SCENARIOS/SCENARIO_EDITOR.md)）。航母起降、空中加油与拖曳诱饵仍属于后续扩展。

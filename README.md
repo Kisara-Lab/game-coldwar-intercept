@@ -1,13 +1,13 @@
 # NTU Intercept
 
-## v1.21 场景平台：全频带阻塞干扰
+## v1.22.0：WebGPU EPIC 天文观测、独立舰船 CAD 建模、空想武器、任务大厅与场景编辑器
 
-新增版本化JSON场景平台、场景导入导出、开场作战简报、三档动态引导、确定性空间天气、Link 11/16传播退化、平台失联条令和“极夜断链”联合场景。场景数据与运行时执行彻底分离，为后续剧情场景和沙盒场景编辑器保留统一格式。详见[场景平台文档](docs/zh/SCENARIO_SYSTEM.md)。
+新增实验性 **`EPIC • North Atlantic Observatory`** 发烧画质（含风险确认强开）、**24 小时动态时间系统与真实银河星空**、**三舰独立高精 CAD 建模 + 4 档 LOD + 3D 实体战损与逐单元 VLS 破坏**、**分发射器家族发射特效与动画**、**4 款空想武器**（`P-95 Hailstorm` / `P-98 Flashveil` / `P-105 Sidestep` / `RIM-165`）、**沉浸式左侧任务大厅 + 精简顶栏 `MORE ▾`**、**自由镜头 (`V`) / 右键自由环视 / 一键赏景隐藏 UI (`H`) / 摄影棚 (`P`)**，以及全功能**可视化场景编辑器**（`scenario-editor.html`）。完整变更见 [CHANGELOG](CHANGELOG.md)。
 
 **冷战海空联合交战与导弹拦截 3D 沙盘。** 从雷达探测、航迹质量、数据链和火控授权，到实体发射器、分阶段制导、电子战、毁伤与 AAR，整条交战链都可以观察和复核。
 
-> 当前 main 文档 · 核对日期：2026-10-24。最近发布标签为 v1.21.1（2026-08-12）。<br>
-> main 已包含后续改动；[CHANGELOG](CHANGELOG.md) 区分已发布版本与 Unreleased，包版本与 HUD 暂未升级。
+> 当前版本：**`v1.22.0`** · 核对日期：2026-12-27。<br>
+> `package.json` 与网页 HUD 同步显示 `V1.22.0`；详细变更见 [CHANGELOG](CHANGELOG.md)。
 
 ## 在线演示
 
@@ -73,9 +73,9 @@ Kh-22 使用独立的程序化模型，不再复用苏系导弹通用外形。�
 
 | 状态 | 能力 |
 |---|---|
-| **Stable** | 核心模拟回路、雷达航迹、舰载防空、实体发射器、ECM/诱饵、AAR 与 ACMI |
-| **Optional** | 多舰编队、联合空战、AEW/GCI、Link 11 与年代限制下的 Link 16 |
-| **Experimental** | WebGPU Ultra、计算体积云、FFT 海洋、计算粒子与时域重建 |
+| **Stable** | 核心模拟回路、雷达航迹、舰载防空、实体发射器、ECM/诱饵、AAR/ACMI、可视化场景编辑器、沉浸式任务大厅 |
+| **Optional** | 多舰编队、联合空战、AEW/GCI、Link 11/16、年代限制 CEC、ARM/SEAD、4 款空想武器（`P-95 / P-98 / P-105 / RIM-165`） |
+| **Experimental** | 原生 WebGPU Ultra、`EPIC • North Atlantic Observatory`、SSGI / 4K-8K TileShadow、平面水反、4K 银河星空、3 级联 FFT 海洋、Froxel、间接近光粒子、摄影棚 (`P`) |
 
 - 独立舰艇实体：USS Long Beach (CGN-9)、USS Lake Champlain (CG-57) 与 Moskva。
 - 独立空中实体：F-14A、A-6E、Tu-16K、MiG-29A、E-2C 与 Tu-126。
@@ -129,12 +129,13 @@ npm run build
 | 目标 | 文档 |
 |---|---|
 | 立即试玩并了解镜头、控制和 AAR | [在线演示](https://cwi.kisara.info) · [操作指南](docs/zh/OPERATIONS.md) |
+| 使用可视化场景编辑器与 JSON 想定 | [场景编辑器百科](wiki/SCENARIOS/SCENARIO_EDITOR.md) · [场景平台文档](docs/zh/SCENARIO_SYSTEM.md) |
+| 了解渲染画质、24h 时间与星空/水反 | [渲染与环境百科](wiki/MECHANICS/RENDERING_AND_ENVIRONMENT.md) · [WEBGPU_ULTRA.md](docs/WEBGPU_ULTRA.md) |
 | 理解 OODA、传感器、制导、电子战和毁伤 | [机制手册](docs/zh/SIMULATION.md) · [机制 Wiki](wiki/MECHANICS/README.md) |
-| 查看舰船、飞机和每型导弹参数 | [平台目录](wiki/PLATFORMS/README.md) · [导弹参数总表](wiki/WEAPONS/MISSILE_PARAMETERS.md) |
+| 查看舰船、飞机和每型导弹参数（含 4 款空想武器） | [平台目录](wiki/PLATFORMS/README.md) · [导弹参数总表](wiki/WEAPONS/MISSILE_PARAMETERS.md) |
 | 研究遥测、AAR 和 Tacview 数据 | [遥测与分析](docs/zh/TELEMETRY.md) · [AAR 机制](wiki/MECHANICS/DAMAGE_AND_AAR.md) |
 | 开发新平台或理解所有权边界 | [架构与扩展](docs/zh/ARCHITECTURE.md) · [ARCHITECTURE.md](ARCHITECTURE.md) |
 | 运行回归测试或准备发布 | [验证与发布](docs/zh/VERIFICATION.md) · [CHANGELOG](CHANGELOG.md) |
-| 了解 WebGPU Ultra 状态和限制 | [WEBGPU_ULTRA.md](docs/WEBGPU_ULTRA.md) |
 
 ## 源码地图
 
@@ -162,8 +163,9 @@ src/
   platforms/       敌方平台目录、模型与执行
   surface/         水面资产画廊
   aar/             AAR、ACMI 记录与下载
-  visual/          海洋、大气、云、光照及 WebGPU 实验路径
-  models/          程序化舰船、飞机和武器模型
+  editor/          可视化场景编辑器（画布、历史栈、存储、属性与触发器）
+  models/          程序化舰船（models/ships/* 独立 CAD + 4 档 LOD）、飞机和武器模型
+  visual/          海洋与平面水反、Bruneton 大气、4K 银河星空、24h 动态时间、WebGPU Ultra/EPIC、实体战损与发射特效
   main.ts          场景装配、帧循环、UI 与兼容桥接
   input.ts         输入目标判断与快捷键保护
 scripts/           逻辑、浏览器、截图和回归验证
@@ -174,7 +176,7 @@ wiki/              中英文机制、平台、武器和场景索引
 
 ## 项目状态
 
-当前版本线为 `v1.21.1`，网页 HUD 显示 `V1.21.1`。发布功能、边界和验证证据见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本为 `v1.22.0`，网页 HUD 显示 `V1.22.0`。发布功能、边界和验证证据见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可
 

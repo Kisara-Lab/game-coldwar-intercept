@@ -21,8 +21,11 @@ This Wiki documents the implemented 3D Cold War naval and air-intercept simulati
 
 **Anti-radiation operations and missiles**: implemented emitter tracks, ARM seeker lifecycle and era-gated SEAD integration. The `MIG-29A-SEAD` / `Kh-31P-C` pair is a fictional late-Soviet capability. See [version boundaries](VERSIONING.md) and [architecture](../../ARCHITECTURE.md).
 
-## Newly documented systems
+## Newly documented systems (v1.22.0)
 
+- [Rendering, 24h dynamic time & environment](MECHANICS/RENDERING_AND_ENVIRONMENT.md) — WebGPU Ultra, opt-in `EPIC • North Atlantic Observatory`, planar water reflections, 4K Milky Way sky, and nocturnal lighting.
+- [Visual Scenario Editor](SCENARIOS/SCENARIO_EDITOR.md) — interactive tactical chart, 13 threats, `RIM-165` loadout sync, 8 time-of-day presets, triggers, and Play in Sim round-trip.
+- Speculative weapons: [P-95 Hailstorm](WEAPONS/P95_HAILSTORM.md), [P-98 Flashveil](WEAPONS/P98_FLASHVEIL.md), [P-105 Sidestep](WEAPONS/P105_SIDESTEP.md), and [RIM-165](WEAPONS/RIM165_SIDETHRUST.md).
 - [Scenario platform](SCENARIOS/SCENARIO_PLATFORM.md) — JSON schema, validation, compilation and legacy adapters.
 - [Telemetry and Tacview](MECHANICS/TELEMETRY_PIPELINE.md) — shared event model for HUD, AAR, analytics and ACMI.
 - [AIM-54X CEC](WEAPONS/AIM54X_CEC.md) — future-only network-native Phoenix variant.

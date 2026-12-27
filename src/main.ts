@@ -7272,12 +7272,14 @@ helpModal.innerHTML = `<div class="restart-confirm-card help-card">
       <h3>CONTROLS</h3>
       <ul class="help-list">
         <li><b>LMB Drag / Wheel</b> — Orbit &amp; zoom camera</li>
+        <li><b>RMB Drag / MMB (Shift+RMB)</b> — Free-look &amp; pan</li>
+        <li><b>V (WASD / Q/E / Shift)</b> — Free-Cam scenic flight</li>
+        <li><b>H / P</b> — Hide UI scenic mode / Photo Studio</li>
         <li><b>1–3</b> — Ship, Tracking, Missile-Follow views</li>
         <li><b>4–9</b> — Threat, OPFOR, All/Blue/Red Air, Air Overview</li>
         <li><b>F / 0</b> — Focus selected target / Reset overview</li>
-        <li><b>Space</b> — Pause / Resume simulation</li>
+        <li><b>Space / C</b> — Pause / Auto-orbit camera</li>
         <li><b>N / Shift+N</b> — Toggle Tactical Network &amp; cycle filter</li>
-        <li><b>C</b> — Toggle Cinematic camera</li>
         <li><b>Shift+R</b> — Restart simulation (with confirmation)</li>
       </ul>
     </div>
@@ -7287,14 +7289,15 @@ helpModal.innerHTML = `<div class="restart-confirm-card help-card">
         <li><b>○ ORGANIC</b> — Own-ship radar track</li>
         <li><b>◇ DATALINK</b> — Link 11 / Link 16 cue (no weapon authority)</li>
         <li><b>◆ FIRE CONTROL</b> — Illumination-grade track ready for SAM</li>
-        <li><b>EMCON</b> — Emission Control (Active / EMCON / Passive)</li>
-        <li><b>CEC</b> — Cooperative Engagement Capability</li>
+        <li><b>EMCON / CEC</b> — Emission Control &amp; Cooperative Engagement</li>
         <li><b>AEW</b> — Airborne Early Warning (E-2C Hawkeye)</li>
         <li><b>CIWS / SRBOC</b> — Close-In Weapon System / Chaff Decoy</li>
+        <li><b>RCS / FLASHVEIL</b> — P-105 / RIM-165 divert &amp; P-98 precursor</li>
       </ul>
     </div>
   </div>
   <div class="help-gallery-links">
+    <a class="hud-btn" href="./scenario-editor.html">SCENARIO EDITOR</a>
     <a class="hud-btn" href="/aircraft-gallery.html">AIRCRAFT GALLERY</a>
     <a class="hud-btn" href="/surface-gallery.html">SURFACE FLEET GALLERY</a>
     <a class="hud-btn" href="/webgpu-lab.html">WEBGPU LAB</a>

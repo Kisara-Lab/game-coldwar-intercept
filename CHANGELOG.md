@@ -1,33 +1,51 @@
 # Changelog
 
 Release history follows repository tags. `Unreleased` describes changes on main after
-v1.21.1; it does not announce a new release or change the package/HUD version.
+the latest released version.
 
 ## Unreleased
 
+## 1.22.0 - 2026-12-27
+
 ### Added
 
-- RBS-15 Mk. II and Exocet MM38 as independent in-flight threats with distinct canard/intake and solid-rocket silhouettes, raid presets, scenario round trips and bilingual sources. Mk. II is explicitly later than the default Cold War scenario; no new launch platforms or later-generation capabilities.
-
-- R-360 Neptune, baseline 3M24 Uran and Type 80 ASM-1 as independent in-flight sandbox/scenario threats, with procedural models, raid presets and bilingual references. No new launcher or aircraft compatibility; no inherited Harpoon HOJ, pop-up or weaving capability.
-- Passive IRST/ESM sensing, passive-track fusion and platform EMCON states (#12).
-- Measurement-level CEC, covariance fusion, network diagnostics and engagement support in the explicit `cec-enabled` era (#16). Link 11/16 remain separate services.
-- Anti-radiation emitter tracking, seeker acquisition/loss/reacquisition and era-gated SEAD missions (#18). `MIG-29A-SEAD` and `Kh-31P-C` are fictional late-Soviet capabilities.
-- Shared radar horizon, named RCS profiles and uncertainty conversions, plus catalog-gated look-down pulse-Doppler filtering for AWG-9/N019 air search (#36). This is a game-scale detection/track-quality model, not a PRF, terrain or seeker simulation.
+- **Native WebGPU Ultra Full Pipeline & `EPIC • North Atlantic Observatory` Tier**:
+  - Wired native `SSGINode` (half-res recurrent GI + denoiser) and `TileShadowNode` (`2×2` `4096×4096` Ultra / `4×4` `8192×8192` EPIC flagship-following shadows) alongside Bruneton 3-LUT atmosphere, 3D Froxel scattering (`120×68×48` / `160×90×64`), Hi-Z pyramid, switchable `TRAA`/`TAAU`/`FSR1` upscalers, `shader-f16`/`subgroups` gating, indirect GPU particle compaction (`131K` / `262K`), `BundleGroup`, and live GPU timestamp profiler (`[P]`).
+  - Added **planar water reflections** (`0.5×` Ultra / `0.75×` 5-tap EPIC) and **real-astronomical celestial Milky Way night sky** (`4096×2048` HDR on EPIC).
+  - Added the opt-in enthusiast **EPIC • North Atlantic Observatory** tier with an explicit risk confirmation checkbox and force-override modal (`#sbWebGpuEpicRiskBox` / `#epicRiskGateModal`).
+- **24-Hour Dynamic Time-of-Day System** (`src/visual/time-of-day-system.ts`): 6 quick presets (`05:30` Dawn, `12:00` Noon, `16:00` Golden, `18:45` Dusk, `19:45` Blue Hour, `00:30` Midnight), continuous clock flow (`0X / 1X / 60X / 360X`), synchronized sky/sun/moon/fog/exposure, ship nocturnal lighting, and toggleable searchlights (default off).
+- **4 Concept / Speculative Weapons**:
+  - **P-95 Hailstorm** (`src/threats/p95-hailstorm.ts`): anti-ship cluster munition dispensing 42 submunitions (28 EFP + 14 anti-radar) across 3 waves over the deck.
+  - **P-98 Flashveil** (`src/threats/p98-flashveil.ts`): standoff precursor triggering 3 intense flashes and metallic dust clouds that degrade radar and blind optical/CIWS tracking prior to follow-on strikes.
+  - **P-105 Sidestep** (`src/threats/p105-sidestep.ts`): aerospace RCS side-thrust maneuvering anti-ship missile (28G lateral bursts).
+  - **RIM-165** (`src/interceptor-data.ts`): hit-to-kill RCS lateral-divert anti-air interceptor (`52°/s` turn rate, `hasRcsDivert: true`, `hitToKill: true`).
+- **Independent High-Precision Warship CAD Models & 4-Tier LOD** (`src/models/ships/long-beach/`, `src/models/ships/ticonderoga/`, `src/models/ships/moskva/`): ground-up per-ship modeling (`standard / high / ultra / epic`, `256 → 2048px` PBR textures), realistic low freeboard, true-scale Mk 10, authentic 4-face SPY-1B placement, solid pyramidal Soviet foremast, white-capped 16× P-500 Bazalt, and tilted circular-lens 3R41 Top Dome.
+- **3D Physical Ship Battle Damage & Cell-by-Cell VLS Destruction** (`src/visual/ship-damage-system.ts`): 4-tier damage LOD (`256→1024px` scorch/fracture, `6→14` armor petals, hanging wires on Ultra/EPIC), dual hull+superstructure charring, flush `+Z` sensor-face overlays, cluster micro-breaches, real cell-by-cell Mk 41 lid destruction, and circular rotary-drum S-300F VLS pit destruction.
+- **Launcher-Family Launch VFX & Ship Animations** (`src/visual/launch-effects.ts`): distinct VFX for Mk 41 VLS (vertical core + 360° deck ring), Mk 10 rail (rail-tail booster jet), Harpoon canister (muzzle + rear backblast), and Moskva P-500 Bazalt (double-ended blast + physics-tumbling white nose cap), plus soft funnel exhaust (zero smoke on nuclear CGN-9), hoist-pinned flag wave, and spinning Moskva radars.
+- **Immersive Mission Lobby, Streamlined Masthead & Camera/Scenic Controls**:
+  - Replaced the stacked opening form wall with a compact left-docked glass Mission Lobby (4 quick-start mode cards, ship/graphics segmented selectors, featured homepage **Scenario Editor** button, quick option chips, collapsible 4-tab Advanced Sandbox drawer preserving all `#sb*` IDs) and top-right utility pill (`TOOLS ▾`, `SCENIC`, `EN/中文`, `⚙`, `?`).
+  - Streamlined in-game masthead to `PAUSE`, `TIME: 1X`, `FREE CAM`, `HIDE UI`, and `MORE ▾` dropdown.
+  - Added RMB free-look, MMB/`Shift+RMB` pan, `V` Free-Cam (`WASD/QE/Shift`), one-click Scenic Hide-UI (`H`), and `P` Photo Studio shortcut.
+- **Visual Scenario Editor Integration** (`scenario-editor.html`, `src/editor/editor-app.ts`): integrated `P-95 Hailstorm`, `P-98 Flashveil`, `P-105 Sidestep` (with auto-altitude and weapon notes), `RIM-165` ship loadout + flagship ammo sync, 8 time-of-day presets + `startHour` + `timeFlowRate` + `coastBackdropId`, and end-to-end `?scenarioDraft=...` launch round-trip.
+- Earlier post-1.21.1 additions included in this release: RBS-15 Mk. II, Exocet MM38, R-360 Neptune, baseline 3M24 Uran, and Type 80 ASM-1 as in-flight threats; passive IRST/ESM & EMCON (#12); measurement-level CEC in `cec-enabled` era (#16); anti-radiation emitter tracking & era-gated SEAD (`MIG-29A-SEAD`, `Kh-31P-C`, #18); shared radar horizon, named RCS profiles, and look-down pulse-Doppler filtering (#36).
 
 ### Fixed
 
-- Reserve return fuel when planning strike missions (#17).
-- Keep setup-field typing from activating sandbox hotkeys (#19); prevent the About panel from intercepting ECM controls (#36).
-- Apply scenario `worldUnitsPerKm` to distance displays, radar geometry and horizontal Tacview export (#20), and preserve metre/world-unit uncertainty boundaries in fleet tracks (#36).
-- Use seeker-specific observed defensive axes and noise-dependent turn tie-breaking without exposing hidden aircraft positions (#23, #24).
-- Respect emitter health, emission edges, reset lifecycle and catalogued ARM flight ceilings; add the missing Kh-31P-C seeker profile and share emitter-track admissibility policy (#25, #27–#30).
-- Settle the owning engagement ledger when an air missile is hard-killed (#31).
+- Tagged every Ticonderoga (CG-57) Mk 41 VLS cell with `bank: "FWD" | "AFT"` so `vlsLoadOrder()` loads all 122 cells (`FWD 61/61 · AFT 61/61`, `MR 48 / ER 32 / RCS 16`) instead of `0/0` (`WAIT: MAG EMPTY`), restoring automatic and manual SAM launches.
+- Restored `autoFire`, `ciwsEnabled`, and default salvo parameters when switching back from Pure Air / Polar Blackout modes; honored `simulation.autoFire` in compiled scenarios.
+- Fixed `Number(todSearchParams.get("timeOfDayHour"))` evaluating `null` as `0`, which inadvertently booted the default scene at midnight `0X` and ignored scenario `timeOfDay`.
+- Fixed `#todBar` z-index stacking so the masthead `MORE ▾` dropdown always renders cleanly on top.
+- Fixed Mk 10 reload arm clipping and forward stow azimuth (`0`).
+- Earlier post-1.21.1 fixes included: return-fuel reserve (#17), setup-field hotkey guard (#19), scenario `worldUnitsPerKm` propagation (#20), seeker-specific defensive axes (#23, #24), emitter health/ceiling/admissibility fixes (#25, #27–#30), and air-missile engagement ledger settlement (#31).
 
-### Maintenance
+### Documentation
 
-- Read shipped ARM catalog literals through a non-executing TypeScript AST reader for ballistics verification (#26).
-- Expand Review CI with input, scale, radar, ARM, defensive-axis and engagement-settlement regressions. Refresh current architecture, source maps and bilingual version notes.
+- Comprehensive v1.22.0 bilingual documentation & Wiki encyclopedia refresh: updated `README.md`, `README_EN.md`, `docs/WEBGPU_ULTRA.md`, `docs/zh/OPERATIONS.md`, `docs/zh/SCENARIO_SYSTEM.md`, `docs/zh/VERIFICATION.md`, `docs/zh/ARCHITECTURE.md`, `wiki/` and `wiki/en/` indexes/weapons/platforms/mechanics, plus in-app About and Help modal.
+- Added 6 new bilingual Wiki guides: `P95_HAILSTORM`, `P98_FLASHVEIL`, `P105_SIDESTEP`, `RIM165_SIDETHRUST`, `RENDERING_AND_ENVIRONMENT`, and `SCENARIO_EDITOR`.
+
+### Verification
+
+- `npm run verify:docs`, `npm run build` (`verify:seo:built`), `npm run verify:lobby-ui`, `npm run verify:scenario-editor`, `npm run verify:launch-effects`, `npm run verify:webgpu-epic-observatory`, `npm run verify:camera-scenic-ui`, `npm run verify:scenario-system`, `npm run verify:scenario-triggers`, `npm run verify:scenario-objectives`.
 
 ## 1.21.1 - 2026-08-12
 

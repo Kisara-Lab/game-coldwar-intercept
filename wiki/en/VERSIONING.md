@@ -1,8 +1,17 @@
 # Wiki Versioning
 
-The package and HUD remain `1.21.1`, matching the latest release tag (2026-08-12). This page and current entry points were checked against main on 2026-10-24. Later work belongs to [Unreleased](../../CHANGELOG.md), not retrospectively to v1.21.1. Individual pages may retain their last material-update snapshot; an older header does not mean feature removal. Values are game-scaled, not real-world deployment data. Update both languages when mechanisms change.
+The package and HUD are now **`1.22.0`** (reviewed 2026-12-27). See [CHANGELOG](../../CHANGELOG.md) for the complete release record. Values are game-scaled, not real-world deployment data. Update both languages when mechanisms change.
 
-## v1.21 and current main
+## v1.22.0 highlights
+
+- Native zero-readback WebGPU Ultra pipeline (`SSGINode`, 4K `TileShadowNode`, planar water reflections, Milky Way sky, Froxel, indirect GPU particles) plus the opt-in **`EPIC • North Atlantic Observatory`** enthusiast tier with explicit risk confirmation.
+- **24-hour dynamic time-of-day system** (6 presets, `0/1/60/360X` flow, nocturnal ship lighting, searchlights default off).
+- **Independent per-ship CAD warships (4-tier LOD)**, **3D physical battle damage & cell-by-cell Mk 41 / rotary-drum S-300F VLS destruction**, and **launcher-family launch VFX**.
+- **4 speculative weapons**: `P-95 Hailstorm`, `P-98 Flashveil`, `P-105 Sidestep`, and `RIM-165`.
+- **Immersive left-docked Mission Lobby**, streamlined masthead (`MORE ▾`), Free-Cam (`V`), RMB free-look, Hide UI (`H`), and Photo Studio (`P`).
+- **Visual Scenario Editor** (`scenario-editor.html`) shipped with 13 threats, `RIM-165` loadout sync, and 24h time controls.
+
+## v1.21 and earlier history
 
 v1.21.0 introduced versioned scenarios, Full-Spectrum Blackout, space weather and lost-comms doctrine; v1.21.1 corrected orchestration, missions and objective settlement. Later main includes passive sensing, CEC, ARM/SEAD and radar scale/Doppler changes. See [architecture](../../ARCHITECTURE.md) and the [radar specification](../../docs/zh/RADAR-MODEL.md) for ownership and limits.
 
@@ -28,4 +37,4 @@ Passive IRST/ESM sensing, EMCON, and CEC are implemented as explicit, era-gated 
 
 **Anti-radiation operations and missiles**: emitter state, observed tracks, dedicated seeker acquisition/loss/reacquisition and SEAD mission integration are implemented. Era and catalog gates apply; availability is not universal.
 
-Carrier operations, aerial refuelling, towed decoys and a sandbox scenario editor remain future work. WebGPU Ultra remains an experimental hybrid backend.
+Carrier operations, aerial refuelling, and towed decoys remain future work. The visual scenario editor shipped in v1.22.0; WebGPU Ultra / EPIC run on the experimental native zero-readback backend.

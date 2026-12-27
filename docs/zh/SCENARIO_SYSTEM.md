@@ -1,7 +1,7 @@
-# 场景平台与“极夜断链”
+# 场景平台、可视化场景编辑器与“极夜断链”
 
-> 当前 main 场景平台 · 核对日期：2026-10-24。<br>
-> 场景平台自 v1.21.0 引入；后续修正见 [CHANGELOG](../../CHANGELOG.md)。模块所有权见[架构](ARCHITECTURE.md)。
+> 文档数据戳：v1.22.0 · 2026-12-27。<br>
+> 场景平台自 v1.21.0 引入，v1.22.0 已上线可视化场景编辑器并完整接入 13 种威胁、`RIM-165` 挂载与 24 小时动态时间系统。模块所有权见[架构](ARCHITECTURE.md)。
 
 场景平台使用版本化JSON保存兵力、位置、航向、航线、任务、环境、时间线、目标和引导。JSON只包含数据；Three.js对象、平台构造函数、AI运行时和武器执行器由TypeScript编译层注入。
 
@@ -24,12 +24,20 @@ Scenario JSON
 
 未加载场景或声明值非法时，运行时回退到默认比例 `10`，不会用零或负值去除距离。
 
+## 可视化场景编辑器（v1.22.0）
+
+首页任务大厅底部直接提供 **`SCENARIO EDITOR`（场景编辑器）** 按钮，打开 `scenario-editor.html`。详见[场景编辑器百科](../../wiki/SCENARIOS/SCENARIO_EDITOR.md)。
+
+- **13 种威胁武器**：除原有 10 型导弹外，已接入 `P-95 Hailstorm`、`P-98 Flashveil`、`P-105 Sidestep`（默认巡航高度自动填充、附特性说明并正确锁定 `in-flight` 发射源）。
+- **舰船挂载与旗舰同步**：`SCENARIO_SHIP_LOADOUT_IDS` 已包含 `RIM-165`（青色高亮）；点击「Play in Sim」通过 `?scenarioDraft=...` 启动时，`flagship.loadout` 与 `simulation.autoFire` 会完整同步至主模拟器。
+- **24 小时时间与环境**：支持 8 档 `timeOfDay` 预设（`afternoon / polar-twilight / dawn / noon / golden / dusk / blue-hour / midnight`）、`startHour`（`0–24`）、`timeFlowRate`（`0 / 1 / 60 / 360`）以及 `coastBackdropId`。
+
 ## 导入与导出
 
-- 沙盒面板中的 `IMPORT SCENARIO JSON` 会先迁移、校验和规范化；非法文件不会部分启动。
-- 文件上限为2 MB，不允许脚本或外部资源引用。
+- 高级沙盒面板的 `SCENARIO` 标签页提供 `IMPORT SCENARIO JSON` / `COPY BUILT-IN` / `EXPORT SCENARIO JSON` / `SCENARIO EDITOR` 入口，导入时会先迁移、校验和规范化；非法文件不会部分启动。
+- 文件上限为 2 MB，不允许脚本或外部资源引用。
 - `EXPORT SCENARIO JSON` 输出稳定排序的规范化文档，便于版本控制。
-- 内置场景与用户导入场景使用同一编译器，为未来沙盒编辑器保留统一保存格式。
+- 内置场景、编辑器草稿与用户导入场景使用同一编译器。
 
 ## 全频带阻塞干扰：极夜断链
 
@@ -51,6 +59,9 @@ Scenario JSON
 
 ```bash
 npm run verify:scenario-system
+npm run verify:scenario-triggers
+npm run verify:scenario-objectives
+npm run verify:scenario-editor
 npm run verify:space-weather
 npm run verify:scenario-guidance
 npm run verify:lost-comms

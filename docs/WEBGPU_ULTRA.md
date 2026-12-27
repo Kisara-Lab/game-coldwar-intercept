@@ -70,7 +70,37 @@
 - `npm run verify:webgpu-clustered` (verifies native `ClusteredLighting` with live explosion point lights)
 - `npm run verify:webgpu-migration-lab` (lightweight `/webgpu-lab.html` regression gate, including `?hiz=on&mdi=on` Hi-Z culling benchmark)
 - `npm run verify:webgpu-ssgi-tileshadow` (4-way A/B daylight flagship comparison + 2× crops, combat launch, aurora night, `TRAA`/`TAAU`/`FSR1` matrix, and runtime HUD/Settings toggle checks)
+- `npm run verify:webgpu-water-reflections` (verifies planar water reflections + sky LUT reflections)
+- `npm run verify:night-sky-milkyway` (verifies procedural astronomical starfield & Milky Way dome)
+- `npm run verify:time-of-day` (verifies 24-hour dynamic lighting, nocturnal lights & searchlight toggle)
+- `npm run verify:webgpu-epic-observatory` (verifies EPIC risk-gate persistence, 8K shadows, 128² 3-cascade FFT ocean, 4K sky, 262K particles)
 - `npm run bench:webgpu` (serial A/B benchmark across `TRAA 1.0x`, `TAAU 0.75x`, `FSR1 0.75x`, `f16`/`subgroups` off baseline, and `/webgpu-lab.html` Hi-Z culling)
+
+## `EPIC • North Atlantic Observatory` Tier (v1.22.0)
+
+`webgpu-epic` is an opt-in enthusiast preset on the native `WebGPURenderer` path. Selecting EPIC requires explicitly checking the GPU risk-warning confirmation box (`#sbWebGpuEpicRiskBox` / `#sbWebGpuEpicAcceptRisk`, or the force-override modal `#epicRiskGateModal` on reload).
+
+| Subsystem | `webgpu-ultra` | `webgpu-epic` (Observatory) |
+|---|---|---|
+| Celestial Night Sky | Compute procedural starfield & Milky Way | `4096×2048` HDR Milky Way (`COMPUTE_CELESTIAL_4096X2048_EPIC_OBSERVATORY_ZERO_READBACK`) |
+| Directional Shadows | `TileShadowNode` `2×2` = `4096×4096` | `TileShadowNode` `4×4` = `8192×8192` flagship-follow |
+| FFT Ocean Surface | `16×64` radix-2 FFT `StorageTexture` | `16×128` 3-cascade FFT (`FFT_16X128_3CASCADE_TSL_ZERO_READBACK`) |
+| Water Reflections | Planar `0.5×` + Sky LUT | Planar `0.75×` 5-tap + Sky LUT |
+| SSGI & SSR | `0.5×` recurrent SSGI | `0.75×` `4×16` recurrent SSGI + SSR |
+| Volumetric Clouds | `16` ray-marched clouds, `128×128` / `64×32×64` | `24×40` ray-marched clouds, `256×256` / `128×48×128` |
+| 3D Froxel Fog | `120×68×48`, 24 lights | `160×90×64`, 32 lights |
+| GPU Particles | `131,072` indirect slots | `262,144` indirect slots |
+| Ship & Damage LOD | `1024px` PBR / `12` armor petals | `2048px` PBR / `14` armor petals + hanging wires |
+
+### Additional v1.22.0 `#scene` Diagnostics
+
+- `data-graphics-tier`: `standard`, `high-quality`, `webgpu-ultra`, or `webgpu-epic`
+- `data-web-gpu-epic-observatory`: `off` or `active`
+- `data-web-gpu-epic-risk-accepted` / `data-web-gpu-epic-risk-gate` / `data-web-gpu-epic-warnings`
+- `data-web-gpu-ultra-water-refl`: `OFF`, `SKY_LUT_ONLY`, `PLANAR_0.5X_SKY_LUT`, or `PLANAR_0.75X_5TAP_SKY_LUT`
+- `data-web-gpu-ultra-celestial-sky`: backend identifier for the astronomical Milky Way sky
+- `data-time-of-day-hour` / `data-time-of-day-phase` / `data-time-of-day-flow-rate` / `data-sun-altitude-deg` / `data-moon-altitude-deg` / `data-shadow-caster`
+- `data-launch-effects-spawned` / `data-enemy-damage-breaches`
 
 ### Latest Measured AMD RDNA-3 SSGI + TileShadow 4-Way A/B (1280×720, `TRAA 1.0x`, 0 errors)
 

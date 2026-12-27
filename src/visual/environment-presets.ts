@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { AFTERNOON_SUN_DIRECTION } from "./sunlight";
 
 export interface LightingEnvironmentPreset {
-  id: "afternoon" | "polar-twilight";
+  id: "afternoon" | "polar-twilight" | "dynamic";
   sunDirection: THREE.Vector3;
   sunAltitudeDeg: number;
   sunColor: number;
@@ -25,6 +25,21 @@ export interface LightingEnvironmentPreset {
   exposure: number;
   indirectIntensity: number;
   nightMix: number;
+  // Optional 24-hour dynamic system extensions
+  hourOfDay?: number;
+  phaseLabel?: string;
+  moonDirection?: THREE.Vector3;
+  moonAltitudeDeg?: number;
+  moonColor?: number;
+  moonIntensity?: number;
+  shadowLightDirection?: THREE.Vector3;
+  shadowCaster?: "sun" | "moon";
+  cloudLitColor?: number;
+  cloudDarkColor?: number;
+  fogMistScale?: number;
+  starIntensity?: number;
+  auroraAutoIntensity?: number;
+  shipLightFactor?: number;
 }
 
 const directionAt = (azimuthDeg: number, altitudeDeg: number) => {

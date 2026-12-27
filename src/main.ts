@@ -91,7 +91,17 @@ import type { ForceEngagementAssignment } from "./fleet/types";
 import { createTacticalNetworkRuntime } from "./visual/tactical-network-runtime";
 import { registerAssetDetailLod, updateRegisteredAssetDetailLods } from "./visual/asset-detail-lod";
 import { AFTERNOON_SUN_DIRECTION } from "./visual/sunlight";
-import { environmentPresetFor } from "./visual/environment-presets";
+import { environmentPresetFor, type LightingEnvironmentPreset } from "./visual/environment-presets";
+import {
+  TIME_OF_DAY_PRESETS,
+  createTimeOfDayController,
+  formatHourClock,
+  type TimeFlowRate,
+} from "./visual/time-of-day-system";
+import {
+  attachShipNocturnalLighting,
+  type ShipNocturnalLightingController,
+} from "./visual/ship-nocturnal-lighting";
 import { initializeNativeWebGpuUltra, type NativeWebGpuUltraResources } from "./visual/webgpu-ultra";
 import { createNativeWebGpuPostPipeline, resolveInitialSsgi, resolveInitialUpscaler, tagOpaqueHullLayers, type NativeWebGpuPostPipeline } from "./visual/webgpu-postprocessing";
 import { createWebGpuTileShadowController, resolveInitialTileShadow, type WebGpuTileShadowController } from "./visual/webgpu-tile-shadow";
@@ -420,6 +430,7 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
       brunetonAtmosphereEnabled ? webGpuUltraResult.atmosphere.singleScattering : null,
       brunetonAtmosphereEnabled ? webGpuUltraResult.atmosphere.multipleScattering : null,
     );
+    highQualityEnvironment.setDynamicSkyViewLut(webGpuUltraResult.dynamicSky.skyViewLut);
     ocean.setUltraCloudVolume(webGpuUltraResult.volumeTexture, webGpuUltraResult.detailTexture);
     ocean.setUltraSpectrum(
       ultraOceanFftEnabled ? webGpuUltraResult.oceanSpectrum.texture : null,
@@ -627,6 +638,163 @@ defender.traverse((o) => {
 });
 scene.add(defender);
 const damagePreviewParam = new URLSearchParams(location.search).get("damagePreview") as ShipDamagePreset | null;
+const todSearchParams = new URLSearchParams(location.search);
+const timeCycleDemoMode = todSearchParams.get("timeCycleDemo") === "1";
+const requestedTodHour = Number(todSearchParams.get("timeOfDayHour"));
+const requestedTodFlow = Number(todSearchParams.get("timeFlowRate"));
+const validFlowRates: readonly TimeFlowRate[] = [0, 1, 60, 360];
+const initialTodFlowRate: TimeFlowRate = timeCycleDemoMode
+  ? 0
+  : validFlowRates.includes(requestedTodFlow as TimeFlowRate)
+    ? (requestedTodFlow as TimeFlowRate)
+    : 60;
+const initialTodHour =
+  Number.isFinite(requestedTodHour) && requestedTodHour >= 0 && requestedTodHour <= 24
+    ? requestedTodHour
+    : 16.0;
+const timeOfDayController = createTimeOfDayController({
+  initialHour: initialTodHour,
+  flowRate: initialTodFlowRate,
+});
+let shipSearchlightEnabled = false;
+let defenderNocturnalLighting: ShipNocturnalLightingController = attachShipNocturnalLighting(defender, {
+  isLongBeach: activeShip.id === "long-beach",
+  searchlightEnabled: shipSearchlightEnabled,
+});
+let lastDynamicSkyHour = -999;
+let dynamicIblActive = false;
+
+// Compact collapsible 24-hour dynamic time bar (top-center)
+const todBar = document.createElement("div");
+todBar.id = "todBar";
+todBar.style.cssText =
+  "position:fixed;top:46px;left:50%;transform:translateX(-50%);z-index:42;display:flex;align-items:center;gap:8px;padding:5px 10px;border-radius:6px;background:rgba(7,18,28,0.82);border:1px solid rgba(98,175,208,0.38);backdrop-filter:blur(6px);font:600 11px/1 'JetBrains Mono',ui-monospace,monospace;color:#d6eef5;letter-spacing:0.04em;box-shadow:0 4px 16px rgba(0,0,0,0.32);";
+todBar.innerHTML = `<span id="todClock" style="min-width:42px;color:#ffd88a;">${formatHourClock(initialTodHour)}</span><span id="todPhase" style="padding:2px 6px;border-radius:4px;background:rgba(66,140,180,0.28);color:#9ee0ff;min-width:62px;text-align:center;">GOLDEN</span><input id="todSlider" type="range" min="0" max="24" step="0.05" value="${initialTodHour}" style="width:118px;accent-color:#68c8ff;cursor:pointer;" /><button id="todFlowBtn" type="button" style="background:rgba(20,54,74,0.85);border:1px solid rgba(98,175,208,0.45);color:#cfeef8;border-radius:4px;padding:3px 7px;cursor:pointer;font:inherit;">FLOW: ${initialTodFlowRate}X</button><button id="todSearchlightBtn" type="button" style="background:rgba(15,38,54,0.85);border:1px solid rgba(98,175,208,0.45);color:#b7dde8;border-radius:4px;padding:3px 7px;cursor:pointer;font:inherit;">BEAM: OFF</button>${TIME_OF_DAY_PRESETS.map((p) => `<button type="button" class="tod-preset-btn" data-hour="${p.hour}" title="${p.label}" style="background:rgba(15,38,54,0.8);border:1px solid rgba(82,145,178,0.35);color:#b7dde8;border-radius:4px;padding:3px 5px;cursor:pointer;font:inherit;font-size:10px;">${p.shortLabel}</button>`).join("")}`;
+const todHost = document.querySelector("#hudRoot") ?? document.body;
+todHost.appendChild(todBar);
+const todClockEl = todBar.querySelector("#todClock") as HTMLElement;
+const todPhaseEl = todBar.querySelector("#todPhase") as HTMLElement;
+const todSliderEl = todBar.querySelector("#todSlider") as HTMLInputElement;
+const todFlowBtn = todBar.querySelector("#todFlowBtn") as HTMLButtonElement;
+const todSearchlightBtn = todBar.querySelector("#todSearchlightBtn") as HTMLButtonElement;
+
+function syncTodBarUi(preset: LightingEnvironmentPreset) {
+  const h = preset.hourOfDay ?? timeOfDayController.getHour();
+  todClockEl.textContent = formatHourClock(h);
+  todPhaseEl.textContent = preset.phaseLabel ?? "GOLDEN";
+  todSliderEl.value = h.toFixed(2);
+  todFlowBtn.textContent = `FLOW: ${timeOfDayController.getFlowRate()}X`;
+}
+
+function applyDynamicLightingFrame(preset: LightingEnvironmentPreset, force = false) {
+  activeLightingPreset = preset;
+  highQualityEnvironment.setLightingEnvironment(preset);
+  ocean.setLightingEnvironment(preset);
+  const useMoonShadow = preset.shadowCaster === "moon";
+  const shadowDir = preset.shadowLightDirection ?? preset.sunDirection;
+  const activeKeyColor = useMoonShadow ? (preset.moonColor ?? 0xbdd8f5) : preset.sunColor;
+  const activeKeyIntensity = highQualityEnvironmentEnabled
+    ? useMoonShadow
+      ? Math.max(0.28, (preset.moonIntensity ?? 0.65) * 1.15)
+      : preset.sunIntensityHigh
+    : useMoonShadow
+      ? Math.max(0.22, (preset.moonIntensity ?? 0.5) * 0.85)
+      : preset.sunIntensityLow;
+
+  ambientSky.intensity = highQualityEnvironmentEnabled ? preset.ambientIntensityHigh : preset.ambientIntensityLow;
+  ambientSky.color.setHex(preset.ambientSkyColor);
+  ambientSky.groundColor.setHex(preset.ambientGroundColor);
+  sun.intensity = activeKeyIntensity;
+  sun.color.setHex(activeKeyColor);
+  if (tileShadowController) {
+    tileShadowController.update(shadowDir, defender.position);
+  } else {
+    sun.position.copy(shadowDir).multiplyScalar(360);
+  }
+  atmosphericFill.color.setHex(preset.fillColor);
+  atmosphericFill.intensity = highQualityEnvironmentEnabled ? preset.fillIntensityHigh : 0;
+  nightSubjectFill.setNightFactor(highQualityEnvironmentEnabled ? preset.nightMix : 0);
+  renderer.toneMappingExposure = preset.exposure;
+  scene.fog = highQualityEnvironmentEnabled
+    ? new THREE.FogExp2(preset.fogColor, preset.fogDensity)
+    : new THREE.Fog(preset.backgroundColor, 180, 900);
+  if (activeScenarioDocument && !highQualityEnvironmentEnabled) {
+    scene.fog = new THREE.Fog(preset.backgroundColor, 300, 5200);
+  }
+  scene.background = highQualityEnvironmentEnabled ? null : new THREE.Color(preset.backgroundColor);
+
+  const hour = preset.hourOfDay ?? 16.0;
+  const hourDelta = Math.min(Math.abs(hour - lastDynamicSkyHour), 24 - Math.abs(hour - lastDynamicSkyHour));
+  if (isNativeWebGpu && webGpuUltraResult && (force || hourDelta > 0.015 || (preset.auroraAutoIntensity ?? 0) > 0.01)) {
+    const updated = webGpuUltraResult.dynamicSky.update(preset, elapsed, force);
+    if (updated || force) {
+      lastDynamicSkyHour = hour;
+      highQualityEnvironment.setDynamicSkyViewLut(webGpuUltraResult.dynamicSky.skyViewLut);
+      if (highQualityEnvironmentEnabled) {
+        scene.environment = webGpuUltraResult.dynamicSky.iblTexture;
+        scene.environmentIntensity = Math.max(0.22, preset.indirectIntensity * 1.45);
+        dynamicIblActive = true;
+      }
+    }
+  } else if (!isNativeWebGpu && highQualityEnvironmentEnabled && bouncedLightEnvironment) {
+    scene.environment = bouncedLightEnvironment;
+    scene.environmentIntensity = preset.indirectIntensity;
+  }
+
+  // Subtle auto northern aurora at deep midnight unless scenario explicitly controls aurora
+  if (!activeScenarioDocument) {
+    const autoA = preset.auroraAutoIntensity ?? 0;
+    highQualityEnvironment.setAuroraMode(autoA > 0.02, autoA);
+    ocean.setAuroraMode(autoA > 0.02, autoA);
+  }
+
+  syncTodBarUi(preset);
+}
+
+todSliderEl.addEventListener("input", () => {
+  const nextHour = Number(todSliderEl.value);
+  timeOfDayController.setFlowRate(0);
+  const preset = timeOfDayController.setHour(nextHour);
+  applyDynamicLightingFrame(preset, true);
+});
+todFlowBtn.addEventListener("click", () => {
+  timeOfDayController.cycleFlowRate();
+  syncTodBarUi(timeOfDayController.getCurrentPreset());
+});
+todSearchlightBtn.addEventListener("click", () => {
+  shipSearchlightEnabled = !shipSearchlightEnabled;
+  defenderNocturnalLighting.setSearchlightEnabled(shipSearchlightEnabled);
+  todSearchlightBtn.textContent = `BEAM: ${shipSearchlightEnabled ? "ON" : "OFF"}`;
+});
+todBar.querySelectorAll<HTMLButtonElement>(".tod-preset-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    const nextHour = Number(btn.dataset.hour);
+    const preset = timeOfDayController.setHour(nextHour);
+    applyDynamicLightingFrame(preset, true);
+  });
+});
+
+(window as unknown as Record<string, unknown>).__setShipSearchlight = (enabled: boolean) => {
+  shipSearchlightEnabled = Boolean(enabled);
+  defenderNocturnalLighting.setSearchlightEnabled(shipSearchlightEnabled);
+  todSearchlightBtn.textContent = `BEAM: ${shipSearchlightEnabled ? "ON" : "OFF"}`;
+  return shipSearchlightEnabled;
+};
+
+(window as unknown as Record<string, unknown>).__setTimeOfDay = (hour: number, flowRate?: TimeFlowRate) => {
+  if (flowRate !== undefined) timeOfDayController.setFlowRate(flowRate);
+  const preset = timeOfDayController.setHour(hour);
+  applyDynamicLightingFrame(preset, true);
+  return {
+    hour: timeOfDayController.getHour(),
+    flowRate: timeOfDayController.getFlowRate(),
+    phaseLabel: preset.phaseLabel,
+    sunAltitudeDeg: preset.sunAltitudeDeg,
+    moonAltitudeDeg: preset.moonAltitudeDeg,
+    shadowCaster: preset.shadowCaster,
+  };
+};
+
 let enemyPlatformDamageController: ShipDamageController | null = null;
 const makeDefenderDamageController = (shipModel: THREE.Group) =>
   attachShipDamageController(shipModel, {
@@ -2384,6 +2552,7 @@ function configureShip(shipClass: ShipClass) {
   const position = defender.position.clone(),
     rotation = defender.rotation.clone();
   defenderDamageController.dispose();
+  defenderNocturnalLighting.dispose();
   scene.remove(defender);
   disposeObject3D(defender);
   activeShip = definition;
@@ -2403,6 +2572,10 @@ function configureShip(shipClass: ShipClass) {
     }
   });
   scene.add(defender);
+  defenderNocturnalLighting = attachShipNocturnalLighting(defender, {
+    isLongBeach: activeShip.id === "long-beach",
+    searchlightEnabled: shipSearchlightEnabled,
+  });
   defenderDamageController = makeDefenderDamageController(defender);
   mk10Launchers =
     activeShip.launcher.kind === "mk10"
@@ -4647,10 +4820,11 @@ async function startExercise() {
   if (Number.isFinite(validationTimeScale) && validationTimeScale >= 1 && validationTimeScale <= 32)
     timeScale = validationTimeScale;
   highQualityEnvironmentEnabled = highQualityEnvironmentInput.checked || isNativeWebGpu;
-  activeLightingPreset = environmentPresetFor(activeScenarioDocument?.environment.timeOfDay);
+  if (activeScenarioDocument?.environment.timeOfDay === "polar-twilight" && !Number.isFinite(requestedTodHour)) {
+    timeOfDayController.setHour(19.75);
+  }
+  activeLightingPreset = timeOfDayController.getCurrentPreset();
   highQualityEnvironment.setEnabled(highQualityEnvironmentEnabled);
-  highQualityEnvironment.setLightingEnvironment(activeLightingPreset);
-  ocean.setLightingEnvironment(activeLightingPreset);
   grid.visible = !highQualityEnvironmentEnabled;
   if (cinematicAtmospherePass) cinematicAtmospherePass.enabled = highQualityEnvironmentEnabled;
   ocean.setHighQuality(highQualityEnvironmentEnabled);
@@ -4658,35 +4832,14 @@ async function startExercise() {
     aoPass.setMode(highQualityEnvironmentEnabled ? "gtao-denoised" : "ssao");
     aoPass.enabled = highQualityEnvironmentEnabled || innerWidth > 720;
   }
-  scene.environment = highQualityEnvironmentEnabled && bouncedLightEnvironment ? bouncedLightEnvironment : null;
-  scene.environmentIntensity = highQualityEnvironmentEnabled ? activeLightingPreset.indirectIntensity : 1;
-  renderer.toneMappingExposure = activeLightingPreset.exposure;
   if (bloomPass) {
     bloomPass.strength = highQualityEnvironmentEnabled ? 0.48 : 0.42;
     bloomPass.radius = highQualityEnvironmentEnabled ? 0.42 : 0.38;
     bloomPass.threshold = highQualityEnvironmentEnabled ? 1.08 : 0.78;
   }
-  ambientSky.intensity = highQualityEnvironmentEnabled ? activeLightingPreset.ambientIntensityHigh : activeLightingPreset.ambientIntensityLow;
-  ambientSky.color.setHex(activeLightingPreset.ambientSkyColor);
-  ambientSky.groundColor.setHex(activeLightingPreset.ambientGroundColor);
-  sun.intensity = highQualityEnvironmentEnabled ? activeLightingPreset.sunIntensityHigh : activeLightingPreset.sunIntensityLow;
-  sun.color.setHex(activeLightingPreset.sunColor);
-  if (tileShadowController) {
-    tileShadowController.update(activeLightingPreset.sunDirection, defender.position);
-  } else {
-    sun.position.copy(activeLightingPreset.sunDirection).multiplyScalar(360);
-  }
-  atmosphericFill.color.setHex(activeLightingPreset.fillColor);
-  atmosphericFill.intensity = highQualityEnvironmentEnabled ? activeLightingPreset.fillIntensityHigh : 0;
-  nightSubjectFill.setNightFactor(highQualityEnvironmentEnabled ? activeLightingPreset.nightMix : 0);
-  scene.fog = highQualityEnvironmentEnabled
-    ? new THREE.FogExp2(activeLightingPreset.fogColor, activeLightingPreset.fogDensity)
-    : new THREE.Fog(activeLightingPreset.backgroundColor, 180, 900);
+  applyDynamicLightingFrame(activeLightingPreset, true);
   camera.far = activeScenarioDocument ? 6500 : 2000;
-  if (activeScenarioDocument && !highQualityEnvironmentEnabled)
-    scene.fog = new THREE.Fog(activeLightingPreset.backgroundColor, 300, 5200);
   camera.updateProjectionMatrix();
-  scene.background = highQualityEnvironmentEnabled ? null : new THREE.Color(activeLightingPreset.backgroundColor);
   auroraRuntime.activate(webGpuUltraStatus === "active");
   missiles.forEach((m) => {
     const line = m.mesh.userData.seekerLine as THREE.Line | undefined;
@@ -4896,6 +5049,16 @@ async function startExercise() {
     selectedWeapon = "RIM-165";
     cameraController.setMode({ kind: "missile-chase", targetId: 1 });
     log("SPECULATIVE DEMO / P-98 FLASHVEIL -> P-105 SIDESTEP -> RIM-165 SIDETHRUST");
+  } else if (timeCycleDemoMode) {
+    if (activeShip.id !== "ticonderoga") {
+      configureShip("ticonderoga" as ShipClass);
+    }
+    autoFire = false;
+    ciwsEnabled = false;
+    count = 0;
+    cameraController.setMode({ kind: "ship-orbit", shipId: "defender" });
+    applyDynamicLightingFrame(timeOfDayController.getCurrentPreset(), true);
+    log("TIME CYCLE DEMO / 24H NORTH ATLANTIC DYNAMIC SKY & LIGHTING");
   } else if (p95DemoMode) {
     autoFire = false;
     ciwsEnabled = true;
@@ -7656,13 +7819,15 @@ function updateShipWeaponVisuals(dt: number) {
 function updateShipLights() {
   const lights = defender.userData.navigationLights as THREE.PointLight[],
     bulbs = defender.userData.lightBulbs as THREE.Mesh[],
-    pulse = 0.9 + Math.sin(elapsed * 2.6) * 0.1;
+    pulse = 0.9 + Math.sin(elapsed * 2.6) * 0.1,
+    nightBoost = 1 + (activeLightingPreset.shipLightFactor ?? 0) * 2.6;
   lights.forEach(
-    (light, index) => (light.intensity = (index < 2 ? 3 : 2.2) * pulse),
+    (light, index) => (light.intensity = (index < 2 ? 3 : 2.2) * pulse * nightBoost),
   );
   bulbs.forEach((bulb, index) =>
-    bulb.scale.setScalar((index < 2 ? 1.15 : 1) * pulse),
+    bulb.scale.setScalar((index < 2 ? 1.15 : 1) * pulse * (1 + (activeLightingPreset.shipLightFactor ?? 0) * 0.3)),
   );
+  defenderNocturnalLighting.update(activeLightingPreset.shipLightFactor ?? 0, elapsed);
   const beam = defender.userData.radar.userData.searchBeam as THREE.Mesh,
     material = beam.material as THREE.MeshBasicMaterial,
     health = subsystemHealth("primaryRadar");
@@ -7921,7 +8086,8 @@ function updateCiws() {
         ? Math.min(incomingProfiles[target.m.threatType].ciwsPkCap!, basePk)
         : Math.max(0.04, basePk),
     windowFactor = Math.min(1.35, 0.75 + bursts * 0.12),
-    pk = Math.min(0.72, singlePk * windowFactor),
+    nightOpticalPenalty = (activeLightingPreset.nightMix ?? 0) > 0.72 ? 0.12 : 0,
+    pk = Math.max(0.04, Math.min(0.72, singlePk * windowFactor - nightOpticalPenalty)),
     roll = deterministicProbabilityRoll(
       defenseSourceSeed(defenseSourceForTarget(target.m)),
       elapsed,
@@ -11753,6 +11919,22 @@ function tick(now: number) {
     telemetryBridge.set("webGpuParticleUpdates", String(particleDiagnostics.updates));
     telemetryBridge.set("webGpuParticlePath", particleDiagnostics.path);
   } else telemetryBridge.set("webGpuParticles", "OFF");
+  // Advance continuous 24-hour dynamic time-of-day system
+  const todStep = timeOfDayController.advance(running ? realDt : 0);
+  if (todStep.changed) {
+    applyDynamicLightingFrame(todStep.preset, false);
+  }
+  const nightOpticalPenaltyVal = (activeLightingPreset.nightMix ?? 0) > 0.72 ? 0.12 : 0;
+  telemetryBridge.set("timeOfDayHour", timeOfDayController.getHour().toFixed(2));
+  telemetryBridge.set("timeOfDayPhase", activeLightingPreset.phaseLabel ?? "GOLDEN");
+  telemetryBridge.set("timeOfDayFlowRate", String(timeOfDayController.getFlowRate()));
+  telemetryBridge.set("sunAltitudeDeg", activeLightingPreset.sunAltitudeDeg.toFixed(1));
+  telemetryBridge.set("moonAltitudeDeg", (activeLightingPreset.moonAltitudeDeg ?? -20).toFixed(1));
+  telemetryBridge.set("shadowCaster", activeLightingPreset.shadowCaster ?? "sun");
+  telemetryBridge.set("dynamicSkyUpdates", String(webGpuUltraResult?.dynamicSky.getUpdateCount() ?? 0));
+  telemetryBridge.set("dynamicIblActive", String(dynamicIblActive));
+  telemetryBridge.set("shipNocturnalFactor", (activeLightingPreset.shipLightFactor ?? 0).toFixed(2));
+  telemetryBridge.set("nightOpticalPenalty", nightOpticalPenaltyVal.toFixed(2));
   ocean.update(elapsed, camera.position);
   highQualityEnvironment.update(elapsed, camera.position);
   auroraRuntime.update(elapsed, camera.position);
@@ -11821,20 +12003,30 @@ function tick(now: number) {
       camera,
       activePointLights,
       elapsed,
-      activeLightingPreset.sunDirection,
+      activeLightingPreset.shadowLightDirection ?? activeLightingPreset.sunDirection,
       webGpuProfiler?.createPassTimer("froxel") ?? null,
+      {
+        sunColorHex: activeLightingPreset.shadowCaster === "moon"
+          ? (activeLightingPreset.moonColor ?? 0xbdd8f5)
+          : activeLightingPreset.sunColor,
+        ambientColorHex: activeLightingPreset.ambientSkyColor,
+        mistScale: activeLightingPreset.fogMistScale ?? 1.0,
+        nightMix: activeLightingPreset.nightMix,
+      },
     );
     froxelUpdateCount++;
   }
+  const godRayLightDir = activeLightingPreset.shadowLightDirection ?? activeLightingPreset.sunDirection;
   const sunWorldPoint = camera.position
     .clone()
-    .addScaledVector(activeLightingPreset.sunDirection, camera.far * 0.72);
+    .addScaledVector(godRayLightDir, camera.far * 0.72);
   const sunScreen = sunWorldPoint.project(camera);
   const sunScreenX = sunScreen.x * 0.5 + 0.5;
   const sunScreenY = sunScreen.y * 0.5 + 0.5;
   const sunVisible = sunScreen.z > -1 && sunScreen.z < 1 &&
     sunScreen.x > -1.25 && sunScreen.x < 1.25 && sunScreen.y > -1.25 && sunScreen.y < 1.25;
-  const godRayStrength = highQualityEnvironmentEnabled && !auroraRuntime.active && sunVisible ? 0.72 : 0;
+  const godRayBase = activeLightingPreset.shadowCaster === "moon" ? 0.28 : 0.72;
+  const godRayStrength = highQualityEnvironmentEnabled && !auroraRuntime.active && sunVisible ? godRayBase : 0;
   const followedMissile = cameraController.mode.kind === "missile-chase" &&
     (interceptors.some((item) => item.mesh.visible) || missiles.some((item) => item.mesh.visible));
   if (cinematicAtmospherePass) {

@@ -9,7 +9,8 @@ export type CameraMode =
   | { kind: "aircraft-chase"; aircraftId: string | null; side?: "blue" | "red" }
   | { kind: "air-overview" }
   | { kind: "fleet-overview" }
-  | { kind: "top-down-tactical" };
+  | { kind: "top-down-tactical" }
+  | { kind: "free-cam" };
 
 export interface CameraEnvelope {
   minDist: number;
@@ -39,102 +40,118 @@ export interface CameraTelemetrySnapshot {
   cameraFleetOverview: string;
   cameraFleetLaunchShip: string;
   cameraAircraftId: string;
+  cameraFreeCam: string;
+  cameraPitchDeg: string;
+  cameraYawDeg: string;
+  cameraPosY: string;
 }
+
+type FlyKeyName = "forward" | "backward" | "left" | "right" | "up" | "down" | "boost";
 
 const ENVELOPES: Record<CameraMode["kind"], CameraEnvelope> = {
   "ship-orbit": {
-    minDist: 28,
-    maxDist: 420,
-    defaultAz: 0.8,
-    defaultEl: 0.32,
-    defaultDist: 125,
-    minEl: -0.25,
-    maxEl: 1.35,
-    damping: 10,
+    minDist: 18,
+    maxDist: 1200,
+    defaultAz: 0.78,
+    defaultEl: 0.24,
+    defaultDist: 100,
+    minEl: -1.18,
+    maxEl: 1.48,
+    damping: 11,
   },
   "tactical-standoff": {
-    minDist: 45,
-    maxDist: 650,
-    defaultAz: 0.65,
-    defaultEl: 0.48,
-    defaultDist: 210,
-    minEl: -0.2,
-    maxEl: 1.35,
-    damping: 10,
+    minDist: 18,
+    maxDist: 1200,
+    defaultAz: 0.72,
+    defaultEl: 0.24,
+    defaultDist: 108,
+    minEl: -1.18,
+    maxEl: 1.48,
+    damping: 11,
   },
   "tactical-midpoint": {
-    minDist: 60,
-    maxDist: 900,
+    minDist: 45,
+    maxDist: 1200,
     defaultAz: 0.15,
     defaultEl: 0.25,
-    defaultDist: 260,
-    minEl: -0.15,
-    maxEl: 1.35,
-    damping: 9,
+    defaultDist: 240,
+    minEl: -1.12,
+    maxEl: 1.48,
+    damping: 10,
   },
   "missile-chase": {
-    minDist: 14,
-    maxDist: 220,
+    minDist: 12,
+    maxDist: 260,
     defaultAz: 0.8,
     defaultEl: 0.18,
     defaultDist: 28,
-    minEl: -0.35,
-    maxEl: 1.25,
+    minEl: -1.12,
+    maxEl: 1.35,
     damping: 14,
   },
   "enemy-platform": {
-    minDist: 28,
-    maxDist: 420,
+    minDist: 18,
+    maxDist: 900,
     defaultAz: 0.78,
-    defaultEl: 0.3,
-    defaultDist: 115,
-    minEl: -0.25,
-    maxEl: 1.35,
-    damping: 10,
+    defaultEl: 0.28,
+    defaultDist: 110,
+    minEl: -1.18,
+    maxEl: 1.48,
+    damping: 11,
   },
   "aircraft-chase": {
-    minDist: 14,
-    maxDist: 240,
+    minDist: 12,
+    maxDist: 280,
     defaultAz: 0,
     defaultEl: 0.2,
     defaultDist: 42,
-    minEl: -0.35,
-    maxEl: 1.25,
+    minEl: -0.65,
+    maxEl: 1.35,
     damping: 14,
   },
   "air-overview": {
-    minDist: 80,
-    maxDist: (cam) => Math.max(800, cam.far * 0.45),
+    minDist: 60,
+    maxDist: (cam) => Math.max(1200, cam.far * 0.45),
     defaultAz: 0.65,
-    defaultEl: 0.58,
+    defaultEl: 0.56,
     defaultDist: 300,
-    minEl: 0.05,
+    minEl: -0.95,
     maxEl: 1.48,
-    damping: 8,
+    damping: 9,
   },
   "fleet-overview": {
-    minDist: 80,
-    maxDist: (cam) => Math.max(900, cam.far * 0.45),
+    minDist: 60,
+    maxDist: (cam) => Math.max(1200, cam.far * 0.45),
     defaultAz: 0.65,
-    defaultEl: 0.62,
+    defaultEl: 0.58,
     defaultDist: 280,
-    minEl: 0.05,
+    minEl: -0.95,
     maxEl: 1.48,
-    damping: 8,
+    damping: 9,
   },
   "top-down-tactical": {
-    minDist: 80,
-    maxDist: (cam) => Math.max(900, cam.far * 0.45),
+    minDist: 60,
+    maxDist: (cam) => Math.max(1200, cam.far * 0.45),
     defaultAz: 0,
     defaultEl: 1.48,
     defaultDist: 360,
-    minEl: 0.6,
+    minEl: 0.35,
     maxEl: 1.52,
     damping: 9,
   },
+  "free-cam": {
+    minDist: 1,
+    maxDist: 2000,
+    defaultAz: 0,
+    defaultEl: 0,
+    defaultDist: 1,
+    minEl: -1.48,
+    maxEl: 1.48,
+    damping: 14,
+  },
 };
 
-export const OCEAN_SURFACE_MIN_Y = 1.5;
+export const OCEAN_SURFACE_MIN_Y = 2.0;
 
 function prefersReducedMotion(): boolean {
   return (
@@ -157,6 +174,33 @@ export class CameraController {
   private readonly currentLookAt = new THREE.Vector3();
   private readonly desiredPos = new THREE.Vector3();
   private readonly desiredLookAt = new THREE.Vector3();
+  private readonly freePos = new THREE.Vector3();
+  private readonly freeVel = new THREE.Vector3();
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3();
+  private readonly tmpMove = new THREE.Vector3();
+  private readonly tmpFocus = new THREE.Vector3();
+  private readonly flyKeys: Record<FlyKeyName, boolean> = {
+    forward: false,
+    backward: false,
+    left: false,
+    right: false,
+    up: false,
+    down: false,
+    boost: false,
+  };
+  private previousNonFreeMode: CameraMode = { kind: "tactical-standoff" };
+  private azVel = 0;
+  private elVel = 0;
+  private freeLookYaw = 0;
+  private freeLookPitch = 0;
+  private freeLookYawVel = 0;
+  private freeLookPitchVel = 0;
+  private freeYaw = 0;
+  private freePitch = 0;
+  private lastLookPitchDeg = 0;
+  private lastLookYawDeg = 0;
   private initialized = false;
 
   constructor(camera: THREE.PerspectiveCamera, initialMode?: CameraMode) {
@@ -176,13 +220,103 @@ export class CameraController {
       : envelope.maxDist;
   }
 
+  isFreeCam(): boolean {
+    return this.mode.kind === "free-cam";
+  }
+
+  enterFreeCam(): void {
+    if (this.mode.kind === "free-cam") return;
+    this.previousNonFreeMode = this.mode;
+    this.freePos.copy(this.initialized ? this.currentPos : this.camera.position);
+    this.freePos.y = Math.max(OCEAN_SURFACE_MIN_Y, this.freePos.y);
+    if (this.initialized) {
+      this.tmpDir.subVectors(this.currentLookAt, this.currentPos);
+    } else {
+      this.camera.getWorldDirection(this.tmpDir);
+    }
+    if (this.tmpDir.lengthSq() < 1e-6) {
+      this.tmpDir.set(0, 0, -1);
+    } else {
+      this.tmpDir.normalize();
+    }
+    this.freeYaw = Math.atan2(-this.tmpDir.x, -this.tmpDir.z);
+    this.freePitch = Math.asin(THREE.MathUtils.clamp(this.tmpDir.y, -0.999, 0.999));
+    this.freeVel.set(0, 0, 0);
+    this.azVel = 0;
+    this.elVel = 0;
+    this.freeLookYaw = 0;
+    this.freeLookPitch = 0;
+    this.freeLookYawVel = 0;
+    this.freeLookPitchVel = 0;
+    this.autoOrbit = false;
+    this.clearFlyKeys();
+    this.mode = { kind: "free-cam" };
+  }
+
+  exitFreeCam(): void {
+    if (this.mode.kind !== "free-cam") return;
+    this.clearFlyKeys();
+    this.freeVel.set(0, 0, 0);
+    this.azVel = 0;
+    this.elVel = 0;
+    this.freeLookYaw = 0;
+    this.freeLookPitch = 0;
+    this.freeLookYawVel = 0;
+    this.freeLookPitchVel = 0;
+    this.setMode(this.previousNonFreeMode, { resetAngles: false });
+  }
+
+  toggleFreeCam(): boolean {
+    if (this.mode.kind === "free-cam") {
+      this.exitFreeCam();
+    } else {
+      this.enterFreeCam();
+    }
+    return this.isFreeCam();
+  }
+
+  setFlyKey(key: FlyKeyName, pressed: boolean): void {
+    this.flyKeys[key] = pressed;
+  }
+
+  clearFlyKeys(): void {
+    this.flyKeys.forward = false;
+    this.flyKeys.backward = false;
+    this.flyKeys.left = false;
+    this.flyKeys.right = false;
+    this.flyKeys.up = false;
+    this.flyKeys.down = false;
+    this.flyKeys.boost = false;
+  }
+
+  resetFreeLook(): void {
+    this.freeLookYaw = 0;
+    this.freeLookPitch = 0;
+    this.freeLookYawVel = 0;
+    this.freeLookPitchVel = 0;
+    this.panOffset.set(0, 0, 0);
+  }
+
   setMode(
     nextMode: CameraMode,
     options: { resetAngles?: boolean; preserveAutoOrbit?: boolean; distOverride?: number } = {},
   ): void {
+    if (nextMode.kind === "free-cam") {
+      this.enterFreeCam();
+      return;
+    }
+
     const resetAngles = options.resetAngles ?? true;
+    this.previousNonFreeMode = nextMode;
     this.mode = nextMode;
     this.panOffset.set(0, 0, 0);
+    this.freeLookYaw = 0;
+    this.freeLookPitch = 0;
+    this.freeLookYawVel = 0;
+    this.freeLookPitchVel = 0;
+    this.azVel = 0;
+    this.elVel = 0;
+    this.clearFlyKeys();
     if (!options.preserveAutoOrbit) {
       this.autoOrbit = false;
     }
@@ -225,20 +359,84 @@ export class CameraController {
   }
 
   orbit(dx: number, dy: number): void {
+    this.autoOrbit = false;
+    if (this.mode.kind === "free-cam") {
+      this.freeLook(dx, dy);
+      return;
+    }
     const env = this.getEnvelope();
-    this.az -= dx * 0.006;
-    this.el = THREE.MathUtils.clamp(this.el + dy * 0.005, env.minEl, env.maxEl);
+    const dAz = -dx * 0.0075;
+    const dEl = dy * 0.0065;
+    this.az += dAz;
+    this.el = THREE.MathUtils.clamp(this.el + dEl, env.minEl, env.maxEl);
+    this.azVel = THREE.MathUtils.clamp(this.azVel * 0.45 + dAz * 7.5, -4.5, 4.5);
+    this.elVel = THREE.MathUtils.clamp(this.elVel * 0.45 + dEl * 7.5, -3.5, 3.5);
+    // Softly re-center any RMB free-look offset when actively orbiting
+    this.freeLookYaw *= 0.85;
+    this.freeLookPitch *= 0.85;
+    if (Math.abs(this.freeLookYaw) < 0.0005) this.freeLookYaw = 0;
+    if (Math.abs(this.freeLookPitch) < 0.0005) this.freeLookPitch = 0;
+  }
+
+  freeLook(dx: number, dy: number): void {
+    this.autoOrbit = false;
+    const dYaw = -dx * 0.0055;
+    const dPitch = -dy * 0.005;
+    if (this.mode.kind === "free-cam") {
+      this.freeYaw += dYaw;
+      this.freePitch = THREE.MathUtils.clamp(this.freePitch + dPitch, -1.48, 1.48);
+    } else {
+      this.freeLookYaw += dYaw;
+      this.freeLookPitch = THREE.MathUtils.clamp(this.freeLookPitch + dPitch, -1.45, 1.45);
+    }
+    this.freeLookYawVel = THREE.MathUtils.clamp(this.freeLookYawVel * 0.4 + dYaw * 5.0, -3.5, 3.5);
+    this.freeLookPitchVel = THREE.MathUtils.clamp(this.freeLookPitchVel * 0.4 + dPitch * 5.0, -3.0, 3.0);
   }
 
   pan(dx: number, dy: number): void {
-    const forward = new THREE.Vector3(Math.sin(this.az), 0, Math.cos(this.az)).normalize();
-    const right = new THREE.Vector3(forward.z, 0, -forward.x).normalize();
+    this.autoOrbit = false;
+    this.camera.updateMatrixWorld();
+    const elements = this.camera.matrixWorld.elements;
+    this.tmpRight.set(elements[0], elements[1], elements[2]);
+    this.tmpUp.set(elements[4], elements[5], elements[6]);
+    if (this.tmpRight.lengthSq() < 1e-6) {
+      this.tmpRight.set(Math.cos(this.az), 0, -Math.sin(this.az));
+    } else {
+      this.tmpRight.normalize();
+    }
+    if (this.tmpUp.lengthSq() < 1e-6) {
+      this.tmpUp.set(0, 1, 0);
+    } else {
+      this.tmpUp.normalize();
+    }
+
+    if (this.mode.kind === "free-cam") {
+      const scale = Math.max(0.08, (20 + this.freePos.y * 0.4) * 0.004);
+      this.freePos.addScaledVector(this.tmpRight, -dx * scale);
+      this.freePos.addScaledVector(this.tmpUp, dy * scale);
+      this.freePos.y = Math.max(OCEAN_SURFACE_MIN_Y, this.freePos.y);
+      return;
+    }
+
     const scale = Math.max(0.08, this.dist * 0.0018);
-    this.panOffset.addScaledVector(right, dx * scale);
-    this.panOffset.addScaledVector(forward, -dy * scale);
+    this.panOffset.addScaledVector(this.tmpRight, -dx * scale);
+    this.panOffset.addScaledVector(this.tmpUp, dy * scale);
+    this.panOffset.y = THREE.MathUtils.clamp(this.panOffset.y, -40, 600);
   }
 
   zoomBy(factor: number): void {
+    if (this.mode.kind === "free-cam") {
+      const cosPitch = Math.cos(this.freePitch);
+      this.tmpDir.set(
+        -Math.sin(this.freeYaw) * cosPitch,
+        Math.sin(this.freePitch),
+        -Math.cos(this.freeYaw) * cosPitch,
+      );
+      const step = -Math.log(Math.max(0.1, factor)) * THREE.MathUtils.clamp(22 + this.freePos.y * 0.5, 14, 180);
+      this.freePos.addScaledVector(this.tmpDir, step);
+      this.freePos.y = Math.max(OCEAN_SURFACE_MIN_Y, this.freePos.y);
+      return;
+    }
     const env = this.getEnvelope();
     const maxDist = this.resolveMaxDist(env);
     this.dist = THREE.MathUtils.clamp(this.dist * factor, env.minDist, maxDist);
@@ -306,6 +504,9 @@ export class CameraController {
       case "top-down-tactical":
         cameraViewMode = "9";
         break;
+      case "free-cam":
+        cameraViewMode = "free";
+        break;
     }
 
     return {
@@ -314,42 +515,150 @@ export class CameraController {
       cameraFleetLaunchShip: this.activeFleetShipId() ?? "",
       cameraAircraftId:
         this.mode.kind === "aircraft-chase" ? (this.mode.aircraftId ?? "") : "",
+      cameraFreeCam: String(this.mode.kind === "free-cam"),
+      cameraPitchDeg: this.lastLookPitchDeg.toFixed(1),
+      cameraYawDeg: this.lastLookYawDeg.toFixed(1),
+      cameraPosY: (this.initialized ? this.currentPos.y : this.camera.position.y).toFixed(2),
     };
   }
 
   update(dtSeconds: number, resolver: CameraTargetResolver): void {
     const dt = Math.max(0, Math.min(dtSeconds, 0.1));
-    if (this.autoOrbit) {
-      this.az += 0.108 * dt;
-    }
-
+    const reduced = prefersReducedMotion();
     const env = this.getEnvelope();
-    const resolved = resolver(this.mode, {
-      az: this.az,
-      el: this.el,
-      dist: this.dist,
-    });
 
-    const effectiveDist = resolved.distOverride ?? this.dist;
-    this.desiredLookAt.copy(resolved.lookAt ?? resolved.focus).add(this.panOffset);
-
-    if (resolved.cameraPosition) {
-      this.desiredPos.copy(resolved.cameraPosition).add(this.panOffset);
-    } else {
-      const x = Math.cos(this.el) * Math.sin(this.az) * effectiveDist;
-      const z = Math.cos(this.el) * Math.cos(this.az) * effectiveDist;
-      const y = Math.sin(this.el) * effectiveDist;
-      this.desiredPos.set(
-        resolved.focus.x + this.panOffset.x + x,
-        resolved.focus.y + y,
-        resolved.focus.z + this.panOffset.z + z,
-      );
+    if (dt > 0 && !reduced) {
+      const decay = Math.exp(-12 * dt);
+      if (this.mode.kind === "free-cam") {
+        this.freeYaw += this.freeLookYawVel * dt;
+        this.freePitch = THREE.MathUtils.clamp(this.freePitch + this.freeLookPitchVel * dt, -1.48, 1.48);
+        this.freeLookYawVel *= decay;
+        this.freeLookPitchVel *= decay;
+        if (Math.abs(this.freeLookYawVel) < 0.0005) this.freeLookYawVel = 0;
+        if (Math.abs(this.freeLookPitchVel) < 0.0005) this.freeLookPitchVel = 0;
+      } else {
+        this.az += this.azVel * dt;
+        this.el = THREE.MathUtils.clamp(this.el + this.elVel * dt, env.minEl, env.maxEl);
+        this.freeLookYaw += this.freeLookYawVel * dt;
+        this.freeLookPitch = THREE.MathUtils.clamp(this.freeLookPitch + this.freeLookPitchVel * dt, -1.45, 1.45);
+        this.azVel *= decay;
+        this.elVel *= decay;
+        this.freeLookYawVel *= decay;
+        this.freeLookPitchVel *= decay;
+        if (Math.abs(this.azVel) < 0.0005) this.azVel = 0;
+        if (Math.abs(this.elVel) < 0.0005) this.elVel = 0;
+        if (Math.abs(this.freeLookYawVel) < 0.0005) this.freeLookYawVel = 0;
+        if (Math.abs(this.freeLookPitchVel) < 0.0005) this.freeLookPitchVel = 0;
+      }
     }
 
-    // Clamp above ocean surface so camera never clips below y = 0
+    if (this.mode.kind === "free-cam") {
+      const cosPitch = Math.cos(this.freePitch);
+      this.tmpDir.set(
+        -Math.sin(this.freeYaw) * cosPitch,
+        Math.sin(this.freePitch),
+        -Math.cos(this.freeYaw) * cosPitch,
+      );
+      this.tmpRight.set(Math.cos(this.freeYaw), 0, -Math.sin(this.freeYaw));
+      this.tmpMove.set(0, 0, 0);
+      const fwdInput = (this.flyKeys.forward ? 1 : 0) - (this.flyKeys.backward ? 1 : 0);
+      const rightInput = (this.flyKeys.right ? 1 : 0) - (this.flyKeys.left ? 1 : 0);
+      const upInput = (this.flyKeys.up ? 1 : 0) - (this.flyKeys.down ? 1 : 0);
+      if (fwdInput !== 0) this.tmpMove.addScaledVector(this.tmpDir, fwdInput);
+      if (rightInput !== 0) this.tmpMove.addScaledVector(this.tmpRight, rightInput);
+      if (upInput !== 0) this.tmpMove.y += upInput;
+      if (this.tmpMove.lengthSq() > 1) this.tmpMove.normalize();
+
+      const speed =
+        THREE.MathUtils.clamp(24 + this.freePos.y * 0.65, 24, 240) *
+        (this.flyKeys.boost ? 3.5 : 1.0);
+      const targetVx = this.tmpMove.x * speed;
+      const targetVy = this.tmpMove.y * speed;
+      const targetVz = this.tmpMove.z * speed;
+
+      if (dt > 0 && !reduced) {
+        this.freeVel.x = THREE.MathUtils.damp(this.freeVel.x, targetVx, 10, dt);
+        this.freeVel.y = THREE.MathUtils.damp(this.freeVel.y, targetVy, 10, dt);
+        this.freeVel.z = THREE.MathUtils.damp(this.freeVel.z, targetVz, 10, dt);
+        this.freePos.addScaledVector(this.freeVel, dt);
+      } else if (dt > 0) {
+        this.freeVel.set(targetVx, targetVy, targetVz);
+        this.freePos.addScaledVector(this.freeVel, dt);
+      }
+      this.freePos.y = Math.max(OCEAN_SURFACE_MIN_Y, this.freePos.y);
+      this.desiredPos.copy(this.freePos);
+      this.desiredLookAt.copy(this.freePos).addScaledVector(this.tmpDir, 100);
+    } else {
+      if (this.autoOrbit) {
+        this.az += 0.108 * dt;
+      }
+
+      const resolved = resolver(this.mode, {
+        az: this.az,
+        el: this.el,
+        dist: this.dist,
+      });
+
+      const effectiveDist = resolved.distOverride ?? this.dist;
+      this.tmpFocus.copy(resolved.focus).add(this.panOffset);
+      this.desiredLookAt.copy(resolved.lookAt ?? resolved.focus).add(this.panOffset);
+
+      if (resolved.cameraPosition) {
+        this.desiredPos.copy(resolved.cameraPosition).add(this.panOffset);
+      } else {
+        const clampEl = Math.asin(
+          THREE.MathUtils.clamp(
+            (OCEAN_SURFACE_MIN_Y - this.tmpFocus.y) / Math.max(1, effectiveDist),
+            -0.95,
+            0.95,
+          ),
+        );
+        if (this.el >= clampEl) {
+          const x = Math.cos(this.el) * Math.sin(this.az) * effectiveDist;
+          const z = Math.cos(this.el) * Math.cos(this.az) * effectiveDist;
+          const y = Math.sin(this.el) * effectiveDist;
+          this.desiredPos.set(this.tmpFocus.x + x, this.tmpFocus.y + y, this.tmpFocus.z + z);
+        } else {
+          // Sky-Look Elevation Unlock: skim cleanly at OCEAN_SURFACE_MIN_Y and pitch lookAt upward
+          const r = Math.cos(clampEl) * effectiveDist;
+          this.desiredPos.set(
+            this.tmpFocus.x + Math.sin(this.az) * r,
+            OCEAN_SURFACE_MIN_Y,
+            this.tmpFocus.z + Math.cos(this.az) * r,
+          );
+          const basePitch = Math.atan2(this.tmpFocus.y - OCEAN_SURFACE_MIN_Y, Math.max(0.001, r));
+          const lookPitch = Math.min(1.42, basePitch + (clampEl - this.el));
+          const horizDirX = -Math.sin(this.az);
+          const horizDirZ = -Math.cos(this.az);
+          this.desiredLookAt.set(
+            this.desiredPos.x + horizDirX * Math.cos(lookPitch) * effectiveDist,
+            this.desiredPos.y + Math.sin(lookPitch) * effectiveDist,
+            this.desiredPos.z + horizDirZ * Math.cos(lookPitch) * effectiveDist,
+          );
+        }
+      }
+
+      if (Math.abs(this.freeLookYaw) > 1e-5 || Math.abs(this.freeLookPitch) > 1e-5) {
+        this.tmpDir.subVectors(this.desiredLookAt, this.desiredPos);
+        const lookDist = Math.max(1, this.tmpDir.length());
+        this.tmpDir.normalize();
+        const baseYaw = Math.atan2(-this.tmpDir.x, -this.tmpDir.z);
+        const basePitch = Math.asin(THREE.MathUtils.clamp(this.tmpDir.y, -0.999, 0.999));
+        const finalYaw = baseYaw + this.freeLookYaw;
+        const finalPitch = THREE.MathUtils.clamp(basePitch + this.freeLookPitch, -1.48, 1.48);
+        const cosFinal = Math.cos(finalPitch);
+        this.desiredLookAt.set(
+          this.desiredPos.x - Math.sin(finalYaw) * cosFinal * lookDist,
+          this.desiredPos.y + Math.sin(finalPitch) * lookDist,
+          this.desiredPos.z - Math.cos(finalYaw) * cosFinal * lookDist,
+        );
+      }
+    }
+
+    // Clamp above ocean surface so camera never clips below sea level
     this.desiredPos.y = Math.max(OCEAN_SURFACE_MIN_Y, this.desiredPos.y);
 
-    if (!this.initialized || dt <= 0 || prefersReducedMotion()) {
+    if (!this.initialized || dt <= 0 || reduced) {
       this.currentPos.copy(this.desiredPos);
       this.currentLookAt.copy(this.desiredLookAt);
       this.initialized = true;
@@ -365,5 +674,16 @@ export class CameraController {
 
     this.camera.position.copy(this.currentPos);
     this.camera.lookAt(this.currentLookAt);
+
+    this.tmpDir.subVectors(this.currentLookAt, this.currentPos);
+    if (this.tmpDir.lengthSq() > 1e-6) {
+      this.tmpDir.normalize();
+      this.lastLookPitchDeg = THREE.MathUtils.radToDeg(
+        Math.asin(THREE.MathUtils.clamp(this.tmpDir.y, -1, 1)),
+      );
+      this.lastLookYawDeg = THREE.MathUtils.radToDeg(
+        Math.atan2(-this.tmpDir.x, -this.tmpDir.z),
+      );
+    }
   }
 }

@@ -15,6 +15,7 @@ import { createWebGpuFroxelVolume, type WebGpuFroxelVolume } from "./webgpu-frox
 import { createWebGpuHiZRuntime, type WebGpuHiZRuntime } from "./webgpu-hiz";
 import { createNativeWebGpuParticleRuntime, type NativeWebGpuParticleRuntime } from "./webgpu-particles";
 import { createNativeWebGpuDynamicSky, type NativeWebGpuDynamicSky } from "./webgpu-dynamic-sky";
+import { createNativeWebGpuCelestialSky, type NativeWebGpuCelestialSky } from "./webgpu-celestial-sky";
 import { resolveWebGpuComputeFeatures, type WebGpuComputeFeatures } from "./webgpu-features";
 
 const DETAIL_SIZE = 128;
@@ -29,6 +30,7 @@ export interface NativeWebGpuUltraResources {
   readonly oceanSpectrum: NativeWebGpuOceanSpectrum;
   readonly atmosphere: NativeWebGpuAtmosphereLuts;
   readonly dynamicSky: NativeWebGpuDynamicSky;
+  readonly celestialSky: NativeWebGpuCelestialSky;
   readonly froxel: WebGpuFroxelVolume;
   readonly particles: NativeWebGpuParticleRuntime;
   hiz: WebGpuHiZRuntime;
@@ -178,10 +180,11 @@ export async function initializeNativeWebGpuUltra(
   volumePass.end();
   device.queue.submit([encoder.finish()]);
 
-  const [oceanSpectrum, atmosphere, dynamicSky, froxel, hiz] = await Promise.all([
+  const [oceanSpectrum, atmosphere, dynamicSky, celestialSky, froxel, hiz] = await Promise.all([
     createNativeWebGpuOceanSpectrum(renderer, { enableF16: features.shaderF16Enabled }),
     createNativeWebGpuAtmosphereLuts(renderer),
     createNativeWebGpuDynamicSky(renderer),
+    createNativeWebGpuCelestialSky(renderer),
     createWebGpuFroxelVolume(renderer, 120, 68, 48, { enableF16: features.shaderF16Enabled }),
     createWebGpuHiZRuntime(renderer, Math.max(1, width), Math.max(1, height), camera.near, camera.far, {
       enableSubgroups: features.subgroupsEnabled,
@@ -199,6 +202,7 @@ export async function initializeNativeWebGpuUltra(
     oceanSpectrum,
     atmosphere,
     dynamicSky,
+    celestialSky,
     froxel,
     particles,
     get hiz() {
@@ -222,6 +226,7 @@ export async function initializeNativeWebGpuUltra(
       oceanSpectrum.dispose();
       atmosphere.dispose();
       dynamicSky.dispose();
+      celestialSky.dispose();
       froxel.dispose();
       particles.dispose();
       currentHiZ.dispose();

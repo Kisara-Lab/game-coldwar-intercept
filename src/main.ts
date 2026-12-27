@@ -431,6 +431,9 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
       brunetonAtmosphereEnabled ? webGpuUltraResult.atmosphere.multipleScattering : null,
     );
     highQualityEnvironment.setDynamicSkyViewLut(webGpuUltraResult.dynamicSky.skyViewLut);
+    highQualityEnvironment.setCelestialSkyTexture(webGpuUltraResult.celestialSky.texture);
+    ocean.setDynamicSkyViewLut(webGpuUltraResult.dynamicSky.skyViewLut);
+    ocean.setPlanarReflectionsEnabled(new URLSearchParams(location.search).get("waterRefl") !== "off");
     ocean.setUltraCloudVolume(webGpuUltraResult.volumeTexture, webGpuUltraResult.detailTexture);
     ocean.setUltraSpectrum(
       ultraOceanFftEnabled ? webGpuUltraResult.oceanSpectrum.texture : null,
@@ -488,6 +491,15 @@ const applyTileShadowEnabled = (enabled: boolean) => {
   if (cfgTileShadowEl && cfgTileShadowEl.checked !== enabled) cfgTileShadowEl.checked = enabled;
   updateWebGpuUltraStatus();
 };
+const applyWaterReflEnabled = (enabled: boolean) => {
+  ocean.setPlanarReflectionsEnabled(enabled);
+  telemetryBridge.set(
+    "webGpuUltraWaterRefl",
+    isNativeWebGpu ? (ocean.getPlanarReflectionsEnabled() ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY") : "OFF",
+  );
+  updateWebGpuUltraStatus();
+};
+(window as unknown as Record<string, unknown>).__setWaterReflections = applyWaterReflEnabled;
 // One scenario-level CEC bus is shared by airborne and surface participants.
 // Individual systems still enforce their own sensor, fire-control and
 // launcher rules; sharing the bus only shares measurements and delivery state.
@@ -668,10 +680,140 @@ let dynamicIblActive = false;
 const todBar = document.createElement("div");
 todBar.id = "todBar";
 todBar.style.cssText =
-  "position:fixed;top:46px;left:50%;transform:translateX(-50%);z-index:42;display:flex;align-items:center;gap:8px;padding:5px 10px;border-radius:6px;background:rgba(7,18,28,0.82);border:1px solid rgba(98,175,208,0.38);backdrop-filter:blur(6px);font:600 11px/1 'JetBrains Mono',ui-monospace,monospace;color:#d6eef5;letter-spacing:0.04em;box-shadow:0 4px 16px rgba(0,0,0,0.32);";
-todBar.innerHTML = `<span id="todClock" style="min-width:42px;color:#ffd88a;">${formatHourClock(initialTodHour)}</span><span id="todPhase" style="padding:2px 6px;border-radius:4px;background:rgba(66,140,180,0.28);color:#9ee0ff;min-width:62px;text-align:center;">GOLDEN</span><input id="todSlider" type="range" min="0" max="24" step="0.05" value="${initialTodHour}" style="width:118px;accent-color:#68c8ff;cursor:pointer;" /><button id="todFlowBtn" type="button" style="background:rgba(20,54,74,0.85);border:1px solid rgba(98,175,208,0.45);color:#cfeef8;border-radius:4px;padding:3px 7px;cursor:pointer;font:inherit;">FLOW: ${initialTodFlowRate}X</button><button id="todSearchlightBtn" type="button" style="background:rgba(15,38,54,0.85);border:1px solid rgba(98,175,208,0.45);color:#b7dde8;border-radius:4px;padding:3px 7px;cursor:pointer;font:inherit;">BEAM: OFF</button>${TIME_OF_DAY_PRESETS.map((p) => `<button type="button" class="tod-preset-btn" data-hour="${p.hour}" title="${p.label}" style="background:rgba(15,38,54,0.8);border:1px solid rgba(82,145,178,0.35);color:#b7dde8;border-radius:4px;padding:3px 5px;cursor:pointer;font:inherit;font-size:10px;">${p.shortLabel}</button>`).join("")}`;
-const todHost = document.querySelector("#hudRoot") ?? document.body;
+  "position:fixed;top:96px;left:50%;transform:translateX(-50%);z-index:42;display:flex;align-items:center;flex-wrap:nowrap;white-space:nowrap;gap:4px;padding:4px 7px;border-radius:6px;background:rgba(7,18,28,0.82);border:1px solid rgba(98,175,208,0.38);backdrop-filter:blur(6px);font:600 10px/1 'JetBrains Mono',ui-monospace,monospace;color:#d6eef5;letter-spacing:0.03em;box-shadow:0 4px 16px rgba(0,0,0,0.32);max-width:calc(100vw - 24px);";
+todBar.innerHTML = `<span id="todClock" style="min-width:34px;color:#ffd88a;">${formatHourClock(initialTodHour)}</span><span id="todPhase" style="padding:2px 5px;border-radius:4px;background:rgba(66,140,180,0.28);color:#9ee0ff;min-width:48px;text-align:center;">GOLDEN</span><input id="todSlider" type="range" min="0" max="24" step="0.05" value="${initialTodHour}" style="width:76px;accent-color:#68c8ff;cursor:pointer;" /><button id="todFlowBtn" type="button" style="background:rgba(20,54,74,0.85);border:1px solid rgba(98,175,208,0.45);color:#cfeef8;border-radius:4px;padding:3px 5px;white-space:nowrap;cursor:pointer;font:inherit;">FLOW: ${initialTodFlowRate}X</button><button id="todSearchlightBtn" type="button" style="background:rgba(15,38,54,0.85);border:1px solid rgba(98,175,208,0.45);color:#b7dde8;border-radius:4px;padding:3px 5px;white-space:nowrap;cursor:pointer;font:inherit;">BEAM: OFF</button>${TIME_OF_DAY_PRESETS.map((p) => `<button type="button" class="tod-preset-btn" data-hour="${p.hour}" title="${p.label}" style="background:rgba(15,38,54,0.8);border:1px solid rgba(82,145,178,0.35);color:#b7dde8;border-radius:4px;padding:3px 4px;white-space:nowrap;cursor:pointer;font:inherit;font-size:9px;">${p.shortLabel}</button>`).join("")}`;
+const todHost = document.querySelector("#app") ?? document.body;
 todHost.appendChild(todBar);
+
+// Dynamically keep #todBar clear below the top masthead at every viewport width
+const mastheadEl = document.querySelector("#hudRoot .masthead") as HTMLElement | null;
+function positionTodBarBelowMasthead(): void {
+  if (document.body.classList.contains("scenic-ui-hidden") || !mastheadEl) return;
+  const rect = mastheadEl.getBoundingClientRect();
+  if (rect.height > 0) {
+    todBar.style.top = `${Math.round(rect.bottom + 6)}px`;
+  }
+}
+if (mastheadEl && typeof ResizeObserver !== "undefined") {
+  new ResizeObserver(positionTodBarBelowMasthead).observe(mastheadEl);
+}
+window.addEventListener("resize", positionTodBarBelowMasthead);
+requestAnimationFrame(positionTodBarBelowMasthead);
+
+// Scenic / Hide UI mode elements (independent of #hudRoot so #todBar can hover-reveal)
+const scenicTodHoverZone = document.createElement("div");
+scenicTodHoverZone.id = "scenicTodHoverZone";
+scenicTodHoverZone.setAttribute("aria-hidden", "true");
+todHost.appendChild(scenicTodHoverZone);
+
+const scenicRestoreBtn = document.createElement("button");
+scenicRestoreBtn.id = "scenicRestoreBtn";
+scenicRestoreBtn.type = "button";
+scenicRestoreBtn.setAttribute("aria-label", "Show UI (H)");
+scenicRestoreBtn.textContent = "SHOW UI (H)";
+todHost.appendChild(scenicRestoreBtn);
+
+const scenicModeToast = document.createElement("div");
+scenicModeToast.id = "scenicModeToast";
+scenicModeToast.setAttribute("role", "status");
+scenicModeToast.setAttribute("aria-live", "polite");
+todHost.appendChild(scenicModeToast);
+
+let scenicUiHidden = false;
+let scenicToastTimer: number | null = null;
+let scenicTodHoverTimer: number | null = null;
+let flowScenicUiButton: HTMLButtonElement | null = null;
+let flowFreeCamButton: HTMLButtonElement | null = null;
+
+function isScenicZh(): boolean {
+  try {
+    return userSettings.language === "zh-CN";
+  } catch {
+    return false;
+  }
+}
+
+function showScenicToast(text: string): void {
+  scenicModeToast.textContent = text;
+  scenicModeToast.classList.add("is-visible");
+  if (scenicToastTimer !== null) {
+    window.clearTimeout(scenicToastTimer);
+  }
+  scenicToastTimer = window.setTimeout(() => {
+    scenicModeToast.classList.remove("is-visible");
+    scenicToastTimer = null;
+  }, 2200);
+}
+
+function syncScenicButtons(): void {
+  const zh = isScenicZh();
+  scenicRestoreBtn.textContent = zh ? "显示 UI (H)" : "SHOW UI (H)";
+  if (flowScenicUiButton) {
+    flowScenicUiButton.textContent = scenicUiHidden
+      ? zh
+        ? "显示 UI"
+        : "SHOW UI"
+      : zh
+        ? "隐藏 UI"
+        : "HIDE UI";
+    flowScenicUiButton.dataset.active = String(scenicUiHidden);
+  }
+}
+
+function setScenicUiHidden(hidden: boolean): void {
+  scenicUiHidden = Boolean(hidden);
+  document.body.classList.toggle("scenic-ui-hidden", scenicUiHidden);
+  if (!scenicUiHidden) {
+    document.body.classList.remove("scenic-tod-hover");
+    if (scenicTodHoverTimer !== null) {
+      window.clearTimeout(scenicTodHoverTimer);
+      scenicTodHoverTimer = null;
+    }
+    positionTodBarBelowMasthead();
+  } else {
+    showScenicToast(
+      isScenicZh()
+        ? "观景模式已开启 · 按 H/Esc 恢复 · 顶部悬停调节时间"
+        : "SCENIC MODE · H / ESC TO RESTORE · HOVER TOP FOR TIME",
+    );
+  }
+  canvas.dataset.scenicUiHidden = String(scenicUiHidden);
+  syncScenicButtons();
+}
+
+const cancelTodHoverHide = () => {
+  if (scenicTodHoverTimer !== null) {
+    window.clearTimeout(scenicTodHoverTimer);
+    scenicTodHoverTimer = null;
+  }
+};
+const scheduleTodHoverHide = () => {
+  cancelTodHoverHide();
+  scenicTodHoverTimer = window.setTimeout(() => {
+    scenicTodHoverTimer = null;
+    const hovered =
+      scenicTodHoverZone.matches(":hover") ||
+      todBar.matches(":hover") ||
+      todBar.contains(document.activeElement);
+    if (!hovered) {
+      document.body.classList.remove("scenic-tod-hover");
+    }
+  }, 240);
+};
+scenicTodHoverZone.addEventListener("mouseenter", () => {
+  if (!scenicUiHidden) return;
+  cancelTodHoverHide();
+  document.body.classList.add("scenic-tod-hover");
+});
+scenicTodHoverZone.addEventListener("mouseleave", scheduleTodHoverHide);
+todBar.addEventListener("mouseenter", () => {
+  if (!scenicUiHidden) return;
+  cancelTodHoverHide();
+  document.body.classList.add("scenic-tod-hover");
+});
+todBar.addEventListener("mouseleave", scheduleTodHoverHide);
+scenicRestoreBtn.addEventListener("click", () => setScenicUiHidden(false));
+canvas.dataset.scenicUiHidden = "false";
 const todClockEl = todBar.querySelector("#todClock") as HTMLElement;
 const todPhaseEl = todBar.querySelector("#todPhase") as HTMLElement;
 const todSliderEl = todBar.querySelector("#todSlider") as HTMLInputElement;
@@ -730,6 +872,7 @@ function applyDynamicLightingFrame(preset: LightingEnvironmentPreset, force = fa
     if (updated || force) {
       lastDynamicSkyHour = hour;
       highQualityEnvironment.setDynamicSkyViewLut(webGpuUltraResult.dynamicSky.skyViewLut);
+      ocean.setDynamicSkyViewLut(webGpuUltraResult.dynamicSky.skyViewLut);
       if (highQualityEnvironmentEnabled) {
         scene.environment = webGpuUltraResult.dynamicSky.iblTexture;
         scene.environmentIntensity = Math.max(0.22, preset.indirectIntensity * 1.45);
@@ -3407,8 +3550,10 @@ function updateWebGpuUltraStatus() {
   telemetryBridge.set("webGpuUltraLighting", nativeActive ? "NATIVE_CLUSTERED_LIGHTING" : "WEBGL2_FORWARD");
   telemetryBridge.set("webGpuUltraClustered", nativeActive ? "NATIVE_CLUSTERED_1024_32_24_64" : "OFF");
   telemetryBridge.set("webGpuUltraAtmosphere", nativeActive && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphere.backend ?? "OFF" : "OFF");
+  telemetryBridge.set("webGpuUltraCelestialSky", nativeActive && webGpuUltraResult ? webGpuUltraResult.celestialSky.backend : "OFF");
   telemetryBridge.set("webGpuUltraOcean", nativeActive && ultraOceanFftEnabled ? "FFT_16X64_TSL_ZERO_READBACK" : "GERSTNER");
   telemetryBridge.set("webGpuUltraOceanCompute", nativeActive && ultraOceanFftEnabled ? "COMPUTE_RADIX2_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraWaterRefl", nativeActive ? (ocean.getPlanarReflectionsEnabled() ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY") : "OFF");
   telemetryBridge.set("webGpuUltraHiZ", nativeActive ? "MIN_MAX_DEPTH_STORAGE_ZERO_READBACK" : "OFF");
   telemetryBridge.set("webGpuUltraHiZLevels", nativeActive ? String(webGpuUltraResult?.hiz.levels ?? 0) : "0");
   telemetryBridge.set("webGpuUltraHiZConsumers", nativeActive ? String(nativePostPipeline?.hizConsumersCount ?? 0) : "0");
@@ -6157,6 +6302,52 @@ const flowPhotoButton = controlButton(
 flowPhotoButton.id = "flowPhotoStudio";
 flowPhotoButton.title = "Experimental Cinematic Photo Studio (P)";
 
+function syncFreeCamButton(): void {
+  const active = cameraController.isFreeCam();
+  if (flowFreeCamButton) {
+    flowFreeCamButton.dataset.active = String(active);
+    flowFreeCamButton.textContent = isScenicZh()
+      ? active
+        ? "退出漫游"
+        : "自由镜头"
+      : active
+        ? "EXIT FREE"
+        : "FREE CAM";
+  }
+}
+
+function toggleFreeCam(): void {
+  const active = cameraController.toggleFreeCam();
+  syncFreeCamButton();
+  if (active) {
+    showScenicToast(
+      isScenicZh()
+        ? "自由漫游 (V) · 鼠标环视 · WASD 移动 · Q/E 升降 · Shift 加速"
+        : "FREE CAM (V) · DRAG LOOK · WASD MOVE · Q/E HEIGHT · SHIFT BOOST",
+    );
+  }
+}
+
+flowFreeCamButton = controlButton(
+  "FREE CAM",
+  toggleFreeCam,
+  mastheadFlow,
+);
+flowFreeCamButton.id = "flowFreeCam";
+flowFreeCamButton.title = "Free-Cam Scenic Fly Mode (V)";
+flowFreeCamButton.dataset.active = "false";
+
+flowScenicUiButton = controlButton(
+  "HIDE UI",
+  () => setScenicUiHidden(!scenicUiHidden),
+  mastheadFlow,
+);
+flowScenicUiButton.id = "flowScenicUi";
+flowScenicUiButton.title = "Hide UI for Scenic View (H)";
+flowScenicUiButton.dataset.active = "false";
+syncScenicButtons();
+syncFreeCamButton();
+
 window.addEventListener("keydown", (e) => {
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
@@ -7600,7 +7791,7 @@ function updateCamera(dt: number) {
       return { focus };
     }
 
-    return { focus: new THREE.Vector3(defender.position.x, 8, defender.position.z - 80) };
+    return { focus: defender.position.clone().add(new THREE.Vector3(0, 9, 0)) };
   });
 }
 function angleDifference(a: number, b: number) {
@@ -11545,13 +11736,18 @@ function tick(now: number) {
   telemetryBridge.set("webGpuUltraClusteredLights", String(clusteredLightCount));
   telemetryBridge.set("webGpuUltraOcean", nativeActive && ultraOceanFftEnabled ? "FFT_16X64_TSL_ZERO_READBACK" : "GERSTNER");
   telemetryBridge.set("webGpuUltraOceanCompute", nativeActive && ultraOceanFftEnabled ? "COMPUTE_RADIX2_ZERO_READBACK" : "OFF");
+  telemetryBridge.set("webGpuUltraWaterRefl", nativeActive ? (ocean.getPlanarReflectionsEnabled() ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY") : "OFF");
   telemetryBridge.set("webGpuUltraAtmosphere", nativeActive && brunetonAtmosphereEnabled ? webGpuUltraResult?.atmosphere.backend ?? "OFF" : "OFF");
+  telemetryBridge.set("webGpuUltraCelestialSky", nativeActive && webGpuUltraResult ? webGpuUltraResult.celestialSky.backend : "OFF");
   telemetryBridge.set("webGpuUltraHiZ", nativeActive ? "MIN_MAX_DEPTH_STORAGE_ZERO_READBACK" : "OFF");
   telemetryBridge.set("webGpuUltraHiZLevels", nativeActive ? String(webGpuUltraResult?.hiz.levels ?? 0) : "0");
   telemetryBridge.set("webGpuUltraHiZConsumers", nativeActive ? String(nativePostPipeline?.hizConsumersCount ?? 0) : "0");
   telemetryBridge.set("webGpuRenderedFrames", String(webGpuRenderedFrames));
   telemetryBridge.set("highQualityOcean", String(highQualityEnvironmentEnabled));
-  telemetryBridge.setMany({ ...cameraController.getTelemetry() });
+  telemetryBridge.setMany({
+    ...cameraController.getTelemetry(),
+    scenicUiHidden: String(scenicUiHidden),
+  });
   telemetryBridge.set("pureAirCombat", String(pureAirCombatStart));
   telemetryBridge.set("aircraftTotal", String(air.aircraft));
   telemetryBridge.set("aircraftLive", String(air.live));
@@ -12184,6 +12380,8 @@ function tick(now: number) {
               ssgiSupported: nativePostPipeline!.ssgiSupported,
               tileShadowEnabled: Boolean(tileShadowController?.enabled),
               shadowResolution: tileShadowController?.effectiveResolution ?? "2048x2048",
+              waterReflEnabled: ocean.getPlanarReflectionsEnabled(),
+              waterReflMode: ocean.getPlanarReflectionsEnabled() ? "PLANAR_0.5X_SKY_LUT" : "SKY_LUT_ONLY",
               features: webGpuUltraResult.features,
               adapterName: webGpuUltraAdapter,
               indirectParticlesActive: webGpuUltraResult.particles.diagnostics().active,
@@ -12193,6 +12391,7 @@ function tick(now: number) {
               onSelectUpscaler: (mode) => applyUpscalerMode(mode),
               onToggleSsgi: () => applySsgiEnabled(!nativePostPipeline!.ssgiEnabled),
               onToggleTileShadow: () => applyTileShadowEnabled(!Boolean(tileShadowController?.enabled)),
+              onToggleWaterRefl: () => applyWaterReflEnabled(!ocean.getPlanarReflectionsEnabled()),
             });
           }
         })
@@ -12338,6 +12537,10 @@ createActionMap({
   isBlockingModalOpen,
   isAnyModalOpen,
   onEscape: () => {
+    if (scenicUiHidden) {
+      setScenicUiHidden(false);
+      return true;
+    }
     if (placementMode) {
       placementMode = false;
       pickShip.textContent = "SET SHIP ON RADAR";
@@ -12356,6 +12559,8 @@ createActionMap({
   },
   onTogglePause: () => commandBus.dispatch({ type: "sim/toggle-pause" }),
   onToggleGpuProfiler: () => webGpuProfiler?.toggleOverlay(),
+  onToggleFreeCam: toggleFreeCam,
+  onToggleScenicUi: () => setScenicUiHidden(!scenicUiHidden),
   onRequestRestart: () => commandBus.dispatch({ type: "sim/request-restart" }),
   onCameraKey: (key) => {
     const keyLower = key.toLowerCase();
@@ -12399,6 +12604,7 @@ createActionMap({
         hasSelectedTrack: Boolean(combatPicture.trackForTarget(selectedTargetId)),
       });
     }
+    syncFreeCamButton();
   },
   onCycleNetwork: () => {
     // Handled by tactical-network-runtime window listener

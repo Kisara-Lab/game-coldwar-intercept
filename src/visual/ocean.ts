@@ -3,6 +3,8 @@ import { MeshBasicNodeMaterial } from "three/webgpu";
 import {
   Fn,
   abs,
+  asin,
+  atan,
   cameraPosition,
   clamp,
   cos,
@@ -13,6 +15,7 @@ import {
   floor,
   fract,
   max,
+  min,
   mix,
   mod,
   modelWorldMatrix,
@@ -20,6 +23,9 @@ import {
   positionLocal,
   positionWorld,
   pow,
+  reflect,
+  reflector,
+  screenUV,
   sin,
   smoothstep,
   step,
@@ -41,6 +47,9 @@ export interface OceanSurface {
   setHighQuality(enabled: boolean): void;
   setUltraCloudVolume(texture: THREE.Data3DTexture | THREE.Texture | null, detailTexture?: THREE.Texture | null): void;
   setUltraSpectrum(texture: THREE.Texture | null, frameCount?: number): void;
+  setDynamicSkyViewLut(texture: THREE.Texture | null): void;
+  setPlanarReflectionsEnabled(enabled: boolean): void;
+  getPlanarReflectionsEnabled(): boolean;
   setAuroraMode(enabled: boolean, intensity?: number): void;
   setLightingEnvironment(preset: LightingEnvironmentPreset): void;
   setVesselWake(position: THREE.Vector3, heading: number, speedRatio: number): void;
@@ -57,6 +66,7 @@ class WebGpuTslOcean implements OceanSurface {
   private readonly material: MeshBasicNodeMaterial;
   private readonly neutralCloudVolume = new THREE.Data3DTexture(new Uint8Array([0, 128, 255, 255]), 1, 1, 1);
   private readonly neutralCloudDetail = new THREE.DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, THREE.RGBAFormat);
+  private readonly neutralSkyLut = new THREE.DataTexture(new Uint8Array([36, 72, 108, 255]), 1, 1, THREE.RGBAFormat);
   private readonly splashes = Array.from({ length: 8 }, () => ({ position: new THREE.Vector3(), energy: 0, startedAt: -100 }));
   private readonly uTime = uniform(0);
   private readonly uSunDir = uniform(AFTERNOON_SUN_DIRECTION.clone());
@@ -65,9 +75,12 @@ class WebGpuTslOcean implements OceanSurface {
   private readonly uMoonDir = uniform(new THREE.Vector3(0.4, 0.5, 0.7).normalize());
   private readonly uMoonColor = uniform(new THREE.Color(0xbcd8f5));
   private readonly uMoonStrength = uniform(0.0);
+  private readonly uNightMix = uniform(0.0);
   private readonly uDeepColor = uniform(new THREE.Color(0x071f2d));
   private readonly uShallowColor = uniform(new THREE.Color(0x176477));
   private readonly uSkyColor = uniform(new THREE.Color(0x88b7d2));
+  private readonly uSkyLutMix = uniform(0.0);
+  private readonly uPlanarReflMix = uniform(1.0);
   private readonly uFogColor = uniform(new THREE.Color(0x8298a4));
   private readonly uFogDensity = uniform(0.00072);
   private readonly uSpectrumMix = uniform(0);
@@ -81,16 +94,27 @@ class WebGpuTslOcean implements OceanSurface {
   private readonly spectrumTexNode: any;
   private readonly cloudVolTexNode: any;
   private readonly cloudDetailTexNode: any;
+  private readonly skyViewLutNode: any;
+  private readonly planarReflector: any;
+  private planarReflectionsEnabled = true;
   private currentTime = 0;
 
   constructor() {
     this.neutralCloudVolume.format = THREE.RGBAFormat;
     this.neutralCloudVolume.needsUpdate = true;
     this.neutralCloudDetail.needsUpdate = true;
+    this.neutralSkyLut.needsUpdate = true;
 
     this.spectrumTexNode = texture(this.neutralCloudDetail);
     this.cloudVolTexNode = texture3D(this.neutralCloudVolume);
     this.cloudDetailTexNode = texture(this.neutralCloudDetail);
+    this.skyViewLutNode = texture(this.neutralSkyLut);
+    this.planarReflector = reflector({ resolutionScale: 0.5, bounces: false });
+    const origUpdateBefore = this.planarReflector.reflector.updateBefore.bind(this.planarReflector.reflector);
+    this.planarReflector.reflector.updateBefore = (frame: any) => {
+      if (!this.planarReflectionsEnabled) return;
+      return origUpdateBefore(frame);
+    };
 
     const hash21: (p: any) => any = (p: any) => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
     const noise2: (p: any) => any = (p: any) => {
@@ -193,32 +217,99 @@ class WebGpuTslOcean implements OceanSurface {
 
     const evalColor = Fn(() => {
       const worldPos = positionWorld;
-      const viewDir = normalize(cameraPosition.sub(worldPos));
-      const microA = noise2(worldPos.xz.mul(0.18).add(vec2(this.uTime.mul(0.08), this.uTime.mul(-0.05))));
-      const microB = noise2(worldPos.xz.mul(0.43).sub(vec2(this.uTime.mul(0.11), this.uTime.mul(0.07))));
+      const toCam = cameraPosition.sub(worldPos);
+      const distCam = toCam.length();
+      const viewDir = toCam.div(max(distCam, float(0.001)));
+      const detailFade = float(1.0).sub(smoothstep(180.0, 780.0, distCam));
+
+      // 3-octave directional capillary ripple noise (distance-attenuated to prevent moire)
+      const microA = noise2(worldPos.xz.mul(0.19).add(vec2(this.uTime.mul(0.09), this.uTime.mul(-0.055))));
+      const microB = noise2(worldPos.xz.mul(0.52).sub(vec2(this.uTime.mul(0.14), this.uTime.mul(0.085))));
+      const microC = noise2(worldPos.xz.mul(1.28).add(vec2(this.uTime.mul(-0.18), this.uTime.mul(0.12))));
+      const microAx = noise2(worldPos.xz.add(vec2(0.45, 0)).mul(0.19).add(vec2(this.uTime.mul(0.09), this.uTime.mul(-0.055))));
+      const microAz = noise2(worldPos.xz.add(vec2(0, 0.45)).mul(0.19).add(vec2(this.uTime.mul(0.09), this.uTime.mul(-0.055))));
+      const microBx = noise2(worldPos.xz.add(vec2(0.28, 0)).mul(0.52).sub(vec2(this.uTime.mul(0.14), this.uTime.mul(0.085))));
+      const microBz = noise2(worldPos.xz.add(vec2(0, 0.28)).mul(0.52).sub(vec2(this.uTime.mul(0.14), this.uTime.mul(0.085))));
+      const capDx = microAx.sub(microA).mul(0.42).add(microBx.sub(microB).mul(0.28).mul(detailFade)).add(microC.sub(0.5).mul(0.045).mul(detailFade));
+      const capDz = microAz.sub(microA).mul(0.42).add(microBz.sub(microB).mul(0.28).mul(detailFade)).add(microC.sub(0.5).mul(0.045).mul(detailFade));
+
+      // Primary 420m swell FFT cascade
       const spUv = fract(worldPos.xz.div(420.0).add(0.5));
       const spFrame = floor(mod(this.uTime.mul(0.7), this.uSpectrumFrames));
       const spCenter: any = this.spectrumTexNode.sample(vec2(spUv.x, spFrame.add(spUv.y).div(this.uSpectrumFrames)));
       const spSlopeX: any = this.spectrumTexNode.sample(vec2(fract(spUv.x.add(3.0 / 420.0)), spFrame.add(spUv.y).div(this.uSpectrumFrames)));
       const spSlopeZ: any = this.spectrumTexNode.sample(vec2(spUv.x, spFrame.add(fract(spUv.y.add(3.0 / 420.0))).div(this.uSpectrumFrames)));
-      const slopeDx: any = spSlopeX.b.sub(spCenter.b).mul(1.8).mul(this.uSpectrumMix);
-      const slopeDz: any = spSlopeZ.b.sub(spCenter.b).mul(1.8).mul(this.uSpectrumMix);
+      const swellDx: any = spSlopeX.b.sub(spCenter.b).mul(2.1).mul(this.uSpectrumMix);
+      const swellDz: any = spSlopeZ.b.sub(spCenter.b).mul(2.1).mul(this.uSpectrumMix);
+
+      // Rotated secondary 68m chop FFT cascade (zero extra texture allocation)
+      const rotX = worldPos.x.mul(0.8).add(worldPos.z.mul(0.6));
+      const rotZ = worldPos.x.mul(-0.6).add(worldPos.z.mul(0.8));
+      const spUv2 = fract(vec2(rotX, rotZ).div(68.0).add(0.37));
+      const spFrame2 = floor(mod(this.uTime.mul(1.15).add(5.0), this.uSpectrumFrames));
+      const spChop: any = this.spectrumTexNode.sample(vec2(spUv2.x, spFrame2.add(spUv2.y).div(this.uSpectrumFrames)));
+      const spChopX: any = this.spectrumTexNode.sample(vec2(fract(spUv2.x.add(2.0 / 68.0)), spFrame2.add(spUv2.y).div(this.uSpectrumFrames)));
+      const spChopZ: any = this.spectrumTexNode.sample(vec2(spUv2.x, spFrame2.add(fract(spUv2.y.add(2.0 / 68.0))).div(this.uSpectrumFrames)));
+      const chopDx: any = spChopX.b.sub(spChop.b).mul(1.15).mul(this.uSpectrumMix).mul(detailFade);
+      const chopDz: any = spChopZ.b.sub(spChop.b).mul(1.15).mul(this.uSpectrumMix).mul(detailFade);
+
       const n = normalize(vec3(
-        microA.sub(0.5).mul(0.12).sub(slopeDx),
+        capDx.negate().sub(swellDx).sub(chopDx),
         float(1.0),
-        microB.sub(0.5).mul(0.12).sub(slopeDz),
+        capDz.negate().sub(swellDz).sub(chopDz),
       ));
 
-      const ndv = max(dot(n, viewDir), 0);
+      const ndv = max(dot(n, viewDir), 0.001);
       const fresnel = float(0.02).add(pow(float(1.0).sub(ndv), 5.0).mul(0.98));
+
+      // Live HDR Compute Sky-View LUT reflection using exact Hillaire non-linear UV mapping
+      const reflDir = reflect(viewDir.negate(), n);
+      const reflNorm = normalize(vec3(reflDir.x, max(reflDir.y, float(0.015)), reflDir.z));
+      const svAz = atan(reflNorm.x, reflNorm.z);
+      const svU = fract(svAz.div(6.2831853).add(0.5));
+      const svElev = asin(clamp(reflNorm.y, -1.0, 1.0)).div(1.5707963);
+      const svSign = svElev.greaterThanEqual(0).select(float(1.0), float(-1.0));
+      const svV = clamp(svSign.mul(pow(max(abs(svElev), 0.0001), 0.5)).mul(0.5).add(0.5), 0.002, 0.998);
+      const skyLutSample = this.skyViewLutNode.sample(vec2(svU, svV)).rgb;
+      const fallbackSky = this.uSkyColor.mul(float(0.35).add(max(n.y, 0).mul(0.28)));
+      const skyRefl = mix(fallbackSky, skyLutSample, this.uSkyLutMix);
+
+      // Hybrid planar reflection (0.5x ReflectorNode) with wave distortion & vertical light-streak softening
+      const baseReflUv = vec2(float(1.0).sub(screenUV.x), screenUV.y);
+      const distortScale = mix(float(0.024), float(0.058), smoothstep(40.0, 320.0, distCam));
+      const uv0 = clamp(
+        baseReflUv.add(vec2(n.x.mul(distortScale), n.z.mul(distortScale.mul(1.35)))),
+        vec2(0.002),
+        vec2(0.998),
+      );
+      const streakSpan = mix(float(0.0035), float(0.015), fresnel);
+      const tap0 = this.planarReflector.sample(uv0).rgb;
+      const tap1 = this.planarReflector.sample(clamp(uv0.add(vec2(n.x.mul(0.003), streakSpan)), vec2(0.002), vec2(0.998))).rgb;
+      const tap2 = this.planarReflector.sample(clamp(uv0.sub(vec2(n.x.mul(0.003), streakSpan)), vec2(0.002), vec2(0.998))).rgb;
+      const planarRaw = tap0.mul(0.5).add(tap1.mul(0.25)).add(tap2.mul(0.25));
+      const planarLum = dot(planarRaw, vec3(0.2126, 0.7152, 0.0722));
+      const nightBoost = float(1.0).add(this.uNightMix.mul(0.45).mul(smoothstep(0.28, 0.92, planarLum)));
+      const planarCol = planarRaw.mul(nightBoost);
+      const edgeFade = smoothstep(0.0, 0.04, baseReflUv.x)
+        .mul(smoothstep(1.0, 0.96, baseReflUv.x))
+        .mul(smoothstep(0.0, 0.04, baseReflUv.y))
+        .mul(smoothstep(1.0, 0.96, baseReflUv.y));
+      const distFade = float(1.0).sub(smoothstep(480.0, 960.0, distCam));
+      const planarWeight = this.uPlanarReflMix.mul(edgeFade).mul(distFade);
+      const reflected = mix(skyRefl, planarCol, planarWeight);
+
+      // Dual-layer physical sun & moon specular highlights
       const halfVec = normalize(viewDir.add(this.uSunDir));
-      const glitter = pow(max(dot(n, halfVec), 0), 680.0).mul(3.6).mul(this.uSunStrength);
-      const broad = pow(max(dot(n, halfVec), 0), 92.0).mul(0.24).mul(this.uSunStrength);
+      const ndh = max(dot(n, halfVec), 0);
+      const glitter = pow(ndh, 900.0).mul(3.8).mul(this.uSunStrength);
+      const broad = pow(ndh, 88.0).mul(0.28).mul(this.uSunStrength);
       const moonHalf = normalize(viewDir.add(this.uMoonDir));
-      const moonGlitter = pow(max(dot(n, moonHalf), 0), 420.0).mul(2.1).mul(this.uMoonStrength);
-      const moonBroad = pow(max(dot(n, moonHalf), 0), 64.0).mul(0.22).mul(this.uMoonStrength);
+      const ndmh = max(dot(n, moonHalf), 0);
+      const moonGlitter = pow(ndmh, 520.0).mul(2.2).mul(this.uMoonStrength);
+      const moonBroad = pow(ndmh, 58.0).mul(0.22).mul(this.uMoonStrength);
       const depthFacing = smoothstep(0.05, 0.82, ndv);
 
+      // Volumetric cloud shadow projection
       const cloudUv = vec2(
         fract(worldPos.x.mul(0.0014).add(this.uTime.mul(0.00105))),
         fract(worldPos.z.mul(0.0014).sub(this.uTime.mul(0.00004))),
@@ -236,6 +327,7 @@ class WebGpuTslOcean implements OceanSurface {
       const coverage = smoothstep(0.018, 0.31, projectedDensity.sub(fineErosion.mul(0.04)).sub(detailErosion.mul(0.075)));
       const cloudShadow = mix(float(1.0), float(0.64), coverage.mul(this.uCloudMix));
 
+      // Ship wake + oriented hull waterline contact foam
       const wakeRel = worldPos.xz.sub(this.uWakePos);
       const wakeLong = dot(wakeRel, this.uWakeDir);
       const wakeLat = dot(wakeRel, vec2(this.uWakeDir.y.negate(), this.uWakeDir.x));
@@ -244,6 +336,10 @@ class WebGpuTslOcean implements OceanSurface {
       const wakePixel = wakeTrail.mul(smoothstep(1.7, 0.0, abs(abs(wakeLat).sub(wakeArm)))).mul(0.42)
         .add(wakeTrail.mul(exp(abs(wakeLat).negate().div(max(float(1.6), wakeLong.negate().mul(0.018))))).mul(0.1))
         .mul(this.uWakeStrength);
+
+      const hullEllip = wakeLong.div(37.0).mul(wakeLong.div(37.0)).add(wakeLat.div(5.4).mul(wakeLat.div(5.4))).sqrt();
+      const surfRing = exp(pow(hullEllip.sub(1.04).div(0.16), 2.0).negate());
+      const hullContactFoam = surfRing.mul(smoothstep(0.28, 0.78, microB.mul(0.55).add(microC.mul(0.45)))).mul(0.72);
 
       let splashPixel: any = float(0);
       for (let i = 0; i < 8; i++) {
@@ -257,32 +353,52 @@ class WebGpuTslOcean implements OceanSurface {
         splashPixel = splashPixel.add(exp(ringArg.mul(ringArg).negate()).mul(alive).mul(s.w).mul(exp(age.mul(-0.42))).mul(0.68));
       }
 
-      const jacSample = spCenter.a.mul(this.uSpectrumMix);
-
-      const water = mix(this.uDeepColor, this.uShallowColor, depthFacing.mul(0.32).add(microA.mul(0.035)));
-      const reflected = this.uSkyColor.mul(float(0.32).add(max(n.y, 0).mul(0.24)));
-      const glitterAtt = glitter.mul(mix(float(1.0), float(0.46), coverage.mul(this.uCloudMix)));
+      // Fine broken foam (eliminates blocky 64x64 white patches)
+      const jacSample = spCenter.a.mul(0.72).add(spChop.a.mul(0.48)).mul(this.uSpectrumMix);
+      const foamGrain = smoothstep(0.36, 0.76, microB.mul(0.55).add(microC.mul(0.45)));
+      const fineWhitecap = smoothstep(0.28, 0.88, jacSample).mul(foamGrain).mul(0.62);
       const foam = max(
-        smoothstep(0.68, 0.94, microA.mul(0.55).add(microB.mul(0.45))).mul(0.22),
-        max(jacSample, max(wakePixel, splashPixel)),
+        max(fineWhitecap, hullContactFoam),
+        max(wakePixel, splashPixel),
       );
-      let col = mix(water, reflected, fresnel.mul(0.64))
+      const foamTint = mix(
+        vec3(0.78, 0.87, 0.90),
+        this.uSkyColor.mul(0.75).add(vec3(0.22)),
+        0.35,
+      ).mul(mix(float(1.0), float(0.28), this.uNightMix));
+
+      // Beer-Lambert wave-crest subsurface scattering (emerald/amber backlit crests)
+      const waveCrest = clamp(spCenter.b.sub(0.48).mul(2.2).add(spChop.b.sub(0.5).mul(0.9)), 0.0, 1.0);
+      const backLight = pow(clamp(dot(viewDir.negate(), this.uSunDir), 0.0, 1.0), 3.0);
+      const sssTerm = waveCrest.mul(float(0.28).add(backLight.mul(0.72))).mul(float(1.0).sub(fresnel.mul(0.6))).mul(this.uSunStrength);
+      const sssColor = mix(
+        vec3(0.04, 0.34, 0.36),
+        vec3(this.uSunColor.r.mul(0.42), this.uSunColor.g.mul(0.56), this.uSunColor.b.mul(0.38)),
+        backLight,
+      );
+
+      const waterBase = mix(this.uDeepColor, this.uShallowColor, depthFacing.mul(0.34).add(microA.mul(0.04)));
+      const water = waterBase.add(sssColor.mul(sssTerm.mul(0.42))).mul(mix(float(1.0), cloudShadow, this.uCloudMix.mul(0.55)));
+      const reflShaded = reflected.mul(mix(float(1.0), cloudShadow, this.uCloudMix.mul(0.22).mul(float(1.0).sub(planarWeight.mul(0.7)))));
+      const glitterAtt = glitter.mul(mix(float(1.0), float(0.44), coverage.mul(this.uCloudMix)));
+
+      let col = mix(water, reflShaded, clamp(fresnel.mul(0.92).add(0.06), 0.0, 0.96))
         .add(this.uSunColor.mul(glitterAtt.add(broad)))
         .add(this.uMoonColor.mul(moonGlitter.add(moonBroad)))
-        .add(vec3(0.72, 0.84, 0.86).mul(foam.mul(0.5)));
-      col = col.mul(mix(float(1.0), cloudShadow, this.uCloudMix.mul(0.62)));
-      col = col.add(this.uSkyColor.mul(float(1.0).sub(cloudShadow)).mul(0.022).mul(this.uCloudMix));
+        .add(foamTint.mul(foam.mul(0.58)));
+      col = col.add(this.uSkyColor.mul(float(1.0).sub(cloudShadow)).mul(0.018).mul(this.uCloudMix));
 
+      // Subtle procedural aurora ripple (scaled down when planar reflector already captures live sky aurora)
       const auroraWarp = sin(worldPos.z.mul(0.006).add(this.uTime.mul(0.018))).mul(1.7)
         .add(noise2(worldPos.xz.mul(0.006).add(vec2(this.uTime.mul(0.006), 0))).mul(2.2));
       const auroraBandA = pow(sin(worldPos.x.mul(0.019).add(auroraWarp)).mul(0.5).add(0.5), 9.0);
       const auroraBandB = pow(sin(worldPos.x.mul(0.011).sub(auroraWarp.mul(0.7)).add(2.4)).mul(0.5).add(0.5), 13.0);
       const auroraRipple = float(0.48).add(noise2(worldPos.xz.mul(0.055).add(vec2(this.uTime.mul(0.014), this.uTime.mul(-0.009)))).mul(0.52));
       const auroraColor = mix(vec3(0.025, 0.46, 0.22), vec3(0.045, 0.24, 0.62), auroraBandB);
-      const auroraRefl = auroraBandA.mul(0.58).add(auroraBandB.mul(0.34)).mul(auroraRipple).mul(float(0.11).add(fresnel.mul(0.52))).mul(this.uAuroraMix);
-      col = mix(col, water.mul(0.5), this.uAuroraMix.mul(0.3)).add(auroraColor.mul(auroraRefl.mul(0.62)));
+      const auroraScale = mix(float(1.0), float(0.35), planarWeight);
+      const auroraRefl = auroraBandA.mul(0.58).add(auroraBandB.mul(0.34)).mul(auroraRipple).mul(float(0.11).add(fresnel.mul(0.52))).mul(this.uAuroraMix).mul(auroraScale);
+      col = mix(col, water.mul(0.55), this.uAuroraMix.mul(0.22).mul(auroraScale)).add(auroraColor.mul(auroraRefl.mul(0.62)));
 
-      const distCam = cameraPosition.sub(worldPos).length();
       const fogTerm = this.uFogDensity.mul(distCam);
       const fogFactor = clamp(float(1.0).sub(exp(fogTerm.mul(fogTerm).negate())), 0.0, 1.0);
       return vec4(mix(col, this.uFogColor, fogFactor), 1.0);
@@ -296,6 +412,8 @@ class WebGpuTslOcean implements OceanSurface {
     this.object.userData.temporalReactive = true;
     this.object.rotation.x = -Math.PI / 2;
     this.object.receiveShadow = true;
+    // Attach reflector target to ocean plane so local +Z aligns with world +Y and tracks XZ snapping
+    this.object.add(this.planarReflector.target);
   }
 
   setHighQuality(_enabled: boolean) {}
@@ -312,6 +430,20 @@ class WebGpuTslOcean implements OceanSurface {
     this.uSpectrumFrames.value = Math.max(1, frameCount);
   }
 
+  setDynamicSkyViewLut(tex: THREE.Texture | null) {
+    this.skyViewLutNode.value = tex ?? this.neutralSkyLut;
+    this.uSkyLutMix.value = tex ? 1 : 0;
+  }
+
+  setPlanarReflectionsEnabled(enabled: boolean) {
+    this.planarReflectionsEnabled = Boolean(enabled);
+    this.uPlanarReflMix.value = this.planarReflectionsEnabled ? 1 : 0;
+  }
+
+  getPlanarReflectionsEnabled(): boolean {
+    return this.planarReflectionsEnabled;
+  }
+
   setAuroraMode(enabled: boolean, intensity = 1) {
     this.uAuroraMix.value = enabled ? THREE.MathUtils.clamp(intensity * 0.24, 0.035, 0.3) : 0;
   }
@@ -323,6 +455,7 @@ class WebGpuTslOcean implements OceanSurface {
     if (preset.moonDirection) this.uMoonDir.value.copy(preset.moonDirection);
     if (preset.moonColor !== undefined) this.uMoonColor.value.setHex(preset.moonColor);
     this.uMoonStrength.value = (preset.moonIntensity ?? 0) * preset.nightMix;
+    this.uNightMix.value = preset.nightMix ?? 0;
     this.uDeepColor.value.setHex(preset.oceanDeepColor);
     this.uShallowColor.value.setHex(preset.oceanShallowColor);
     this.uSkyColor.value.setHex(preset.oceanSkyColor);
@@ -358,10 +491,12 @@ class WebGpuTslOcean implements OceanSurface {
   resize(_width: number, _height: number) {}
 
   dispose() {
+    this.planarReflector?.dispose?.();
     this.geometry.dispose();
     this.material.dispose();
     this.neutralCloudVolume.dispose();
     this.neutralCloudDetail.dispose();
+    this.neutralSkyLut.dispose();
   }
 }
 
@@ -465,6 +600,9 @@ class WebglOcean implements OceanSurface {
     this.highQualityMaterial.uniforms.ultraSpectrumMix.value = texture ? 1 : 0;
     this.highQualityMaterial.uniforms.spectrumFrames.value = Math.max(1, frameCount);
   }
+  setDynamicSkyViewLut(_texture: THREE.Texture | null) {}
+  setPlanarReflectionsEnabled(_enabled: boolean) {}
+  getPlanarReflectionsEnabled(): boolean { return false; }
   setAuroraMode(enabled: boolean, intensity = 1) {
     this.highQualityMaterial.uniforms.auroraMix.value = enabled
       ? THREE.MathUtils.clamp(intensity * 0.24, 0.035, 0.3)

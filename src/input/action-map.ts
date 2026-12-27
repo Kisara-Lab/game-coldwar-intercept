@@ -16,6 +16,8 @@ export interface ActionMapOptions {
   onCycleTarget: (direction: -1 | 1) => void;
   onLaunchSam: () => void;
   onToggleGpuProfiler?: () => void;
+  onToggleFreeCam?: () => void;
+  onToggleScenicUi?: () => void;
   onPick: (clientX: number, clientY: number) => void;
 }
 
@@ -85,6 +87,58 @@ export function createActionMap(options: ActionMapOptions): { dispose(): void } 
         return;
       }
 
+      if (keyLower === "h" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (options.isBlockingModalOpen()) return;
+        event.preventDefault();
+        options.onToggleScenicUi?.();
+        return;
+      }
+
+      if (keyLower === "v" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (options.isBlockingModalOpen()) return;
+        event.preventDefault();
+        options.onToggleFreeCam?.();
+        return;
+      }
+
+      if (keyLower === "r" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        if (options.isBlockingModalOpen()) return;
+        options.cameraController.resetFreeLook();
+        return;
+      }
+
+      if (options.cameraController.isFreeCam() && !options.isBlockingModalOpen()) {
+        if (event.key === "Shift") {
+          options.cameraController.setFlyKey("boost", true);
+        } else if (keyLower === "w" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          options.cameraController.setFlyKey("forward", true);
+          return;
+        } else if (keyLower === "s" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          options.cameraController.setFlyKey("backward", true);
+          return;
+        } else if (keyLower === "a" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          options.cameraController.setFlyKey("left", true);
+          return;
+        } else if (keyLower === "d" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          options.cameraController.setFlyKey("right", true);
+          return;
+        } else if (keyLower === "e" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          options.cameraController.setFlyKey("up", true);
+          return;
+        } else if (keyLower === "q" && !event.ctrlKey && !event.metaKey && !event.altKey) {
+          options.cameraController.setFlyKey("down", true);
+          return;
+        } else if (event.key === "PageUp") {
+          event.preventDefault();
+          options.cameraController.setFlyKey("up", true);
+          return;
+        } else if (event.key === "PageDown") {
+          event.preventDefault();
+          options.cameraController.setFlyKey("down", true);
+          return;
+        }
+      }
+
       if (
         (event.key >= "0" && event.key <= "9") ||
         keyLower === "l" ||
@@ -149,7 +203,13 @@ export function createActionMap(options: ActionMapOptions): { dispose(): void } 
         current.y = event.clientY;
         if (current.button === 0) {
           options.cameraController.orbit(dx, dy);
-        } else if (current.button === 1 || current.button === 2) {
+        } else if (current.button === 2) {
+          if (event.shiftKey) {
+            options.cameraController.pan(dx, dy);
+          } else {
+            options.cameraController.freeLook(dx, dy);
+          }
+        } else if (current.button === 1) {
           options.cameraController.pan(dx, dy);
         }
         return;
@@ -231,9 +291,33 @@ export function createActionMap(options: ActionMapOptions): { dispose(): void } 
     { passive: false, signal },
   );
 
+  window.addEventListener(
+    "keyup",
+    (event) => {
+      const keyLower = event.key.toLowerCase();
+      if (event.key === "Shift") options.cameraController.setFlyKey("boost", false);
+      else if (keyLower === "w") options.cameraController.setFlyKey("forward", false);
+      else if (keyLower === "s") options.cameraController.setFlyKey("backward", false);
+      else if (keyLower === "a") options.cameraController.setFlyKey("left", false);
+      else if (keyLower === "d") options.cameraController.setFlyKey("right", false);
+      else if (keyLower === "e" || event.key === "PageUp") options.cameraController.setFlyKey("up", false);
+      else if (keyLower === "q" || event.key === "PageDown") options.cameraController.setFlyKey("down", false);
+    },
+    { signal },
+  );
+
+  window.addEventListener(
+    "blur",
+    () => {
+      options.cameraController.clearFlyKeys();
+    },
+    { signal },
+  );
+
   return {
     dispose(): void {
       pointers.clear();
+      options.cameraController.clearFlyKeys();
       abortController.abort();
     },
   };

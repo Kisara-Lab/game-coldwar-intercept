@@ -1,11 +1,11 @@
 # USS Lake Champlain (CG-57)
 
-> Data snapshot: v1.0.0 · 2026-07-26  
+> 文档数据戳：v1.22.0 · 2026-12-27  
 > Game implementation values are scaled and may change.
 
 ## 身份与目录
 
-CG-57 是独立的 Aegis 防空巡洋舰实体，定义位于 `src/ship-catalog.ts` 与 `src/models/ticonderoga.ts`。模型、传感器、弹药、ECM、CIWS、损伤和发射器状态不与旗舰共享。
+CG-57 是独立的 Aegis 防空巡洋舰实体，v1.22.0 起采用独立高精 CAD 建模（`src/models/ships/ticonderoga/`）与四档 LOD（`256→2048px` PBR），忠实还原真实低干舷、**四面 SPY-1B 正确朝向**（前上层：艏+右舷；后上层：左舷+艉）与前后 122 格真实 Mk 41 VLS。模型、传感器、弹药、ECM、CIWS、损伤和发射器状态不与旗舰共享。
 
 ## 交战行为
 
@@ -33,7 +33,7 @@ CG-57 是独立的 Aegis 防空巡洋舰实体，定义位于 `src/ship-catalog.
 | 主雷达 | AN/SPY-1B：相控阵，范围 820，刷新 0.42 s，精度 1.12；四面阵可独立受损 |
 | 远搜雷达 | AN/SPS-49：机械扫描，范围 1100，刷新 1.05 s，精度 0.75 |
 | 火控 / 通道 | AN/SPG-62；6 个防空通道、4 个照射器 |
-| SAM | SM-2MR ×48、SM-2ER ×32；前后 Mk 41，64 格目录，序列间隔 0.5 s |
+| SAM | SM-2MR ×48、SM-2ER ×32、[RIM-165](../WEAPONS/RIM165_SIDETHRUST.md) ×16；前后 Mk 41（`FWD 61 + AFT 61 = 122` 单元，热发射核心羽流与 360° 甲板冲击环，逐单元盖板战损），序列间隔 0.5 s |
 | 反舰 | RGM-84 ×8；范围 35-720，质量 0.58，最大年龄 4 s，齐射 2-4 |
 | 近防 | 前后 Phalanx，1800 发；范围 15，冷却 0.55 s，基础/上限 PK 0.46/0.72 |
 | 电子战 | AN/SLQ-32 0.64，烧穿 70；SRBOC 12 发，冷却 2.2 s |
@@ -42,4 +42,4 @@ Mk 41 每个单元维护 `ready/opening/launching/closing/spent/disabled`，并�
 
 模型使用 172.8 m 长、16.8 m 宽的现实比例基准，经 2.25 m/世界单位缩放；包含折线舰体、艏艉收窄、四面 SPY-1、SPG-62、前后 VLS、机库、CIWS、SLQ-32 和多级 LOD。
 
-源码：`src/models/ticonderoga.ts`、`src/fleet/`、`src/ships/`、`src/ship-defense/`。
+源码：`src/models/ships/ticonderoga/`、`src/fleet/`、`src/ships/`、`src/ship-defense/`、`src/visual/ship-damage-system.ts`。

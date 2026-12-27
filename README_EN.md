@@ -2,10 +2,10 @@
 
 **A 3D Cold War naval and joint-air combat sandbox.** The observable chain runs from radar measurements, track quality, datalinks, and fire-control authorization through physical launchers, phased guidance, electronic warfare, damage, and AAR.
 
-> Current main documentation · reviewed 2026-10-24. Latest release tag: v1.21.1 (2026-08-12).<br>
-> Main includes later work. [CHANGELOG](CHANGELOG.md) separates releases from Unreleased; the package and HUD version have not been bumped.
+> Current version: **`v1.22.0`** · reviewed 2026-12-27.<br>
+> `package.json` and the web HUD report `V1.22.0`. See [CHANGELOG](CHANGELOG.md) for full release notes.
 
-The v1.21 scenario platform adds versioned JSON import/export, briefings, guidance, deterministic space weather, Link 11/16 propagation degradation, lost-comms doctrine and the Full-Spectrum Blackout joint scenario. See the [scenario platform](wiki/en/SCENARIOS/SCENARIO_PLATFORM.md).
+**v1.22.0 highlights**: Native WebGPU Ultra + opt-in **`EPIC • North Atlantic Observatory`** tier, **24-hour dynamic time-of-day & real-astronomical 4K Milky Way night sky**, **independent per-ship CAD warship rebuilds (4-tier LOD)** with **3D physical battle damage & cell-by-cell Mk 41 / rotary-drum S-300F VLS destruction**, **launcher-family launch VFX**, **4 new speculative weapons** (`P-95 Hailstorm`, `P-98 Flashveil`, `P-105 Sidestep`, `RIM-165`), an **immersive left-docked Mission Lobby & streamlined masthead (`MORE ▾`)**, **Free-Cam (`V`) / RMB Free-Look / Scenic Hide-UI (`H`) / Photo Studio (`P`)**, and the live **Visual Scenario Editor** (`scenario-editor.html`). See [Scenario Editor](wiki/en/SCENARIOS/SCENARIO_EDITOR.md) and [Scenario Platform](wiki/en/SCENARIOS/SCENARIO_PLATFORM.md).
 
 ## Live Demo
 
@@ -65,9 +65,9 @@ Kh-22 now uses a dedicated procedural asset instead of the generic Soviet-missil
 
 | Status | Capability |
 |---|---|
-| **Stable** | Core simulation loop, radar tracks, shipboard AAW, physical launchers, ECM/decoys, AAR, and ACMI |
-| **Optional** | Multi-ship force, joint-air combat, AEW/GCI, Link 11, and era-gated Link 16 |
-| **Experimental** | WebGPU Ultra, compute volumetric clouds, FFT ocean, compute particles, and temporal reconstruction |
+| **Stable** | Core simulation loop, radar tracks, shipboard AAW, physical launchers, ECM/decoys, AAR/ACMI, Visual Scenario Editor, immersive Mission Lobby |
+| **Optional** | Multi-ship force, joint-air combat, AEW/GCI, Link 11/16, era-gated CEC, ARM/SEAD, 4 speculative weapons (`P-95 / P-98 / P-105 / RIM-165`) |
+| **Experimental** | Native WebGPU Ultra, `EPIC • North Atlantic Observatory`, SSGI / 4K-8K TileShadow, planar water reflections, 4K Milky Way sky, 3-cascade FFT ocean, Froxel, indirect GPU particles, Photo Studio (`P`) |
 
 - Independent ship entities: USS Long Beach (CGN-9), USS Lake Champlain (CG-57), and Moskva.
 - Independent air entities: F-14A, A-6E, Tu-16K, MiG-29A, E-2C, and Tu-126.
@@ -117,12 +117,13 @@ npm run build
 | Topic | Document |
 |---|---|
 | Run the demo and learn controls, cameras, AAR, and Tacview | [Live demo](https://cwi.kisara.info) · [Operations guide](docs/zh/OPERATIONS.md) |
+| Build scenarios visually and edit JSON | [Scenario Editor Wiki](wiki/en/SCENARIOS/SCENARIO_EDITOR.md) · [Scenario platform](wiki/en/SCENARIOS/SCENARIO_PLATFORM.md) |
+| Rendering tiers, 24h time-of-day, water reflections & Milky Way | [Rendering & Environment Wiki](wiki/en/MECHANICS/RENDERING_AND_ENVIRONMENT.md) · [WebGPU Ultra](docs/WEBGPU_ULTRA.md) |
 | Understand sensors, guidance, EW, flight, and damage | [English mechanics Wiki](wiki/en/MECHANICS/README.md) · [Simulation manual](docs/zh/SIMULATION.md) |
-| Inspect platforms and missile parameters | [Platform catalog](wiki/en/PLATFORMS/README.md) · [Missile parameter catalog](wiki/en/WEAPONS/MISSILE_PARAMETERS.md) |
+| Inspect platforms and missile parameters (incl. 4 speculative weapons) | [Platform catalog](wiki/en/PLATFORMS/README.md) · [Missile parameter catalog](wiki/en/WEAPONS/MISSILE_PARAMETERS.md) |
 | Study telemetry, AAR, and data analysis | [English telemetry overview](wiki/en/MECHANICS/TELEMETRY.md) · [Detailed inventory](docs/zh/TELEMETRY.md) |
 | Extend platforms and understand ownership boundaries | [Architecture](ARCHITECTURE.md) · [Architecture guide](docs/zh/ARCHITECTURE.md) |
 | Run regression tests or prepare a release | [Verification guide](docs/zh/VERIFICATION.md) · [CHANGELOG](CHANGELOG.md) |
-| WebGPU Ultra implementation status | [WebGPU Ultra](docs/WEBGPU_ULTRA.md) |
 
 The complete English Wiki mirrors all current Chinese Wiki paths. Some source-level operator and verification manuals remain Chinese-first; the English Wiki provides the maintained English mechanism, platform, weapon, and scenario reference.
 
@@ -151,8 +152,9 @@ src/audio/        dynamic score and theme-track lifecycle
 src/platforms/    enemy platform catalog, models and execution
 src/surface/      surface-asset gallery
 src/aar/          AAR and ACMI recording/export
-src/visual/       ocean, atmosphere, clouds, lighting, and WebGPU experiments
-src/models/       procedural ship, aircraft, and weapon models
+src/editor/       visual scenario editor (canvas, history, storage, inspector, triggers)
+src/visual/       ocean & planar reflections, Bruneton sky, 4K Milky Way, 24h time-of-day, WebGPU Ultra/EPIC, battle damage & launch VFX
+src/models/       procedural ship (models/ships/* independent CAD + 4-tier LOD), aircraft, and weapon models
 src/main.ts       composition root, frame scheduling, UI, and compatibility bridges
 src/input.ts      typing-target checks and hotkey guards
 scripts/          logic, browser, screenshot, and regression verification
@@ -163,7 +165,7 @@ wiki/             bilingual mechanics, platform, weapon and scenario index
 
 ## Project Status
 
-The package version is `1.21.1`, displayed as `V1.21.1` in the web HUD. Later main changes remain Unreleased; see [CHANGELOG.md](CHANGELOG.md) for release boundaries.
+The package version is `1.22.0`, displayed as `V1.22.0` in the web HUD. See [CHANGELOG.md](CHANGELOG.md) for full release notes and verification evidence.
 
 ## License
 

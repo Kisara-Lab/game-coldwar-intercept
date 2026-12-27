@@ -1,0 +1,106 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 440" role="img" aria-label="RIM-165 RCS divert shipboard SAM engagement envelope comparison">
+  <defs>
+    <linearGradient id="bg165" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#051118"/>
+      <stop offset="100%" stop-color="#081c28"/>
+    </linearGradient>
+    <pattern id="grid165" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#123040" stroke-width="0.8"/>
+    </pattern>
+  </defs>
+
+  <rect width="960" height="440" fill="url(#bg165)"/>
+  <text x="48" y="34" fill="#3fc8ff" font-family="ui-monospace,Consolas,monospace" font-size="14" font-weight="700" letter-spacing="1.6">RIM-165 // SHIPBOARD RCS-DIVERT INTERCEPT ENVELOPE</text>
+  <text x="912" y="34" text-anchor="end" fill="#6398ad" font-family="ui-monospace,Consolas,monospace" font-size="11" letter-spacing="1.2">SPECULATIVE · HIT-TO-KILL</text>
+  <line x1="48" y1="45" x2="912" y2="45" stroke="#3fc8ff" stroke-opacity="0.45" stroke-width="1"/>
+
+  <!-- Left Panel: Range Envelope Comparison Bars -->
+  <rect x="48" y="66" width="560" height="294" fill="url(#grid165)" stroke="#1d4d63" stroke-width="1.2"/>
+  <text x="64" y="88" fill="#9ee7fa" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">ENGAGEMENT RANGE BANDS (WORLD UNITS, 0 → 950)</text>
+
+  <!-- Scale: 0..950 mapped to x=142..582 (0.4632 px/unit) -->
+  <g stroke="#1b4b5e" stroke-dasharray="4 4" stroke-width="1">
+    <line x1="142" y1="100" x2="142" y2="338"/>
+    <line x1="235" y1="100" x2="235" y2="338"/>
+    <line x1="327" y1="100" x2="327" y2="338"/>
+    <line x1="420" y1="100" x2="420" y2="338"/>
+    <line x1="513" y1="100" x2="513" y2="338"/>
+    <line x1="582" y1="100" x2="582" y2="338"/>
+  </g>
+  <g fill="#6ea6ba" font-family="ui-monospace,Consolas,monospace" font-size="10" text-anchor="middle">
+    <text x="142" y="352">0</text>
+    <text x="235" y="352">200</text>
+    <text x="327" y="352">400</text>
+    <text x="420" y="352">600</text>
+    <text x="513" y="352">800</text>
+    <text x="582" y="352">950</text>
+  </g>
+
+  <!-- SM-2ER: 22..900 -> x=152..559 -->
+  <text x="64" y="138" fill="#cbd5e1" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">SM-2ER</text>
+  <rect x="152" y="122" width="407" height="24" rx="4" fill="#3b82f6" fill-opacity="0.28" stroke="#60a5fa" stroke-width="1.3"/>
+  <text x="162" y="138" fill="#dbeafe" font-family="ui-monospace,Consolas,monospace" font-size="10">22 – 900 · term 190</text>
+
+  <!-- RIM-67: 20..750 -> x=151..489 -->
+  <text x="64" y="190" fill="#cbd5e1" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">RIM-67</text>
+  <rect x="151" y="174" width="338" height="24" rx="4" fill="#a78bfa" fill-opacity="0.25" stroke="#c4b5fd" stroke-width="1.3"/>
+  <text x="162" y="190" fill="#ede9fe" font-family="ui-monospace,Consolas,monospace" font-size="10">20 – 750 · term 180</text>
+
+  <!-- RIM-165: 10..620 -> x=147..429 (HIGHLIGHT) -->
+  <text x="64" y="242" fill="#4ae0ff" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">RIM-165</text>
+  <rect x="147" y="226" width="282" height="26" rx="4" fill="#06b6d4" fill-opacity="0.42" stroke="#67e8f9" stroke-width="2.2"/>
+  <rect x="147" y="226" width="97" height="26" rx="4" fill="#34d399" fill-opacity="0.32"/>
+  <text x="156" y="243" fill="#ffffff" font-family="ui-monospace,Consolas,monospace" font-size="10" font-weight="700">10 – 620 · TERM 210 · RCS HTK</text>
+
+  <!-- SM-2MR: 15..450 -> x=149..350 -->
+  <text x="64" y="296" fill="#cbd5e1" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">SM-2MR</text>
+  <rect x="149" y="280" width="201" height="24" rx="4" fill="#94a3b8" fill-opacity="0.22" stroke="#94a3b8" stroke-width="1.3"/>
+  <text x="160" y="296" fill="#e2e8f0" font-family="ui-monospace,Consolas,monospace" font-size="10">15 – 450 · term 100</text>
+
+  <!-- Right Panel: Agility Comparison -->
+  <rect x="630" y="66" width="282" height="294" fill="url(#grid165)" stroke="#1d4d63" stroke-width="1.2"/>
+  <text x="644" y="88" fill="#9ee7fa" font-family="ui-monospace,Consolas,monospace" font-size="11" font-weight="700">KINEMATICS &amp; AGILITY</text>
+
+  <text x="644" y="118" fill="#b4dce8" font-family="ui-monospace,Consolas,monospace" font-size="10">MAX TURN RATE (°/s)</text>
+  <!-- 0..60 mapped width 200 -->
+  <g font-family="ui-monospace,Consolas,monospace" font-size="9.5">
+    <text x="644" y="140" fill="#67e8f9" font-weight="700">RIM-165</text>
+    <rect x="702" y="129" width="173" height="14" rx="3" fill="#22d3ee"/>
+    <text x="880" y="140" fill="#ffffff" font-weight="700">52°</text>
+
+    <text x="644" y="164" fill="#cbd5e1">SM-2MR</text>
+    <rect x="702" y="153" width="73" height="14" rx="3" fill="#64748b"/>
+    <text x="782" y="164" fill="#cbd5e1">22°</text>
+
+    <text x="644" y="188" fill="#cbd5e1">RIM-67</text>
+    <rect x="702" y="177" width="60" height="14" rx="3" fill="#64748b"/>
+    <text x="769" y="188" fill="#cbd5e1">18°</text>
+
+    <text x="644" y="212" fill="#cbd5e1">SM-2ER</text>
+    <rect x="702" y="201" width="53" height="14" rx="3" fill="#64748b"/>
+    <text x="762" y="212" fill="#cbd5e1">16°</text>
+  </g>
+
+  <text x="644" y="246" fill="#b4dce8" font-family="ui-monospace,Consolas,monospace" font-size="10">MAX SPEED (WORLD U/s)</text>
+  <g font-family="ui-monospace,Consolas,monospace" font-size="9.5">
+    <text x="644" y="268" fill="#67e8f9" font-weight="700">RIM-165</text>
+    <rect x="702" y="257" width="164" height="14" rx="3" fill="#34d399"/>
+    <text x="872" y="268" fill="#ffffff" font-weight="700">16.4</text>
+
+    <text x="644" y="292" fill="#cbd5e1">SM-2ER</text>
+    <rect x="702" y="281" width="142" height="14" rx="3" fill="#475569"/>
+    <text x="850" y="292" fill="#cbd5e1">14.2</text>
+
+    <text x="644" y="316" fill="#cbd5e1">SM-2MR</text>
+    <rect x="702" y="305" width="135" height="14" rx="3" fill="#475569"/>
+    <text x="843" y="316" fill="#cbd5e1">13.5</text>
+
+    <text x="644" y="340" fill="#cbd5e1">RIM-67</text>
+    <rect x="702" y="329" width="125" height="14" rx="3" fill="#475569"/>
+    <text x="833" y="340" fill="#cbd5e1">12.5</text>
+  </g>
+
+  <!-- Footer Summary -->
+  <text x="48" y="394" fill="#a8d8e6" font-family="ui-monospace,Consolas,monospace" font-size="10.5">BOOST 3.2s · ACCEL 5.4 · HTK DMG 100 · DEFAULT MAG: CGN-9 ×8 / CG-57 ×16 · AUTO-PRIORITIZED VS P-105 SIDESTEP</text>
+  <text x="48" y="414" fill="#6899ad" font-family="ui-monospace,Consolas,monospace" font-size="9.5">SOURCE: src/interceptor-data.ts · INNER DEAD-ZONE CUT BY 50% VS RIM-67 (10 vs 20)</text>
+</svg>

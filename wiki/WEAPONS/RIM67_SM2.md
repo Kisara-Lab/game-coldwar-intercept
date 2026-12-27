@@ -18,3 +18,5 @@ SM-2ER is a ship-launched interceptor. A valid engagement reserves a fire-contro
 ## Verification
 Use launcher event logs and Tacview object birth to prove a legal launch; `SHIP SAM AUTO LAUNCH` is not a valid path. Run the ship-defense verification suite.
 
+相关新型号：配备航天 RCS 侧推的动能拦截弹见 [RIM-165](RIM165_SIDETHRUST.md)。
+

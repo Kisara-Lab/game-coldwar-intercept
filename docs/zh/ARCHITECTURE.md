@@ -1,7 +1,7 @@
 # 架构与扩展
 
-> 当前 main 架构 · 核对日期：2026-10-24。<br>
-> 包版本与 HUD 仍为 v1.21.1；后续改动列入 [CHANGELOG 的 Unreleased](../../CHANGELOG.md)，不代表已发布新版本。
+> 文档数据戳：v1.22.0 · 2026-12-27。<br>
+> `package.json` 与 HUD 同步显示 `V1.22.0`；完整变更见 [CHANGELOG](../../CHANGELOG.md)。
 
 [返回 README](../../README.md) | [机制手册](SIMULATION.md) | [操作与 AAR](OPERATIONS.md) | [验证与发布](VERIFICATION.md)
 
@@ -38,7 +38,9 @@
 | `src/space-weather/` / `src/environment/` | 确定性空间天气、空间传播退化和天气锋面 |
 | `src/lost-comms/` | 失联与恢复条令 |
 | `src/audio/` | 动态配乐和主题音轨生命周期 |
-| `src/models/` / `src/surface/` | 程序化模型与水面资产画廊；水面打击执行另见 `surface-combat.ts` |
+| `src/models/` / `src/surface/` | 独立高精舰船 CAD 模型（`src/models/ships/*` + 4 档 LOD）、飞机与武器模型及水面资产画廊；水面打击执行另见 `surface-combat.ts` |
+| `src/editor/` | 可视化场景编辑器（战术画布、撤销/重做历史、草稿存储、属性与触发器面板） |
+| `src/visual/` | 渲染管线（原生 WebGPU Ultra/EPIC、SSGI/TileShadow、平面水反、4K 银河星空、24h 动态时间、实体战损与发射特效），不拥有战斗真值 |
 | `src/main.ts` / `src/input.ts` | 装配、UI、帧循环与输入保护，不承担目录特定行为 |
 | `scripts/` / `.github/workflows/` | 分域、浏览器验证与 Review CI |
 
@@ -103,7 +105,7 @@ catalog/scenario -> entity runtime -> observation/track -> decision/order
 
 ## 渲染与资源生命周期
 
-稳定路径由 WebGL 2 绘制场景；实验性 WebGPU Ultra 使用 WebGL 场景与 WebGPU Compute 混合后端，已有 FFT 海洋、云和粒子计算。能力不足或初始化失败时明确回退。渲染只消费模拟状态；资源创建者负责 resize、reset 和 dispose，不由战斗帧循环直接操作其内部缓冲。现状及诊断见 [WebGPU Ultra](../WEBGPU_ULTRA.md)。
+稳定路径由 WebGL 2 绘制场景；实验性 WebGPU Ultra 与发烧级 `EPIC • North Atlantic Observatory` 已全面迁移至**原生 `WebGPURenderer` + TSL + `PostProcessing` 零回读管线**（含 `ClusteredLighting`、Bruneton 大气、4K 银河星空、3 级联 FFT 海洋、平面水反、Froxel、SSGI、4K/8K `TileShadowNode` 与间接绘制 GPU 粒子）。能力不足或初始化失败时明确回退。渲染只消费模拟状态；资源创建者负责 resize、reset 和 dispose，不由战斗帧循环直接操作其内部缓冲。现状及诊断见 [WebGPU Ultra](../WEBGPU_ULTRA.md)。
 
 ## main.ts 收敛目标
 

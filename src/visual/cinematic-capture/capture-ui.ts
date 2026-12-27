@@ -362,6 +362,8 @@ export class PhotoStudioController {
       slider(zh ? "太阳高度角" : "SUN ELEV", -8, 80, 1, this.settings.sunElevationDeg, (v) => `${v}°`, (v) => { this.settings.sunElevationDeg = v; }),
       slider(zh ? "太阳方位角" : "SUN AZIM", -180, 180, 5, this.settings.sunAzimuthDeg, (v) => `${v}°`, (v) => { this.settings.sunAzimuthDeg = v; }),
       slider(zh ? "太阳强度" : "SUN POWER", 0.3, 2.5, 0.05, this.settings.sunIntensity, (v) => v.toFixed(2), (v) => { this.settings.sunIntensity = v; }),
+      slider(zh ? "耶稣光强度" : "GOD RAYS", 0, 1.4, 0.04, this.settings.godRaysIntensity, (v) => v.toFixed(2), (v) => { this.settings.godRaysIntensity = v; }),
+      slider(zh ? "云量密度" : "CLOUD COVER", 0, 1.0, 0.04, this.settings.cloudDensity, (v) => v.toFixed(2), (v) => { this.settings.cloudDensity = v; }),
       slider(zh ? "曝光" : "EXPOSURE", 0.5, 1.8, 0.02, this.settings.exposure, (v) => v.toFixed(2), (v) => { this.settings.exposure = v; }),
       slider(zh ? "高阈值辉光" : "BLOOM", 0, 1.0, 0.02, this.settings.bloomIntensity, (v) => v.toFixed(2), (v) => { this.settings.bloomIntensity = v; }),
       slider(zh ? "胶片颗粒" : "FILM GRAIN", 0, 0.4, 0.02, this.settings.filmGrain, (v) => v.toFixed(2), (v) => { this.settings.filmGrain = v; }),

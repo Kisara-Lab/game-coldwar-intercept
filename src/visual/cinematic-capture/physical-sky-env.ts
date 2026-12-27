@@ -1,56 +1,183 @@
 import * as THREE from "three";
+import type { CaptureSkyMood } from "./types";
 
 export interface PhysicalSkyEnvOptions {
   sunElevationDeg: number;
   sunAzimuthDeg: number;
   sunIntensity: number;
   isNightOrTwilight: boolean;
-  turbidity?: number;
+  mood?: CaptureSkyMood;
+  cloudDensity?: number;
+}
+
+export interface SkyMoodPalette {
+  zenith: THREE.Vector3;
+  midSky: THREE.Vector3;
+  horizon: THREE.Vector3;
+  sunColor: THREE.Vector3;
+  cloudDark: THREE.Vector3;
+  cloudLit: THREE.Vector3;
+  seaBounce: THREE.Vector3;
+  seaRelightTint: THREE.Vector3;
+  horizonHaze: THREE.Vector3;
+  godRaysColor: THREE.Vector3;
+  sunDiskStrength: number;
+  mieStrength: number;
+  haloStrength: number;
+}
+
+function hash2(ix: number, iy: number): number {
+  const s = Math.sin(ix * 127.1 + iy * 311.7) * 43758.5453123;
+  return s - Math.floor(s);
+}
+
+function valueNoise(x: number, y: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = hash2(ix, iy);
+  const b = hash2(ix + 1, iy);
+  const c = hash2(ix, iy + 1);
+  const d = hash2(ix + 1, iy + 1);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
+function fbm(x: number, y: number, octaves = 5): number {
+  let sum = 0;
+  let amp = 0.5;
+  let freq = 1;
+  let norm = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += valueNoise(x * freq, y * freq) * amp;
+    norm += amp;
+    freq *= 2.07;
+    amp *= 0.5;
+  }
+  return sum / Math.max(0.001, norm);
+}
+
+export function getSkyMoodPalette(mood: CaptureSkyMood, elevationDeg: number): SkyMoodPalette {
+  switch (mood) {
+    case "golden-afternoon":
+      return {
+        zenith: new THREE.Vector3(0.032, 0.135, 0.48),
+        midSky: new THREE.Vector3(0.11, 0.28, 0.62),
+        horizon: new THREE.Vector3(0.56, 0.44, 0.30),
+        sunColor: new THREE.Vector3(1.0, 0.80, 0.48),
+        cloudDark: new THREE.Vector3(0.24, 0.30, 0.42),
+        cloudLit: new THREE.Vector3(1.0, 0.88, 0.66),
+        seaBounce: new THREE.Vector3(0.035, 0.095, 0.165),
+        seaRelightTint: new THREE.Vector3(0.92, 0.88, 0.80),
+        horizonHaze: new THREE.Vector3(0.56, 0.44, 0.30),
+        godRaysColor: new THREE.Vector3(1.0, 0.84, 0.54),
+        sunDiskStrength: 24.0,
+        mieStrength: 0.34,
+        haloStrength: 1.5,
+      };
+    case "dusk":
+      return {
+        zenith: new THREE.Vector3(0.025, 0.032, 0.18),
+        midSky: new THREE.Vector3(0.24, 0.075, 0.22),
+        horizon: new THREE.Vector3(0.76, 0.24, 0.075),
+        sunColor: new THREE.Vector3(1.0, 0.44, 0.14),
+        cloudDark: new THREE.Vector3(0.075, 0.045, 0.115),
+        cloudLit: new THREE.Vector3(1.0, 0.46, 0.16),
+        seaBounce: new THREE.Vector3(0.038, 0.038, 0.09),
+        seaRelightTint: new THREE.Vector3(0.58, 0.38, 0.52),
+        horizonHaze: new THREE.Vector3(0.68, 0.24, 0.10),
+        godRaysColor: new THREE.Vector3(1.0, 0.50, 0.20),
+        sunDiskStrength: 26.0,
+        mieStrength: 0.46,
+        haloStrength: 1.9,
+      };
+    case "dawn":
+      return {
+        zenith: new THREE.Vector3(0.045, 0.115, 0.34),
+        midSky: new THREE.Vector3(0.18, 0.22, 0.44),
+        horizon: new THREE.Vector3(0.68, 0.40, 0.38),
+        sunColor: new THREE.Vector3(1.0, 0.72, 0.56),
+        cloudDark: new THREE.Vector3(0.18, 0.22, 0.36),
+        cloudLit: new THREE.Vector3(0.98, 0.72, 0.60),
+        seaBounce: new THREE.Vector3(0.045, 0.085, 0.155),
+        seaRelightTint: new THREE.Vector3(0.76, 0.76, 0.94),
+        horizonHaze: new THREE.Vector3(0.62, 0.39, 0.38),
+        godRaysColor: new THREE.Vector3(1.0, 0.78, 0.64),
+        sunDiskStrength: 20.0,
+        mieStrength: 0.30,
+        haloStrength: 1.3,
+      };
+    case "god-rays":
+      return {
+        zenith: new THREE.Vector3(0.022, 0.048, 0.115),
+        midSky: new THREE.Vector3(0.065, 0.108, 0.185),
+        horizon: new THREE.Vector3(0.32, 0.27, 0.22),
+        sunColor: new THREE.Vector3(1.0, 0.86, 0.56),
+        cloudDark: new THREE.Vector3(0.055, 0.072, 0.115),
+        cloudLit: new THREE.Vector3(0.98, 0.86, 0.58),
+        seaBounce: new THREE.Vector3(0.022, 0.048, 0.082),
+        seaRelightTint: new THREE.Vector3(0.56, 0.60, 0.68),
+        horizonHaze: new THREE.Vector3(0.31, 0.26, 0.22),
+        godRaysColor: new THREE.Vector3(1.0, 0.86, 0.54),
+        sunDiskStrength: 32.0,
+        mieStrength: 0.42,
+        haloStrength: 2.4,
+      };
+    default: {
+      const daylight = THREE.MathUtils.smoothstep(elevationDeg, -8, 12);
+      const z = new THREE.Vector3(0.012, 0.025, 0.065).lerp(new THREE.Vector3(0.048, 0.16, 0.52), daylight);
+      const m = new THREE.Vector3(0.032, 0.055, 0.11).lerp(new THREE.Vector3(0.14, 0.28, 0.56), daylight);
+      const h = new THREE.Vector3(0.055, 0.085, 0.145).lerp(new THREE.Vector3(0.34, 0.42, 0.52), daylight);
+      return {
+        zenith: z,
+        midSky: m,
+        horizon: h,
+        sunColor: new THREE.Vector3(1.0, 0.92, 0.8),
+        cloudDark: new THREE.Vector3(0.18, 0.22, 0.3),
+        cloudLit: new THREE.Vector3(0.84, 0.82, 0.78),
+        seaBounce: new THREE.Vector3(0.04, 0.105, 0.165),
+        seaRelightTint: new THREE.Vector3(1, 1, 1),
+        horizonHaze: h.clone(),
+        godRaysColor: new THREE.Vector3(1.0, 0.9, 0.74),
+        sunDiskStrength: 20.0,
+        mieStrength: 0.22,
+        haloStrength: 1.25,
+      };
+    }
+  }
+}
+
+export function anglesDegToSunDirection(elevationDeg: number, azimuthDeg: number): THREE.Vector3 {
+  const elevRad = THREE.MathUtils.degToRad(Math.max(-12, Math.min(88, elevationDeg)));
+  const azimRad = THREE.MathUtils.degToRad(azimuthDeg);
+  return new THREE.Vector3(
+    Math.cos(elevRad) * Math.sin(azimRad),
+    Math.sin(elevRad),
+    Math.cos(elevRad) * Math.cos(azimRad),
+  ).normalize();
 }
 
 /**
- * Generates a linear HDR FloatType equirectangular sky + solar disk + sea-bounce
- * environment texture for three-gpu-pathtracer. Real Monte Carlo rays sample the
- * bright solar disk for crisp/soft directional shadows and the azure sky dome /
- * deep ocean bounce hemisphere for authentic multi-bounce GI.
+ * Generates a rich linear HDR FloatType equirectangular sky + smooth 5-octave FBM
+ * volumetric cloud strata (soft density falloff, zero flat grey cutouts) + solar disk
+ * + ocean bounce hemisphere for three-gpu-pathtracer.
  */
 export function buildPhysicalSkyEnvTexture(opts: PhysicalSkyEnvOptions): THREE.DataTexture {
   const width = 512;
   const height = 256;
   const data = new Float32Array(width * height * 4);
 
-  const elevRad = THREE.MathUtils.degToRad(Math.max(-12, Math.min(88, opts.sunElevationDeg)));
-  const azimRad = THREE.MathUtils.degToRad(opts.sunAzimuthDeg);
-  const sunDir = new THREE.Vector3(
-    Math.cos(elevRad) * Math.sin(azimRad),
-    Math.sin(elevRad),
-    Math.cos(elevRad) * Math.cos(azimRad),
-  ).normalize();
-
-  const horizonWarm = THREE.MathUtils.clamp(1.0 - Math.max(0, elevRad) / 0.55, 0, 1);
-  const daylight = THREE.MathUtils.smoothstep(opts.sunElevationDeg, -8, 12);
+  const mood: CaptureSkyMood = opts.mood ?? "auto";
+  const pal = getSkyMoodPalette(mood, opts.sunElevationDeg);
+  const sunDir = anglesDegToSunDirection(opts.sunElevationDeg, opts.sunAzimuthDeg);
   const intensityScale = Math.max(0.25, opts.sunIntensity);
-
-  // Sky zenith / horizon / ocean bounce colors in balanced linear HDR (prevents horizon white-out)
-  const zenithDay = new THREE.Vector3(0.055, 0.18, 0.56);
-  const horizonDay = new THREE.Vector3(0.26 + horizonWarm * 0.24, 0.36 + horizonWarm * 0.08, 0.52 - horizonWarm * 0.14);
-  const zenithNight = new THREE.Vector3(0.012, 0.025, 0.065);
-  const horizonNight = new THREE.Vector3(0.055, 0.085, 0.145);
-  const seaDay = new THREE.Vector3(0.04, 0.105, 0.165);
-  const seaNight = new THREE.Vector3(0.008, 0.018, 0.032);
-
-  const zenith = zenithNight.clone().lerp(zenithDay, daylight);
-  const horizon = horizonNight.clone().lerp(horizonDay, daylight);
-  const sea = seaNight.clone().lerp(seaDay, daylight);
-
-  const sunColorDay = new THREE.Vector3(1.0, 0.9 - horizonWarm * 0.24, 0.78 - horizonWarm * 0.38);
-  const sunColorNight = new THREE.Vector3(0.95, 0.58, 0.32);
-  const sunColor = sunColorNight.clone().lerp(sunColorDay, daylight);
+  const cloudAmt = THREE.MathUtils.clamp(opts.cloudDensity ?? 0.45, 0, 1);
 
   const dir = new THREE.Vector3();
   for (let y = 0; y < height; y++) {
     const v = (y + 0.5) / height;
-    // v = 0 bottom (-pi/2), v = 1 top (+pi/2)
     const theta = (v - 0.5) * Math.PI;
     const cosTheta = Math.cos(theta);
     const sinTheta = Math.sin(theta);
@@ -65,39 +192,70 @@ export function buildPhysicalSkyEnvTexture(opts: PhysicalSkyEnvOptions): THREE.D
       let b = 0;
 
       if (sinTheta >= 0) {
-        const t = Math.pow(Math.max(0, sinTheta), 0.48);
-        r = THREE.MathUtils.lerp(horizon.x, zenith.x, t);
-        g = THREE.MathUtils.lerp(horizon.y, zenith.y, t);
-        b = THREE.MathUtils.lerp(horizon.z, zenith.z, t);
+        // Rich 3-stop Rayleigh sky gradient
+        const hToM = THREE.MathUtils.smoothstep(sinTheta, 0.0, 0.22);
+        const mToZ = THREE.MathUtils.smoothstep(sinTheta, 0.14, 0.68);
+        r = THREE.MathUtils.lerp(pal.horizon.x, pal.midSky.x, hToM);
+        g = THREE.MathUtils.lerp(pal.horizon.y, pal.midSky.y, hToM);
+        b = THREE.MathUtils.lerp(pal.horizon.z, pal.midSky.z, hToM);
+        r = THREE.MathUtils.lerp(r, pal.zenith.x, mToZ);
+        g = THREE.MathUtils.lerp(g, pal.zenith.y, mToZ);
+        b = THREE.MathUtils.lerp(b, pal.zenith.z, mToZ);
 
-        // Restrained Mie glow around the sun (preserves rich blue-gold sky gradient)
+        // Mie forward scattering + solar halo + crisp HDR solar disk
         const cosSun = Math.max(0, dir.dot(sunDir));
-        const mieGlow = Math.pow(cosSun, 16) * 0.26 * (0.35 + horizonWarm * 0.85) * intensityScale;
-        const innerHalo = Math.pow(cosSun, 160) * 1.45 * intensityScale;
-        // High-energy physical solar disk (angular radius ~1.6 deg for soft pleasing penumbra)
-        const sunDisk = cosSun > 0.9993 ? 22.0 * intensityScale : 0.0;
+        const mieGlow = Math.pow(cosSun, 8) * pal.mieStrength * intensityScale;
+        const innerHalo = Math.pow(cosSun, 120) * pal.haloStrength * intensityScale;
+        const sunDisk = cosSun > 0.9992 ? pal.sunDiskStrength * intensityScale : 0.0;
 
-        r += sunColor.x * (mieGlow + innerHalo + sunDisk);
-        g += sunColor.y * (mieGlow + innerHalo + sunDisk);
-        b += sunColor.z * (mieGlow + innerHalo + sunDisk);
+        r += pal.sunColor.x * (mieGlow + innerHalo + sunDisk);
+        g += pal.sunColor.y * (mieGlow + innerHalo + sunDisk);
+        b += pal.sunColor.z * (mieGlow + innerHalo + sunDisk);
 
-        // Subtle high-altitude cirrus streaks for richer metallic sky reflections
-        const cloudUvX = dir.x / Math.max(0.18, sinTheta + 0.14);
-        const cloudUvZ = dir.z / Math.max(0.18, sinTheta + 0.14);
-        const band =
-          Math.sin(cloudUvX * 1.45 + Math.cos(cloudUvZ * 0.85) * 1.1) *
-          Math.cos(cloudUvZ * 1.1 - Math.sin(cloudUvX * 0.65) * 0.9);
-        const cloudMask = THREE.MathUtils.smoothstep(band, 0.25, 0.88) * THREE.MathUtils.smoothstep(sinTheta, 0.05, 0.35);
-        const cloudLight = (0.3 + 0.7 * Math.pow(cosSun, 4)) * (0.28 + 0.72 * daylight);
-        r = THREE.MathUtils.lerp(r, sunColor.x * 0.74 * cloudLight + horizon.x * 0.35, cloudMask * 0.42);
-        g = THREE.MathUtils.lerp(g, sunColor.y * 0.70 * cloudLight + horizon.y * 0.35, cloudMask * 0.42);
-        b = THREE.MathUtils.lerp(b, sunColor.z * 0.66 * cloudLight + horizon.z * 0.35, cloudMask * 0.42);
+        // Smooth perspective-projected 5-octave FBM stratocumulus streaks (zero cutout blobs)
+        if (cloudAmt > 0.02) {
+          const projScale = 1.0 / Math.max(0.20, sinTheta + 0.16);
+          // Stretch horizontally along wind axis for authentic cinematic cloud bands
+          const cx = dir.x * projScale * 0.95 + 4.2;
+          const cz = dir.z * projScale * 2.15 - 2.3;
+          const nBase = fbm(cx, cz, 5);
+          const nDetail = fbm(cx * 2.4 + nBase * 1.15 + 7.1, cz * 1.9 - nBase * 0.8 + 3.4, 4);
+          const density = nBase * 0.68 + nDetail * 0.32;
+
+          // Wide soft smoothstep avoids hard grey cookie-cutter silhouettes
+          const lo = mood === "god-rays" ? 0.36 : 0.44 - cloudAmt * 0.16;
+          const hi = lo + 0.36;
+          let cloudMask = THREE.MathUtils.smoothstep(density, lo, hi);
+
+          // Fade gracefully near horizon
+          cloudMask *= THREE.MathUtils.smoothstep(sinTheta, 0.03, 0.22);
+
+          // Beer-Lambert-like self-shadowing: sample density slightly toward sun
+          const sdX = cx + sunDir.x * 0.32;
+          const sdZ = cz + sunDir.z * 0.32;
+          const sunDensity = fbm(sdX, sdZ, 3);
+          const transmittance = Math.exp(-Math.max(0, sunDensity - lo) * (mood === "god-rays" ? 4.4 : 2.8));
+
+          // Soft powdery backlit edge glow (eliminates crisp cutout rings on thick storm clouds)
+          const thinEdge = Math.pow(Math.max(0, 1.0 - Math.min(1, cloudMask)), 0.85) * Math.min(1, cloudMask * 2.2);
+          const silverLining = thinEdge * (0.24 + 0.95 * Math.pow(cosSun, 4));
+          const lit = THREE.MathUtils.clamp(transmittance * (0.5 + 0.5 * Math.pow(cosSun, 2)) + silverLining, 0.10, 1.25);
+
+          const cr = THREE.MathUtils.lerp(pal.cloudDark.x, pal.cloudLit.x, Math.min(1, lit));
+          const cg = THREE.MathUtils.lerp(pal.cloudDark.y, pal.cloudLit.y, Math.min(1, lit));
+          const cb = THREE.MathUtils.lerp(pal.cloudDark.z, pal.cloudLit.z, Math.min(1, lit));
+
+          const maxOpacity = mood === "god-rays" ? 0.88 : mood === "dusk" ? 0.72 : 0.62;
+          const blend = cloudMask * maxOpacity * (0.45 + 0.55 * cloudAmt);
+          r = THREE.MathUtils.lerp(r, cr, blend);
+          g = THREE.MathUtils.lerp(g, cg, blend);
+          b = THREE.MathUtils.lerp(b, cb, blend);
+        }
       } else {
-        // Sea bounce hemisphere (slightly brighter near horizon)
         const bt = Math.pow(Math.min(1, -sinTheta), 0.42);
-        r = THREE.MathUtils.lerp(horizon.x * 0.38, sea.x, bt);
-        g = THREE.MathUtils.lerp(horizon.y * 0.42, sea.y, bt);
-        b = THREE.MathUtils.lerp(horizon.z * 0.46, sea.z, bt);
+        r = THREE.MathUtils.lerp(pal.horizon.x * 0.45, pal.seaBounce.x, bt);
+        g = THREE.MathUtils.lerp(pal.horizon.y * 0.46, pal.seaBounce.y, bt);
+        b = THREE.MathUtils.lerp(pal.horizon.z * 0.50, pal.seaBounce.z, bt);
       }
 
       const idx = (y * width + x) * 4;

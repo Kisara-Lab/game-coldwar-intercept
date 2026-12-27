@@ -1,6 +1,10 @@
 import * as THREE from "three";
 import { WebGLPathTracer } from "three-gpu-pathtracer";
-import { buildPhysicalSkyEnvTexture } from "./physical-sky-env";
+import {
+  anglesDegToSunDirection,
+  buildPhysicalSkyEnvTexture,
+  getSkyMoodPalette,
+} from "./physical-sky-env";
 import type {
   CaptureProgress,
   CaptureResolutionPreset,
@@ -105,12 +109,109 @@ void main() {
 }
 `;
 
-// Composite denoised BVH path-traced hard-surface entities over live sky/ocean/particles/afterburners
+// Full-resolution dramatic storm stratocumulus deck + exact cloud-gap transmission mask (alpha) for God Rays
+const STORM_CLOUDS_FRAG = /* glsl */ `
+uniform vec2 uSunScreenPos;
+uniform float uHorizonY;
+uniform float uCloudDensity;
+uniform vec3 uSunColor;
+varying vec2 vUv;
+
+float hash21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.5);
+  return fract(p.x * p.y);
+}
+
+float vnoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+    mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+float fbm(vec2 p) {
+  float v = 0.0;
+  float a = 0.5;
+  mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+  for (int i = 0; i < 6; i++) {
+    v += vnoise(p) * a;
+    p = rot * p * 2.06 + vec2(13.7, 9.2);
+    a *= 0.5;
+  }
+  return v;
+}
+
+void main() {
+  float skyH = max(0.001, vUv.y - (uHorizonY - 0.03));
+  // Perspective projection stretches dramatic stratocumulus bands naturally across the sky
+  vec2 p = vec2((vUv.x - 0.5) * 4.4, skyH * 2.8) / (0.34 + skyH * 1.35);
+  float nBase = fbm(p * 1.15 + vec2(2.4, 1.3));
+  float nFine = fbm(p * 2.75 + vec2(nBase * 1.45, -nBase * 0.72) + vec2(6.8, 3.1));
+  float cloudField = nBase * 0.64 + nFine * 0.36;
+
+  // Gently thin the storm bank near the sun direction so natural organic FBM rifts open (ZERO oval cutouts)
+  float sunDx = (vUv.x - uSunScreenPos.x) * 2.2;
+  float sunZone = exp(-sunDx * sunDx) * smoothstep(uHorizonY + 0.09, 0.96, vUv.y);
+  float cloudCut = mix(0.41, 0.32, clamp(uCloudDensity, 0.0, 1.0)) + sunZone * 0.085;
+  float rawCloud = smoothstep(cloudCut - 0.036, cloudCut + 0.092, cloudField);
+  // Keep heavy storm ceiling in upper sky, softening gracefully into misty Atlantic horizon
+  float horizonFade = smoothstep(uHorizonY - 0.008, uHorizonY + 0.055, vUv.y);
+  float finalCloud = rawCloud * horizonFade;
+
+  // Deep dramatic sky behind the storm cloud breaks (rich warm gold, no whiteout bar)
+  vec2 toSun = (vUv - vec2(uSunScreenPos.x, 0.92)) * vec2(1.25, 1.0);
+  float sunDist = length(toSun);
+  vec3 clearZenith = vec3(0.035, 0.075, 0.155);
+  vec3 clearHorizon = vec3(0.18, 0.16, 0.15);
+  vec3 skyCol = mix(clearHorizon, clearZenith, smoothstep(uHorizonY, 0.98, vUv.y));
+  float sunHalo = exp(-sunDist * sunDist * 8.2) * 0.68 + exp(-sunDist * sunDist * 2.6) * 0.24;
+  skyCol += uSunColor * sunHalo;
+
+  // Thick brooding slate-navy storm cloud bellies with warm golden-silver rims ONLY on organic rifts (never along horizon!)
+  float selfShadow = smoothstep(cloudCut + 0.18, cloudCut - 0.04, fbm(p * 1.15 + vec2(2.4, 1.3) + vec2(0.0, 0.26)));
+  vec3 cloudBelly = vec3(0.016, 0.026, 0.050);
+  vec3 cloudMid = vec3(0.075, 0.105, 0.158);
+  vec3 cloudRimGold = uSunColor * 1.08;
+  vec3 cloudCol = mix(cloudBelly, cloudMid, selfShadow * 0.65);
+  float rimEdge = smoothstep(0.06, 0.55, 1.0 - rawCloud) * smoothstep(0.02, 0.50, rawCloud) * 2.3;
+  rimEdge *= (0.32 + 0.85 * exp(-sunDist * sunDist * 3.0)) * smoothstep(uHorizonY + 0.06, uHorizonY + 0.18, vUv.y);
+  cloudCol = mix(cloudCol, cloudRimGold, clamp(rimEdge, 0.0, 0.88));
+
+  vec3 outColor = mix(skyCol, cloudCol, finalCloud);
+  // Seamless moody Atlantic mist at the horizon (eliminates bright horizontal band between dark clouds and sea!)
+  vec3 mistHorizon = vec3(0.095, 0.125, 0.175);
+  outColor = mix(mistHorizon, outColor, smoothstep(uHorizonY - 0.008, uHorizonY + 0.115, vUv.y));
+
+  // Alpha channel = EXACT organic cloud-gap transmission mask (1.0 inside crisp storm rifts, 0.0 behind heavy clouds)
+  float gapMask = (1.0 - smoothstep(0.08, 0.62, rawCloud));
+  gapMask *= smoothstep(uHorizonY + 0.05, uHorizonY + 0.18, vUv.y);
+  gapMask *= (0.34 + 0.88 * exp(-pow((vUv.x - uSunScreenPos.x) * 1.65, 2.0)));
+  // Subtle fine crease modulation splits broad rifts into crisp distinct shafts
+  float streakMod = 0.50 + 0.50 * smoothstep(0.32, 0.58, nFine);
+  float gapEmit = gapMask * streakMod * 1.15;
+  gl_FragColor = vec4(outColor, clamp(gapEmit, 0.0, 1.0));
+}
+`;
+
+// Composite denoised BVH path-traced hard-surface entities + HDR mood sky (or high-res storm clouds) over relit dynamic ocean waves & afterburners
 const COMPOSITE_FRAG = /* glsl */ `
 uniform sampler2D uRealtime;
 uniform sampler2D uPathtraced;
 uniform sampler2D uMask;
+uniform sampler2D uStormClouds;
 uniform vec2 uTexelSize;
+uniform float uHorizonY;
+uniform vec3 uSeaTint;
+uniform vec3 uHorizonHaze;
+uniform vec3 uSunColor;
+uniform vec2 uSunScreenPos;
+uniform float uUseMoodSky;
+uniform float uUseStormCloudDeck;
 varying vec2 vUv;
 
 void main() {
@@ -124,11 +225,35 @@ void main() {
   m += texture2D(uMask, clamp(vUv + vec2(0.0, uTexelSize.y), vec2(0.0), vec2(1.0))).r * 0.125;
   m += texture2D(uMask, clamp(vUv - vec2(0.0, uTexelSize.y), vec2(0.0), vec2(1.0))).r * 0.125;
 
-  // Preserve bright emissive flame / nav light bloom that sits in front of hard surfaces
+  // Align sky/ocean transition tightly with the real PT horizon (eliminates the flat dark stripe!)
+  float oceanEdgeY = uHorizonY - 0.005;
+  float aboveHorizon = smoothstep(oceanEdgeY - 0.012, oceanEdgeY + 0.010, vUv.y);
+  float distToHorizon = smoothstep(oceanEdgeY - 0.22, oceanEdgeY, vUv.y);
+  vec3 relitSea = rt * mix(vec3(1.0), uSeaTint, mix(0.72, 0.90, uUseStormCloudDeck) * uUseMoodSky);
+  // Deepen sea slightly under storm deck so golden leaking beams POP dramatically
+  if (uUseStormCloudDeck > 0.5) {
+    relitSea *= mix(0.42, 0.80, smoothstep(0.0, 0.48, dot(rt, vec3(0.299, 0.587, 0.114))));
+  }
+
+  // Sunlit reflection path shimmering on the ocean beneath the sun azimuth
+  float dx = abs(vUv.x - uSunScreenPos.x);
+  float shimmerBand = exp(-dx * dx * 12.0) * smoothstep(oceanEdgeY - 0.45, oceanEdgeY - 0.01, vUv.y) * (1.0 - aboveHorizon);
+  float waveSpark = smoothstep(0.24, 0.68, dot(rt, vec3(0.299, 0.587, 0.114)));
+  relitSea += uSunColor * shimmerBand * (0.08 + 0.30 * waveSpark) * uUseMoodSky;
+
+  // Seamless atmospheric haze blending far ocean waves smoothly directly into the HDR sky horizon
+  vec3 hazeColor = mix(uHorizonHaze, vec3(0.095, 0.125, 0.175), uUseStormCloudDeck);
+  relitSea = mix(relitSea, hazeColor, distToHorizon * distToHorizon * 0.86 * uUseMoodSky);
+
+  // Use high-res storm clouds sky when active for God Rays, otherwise HDR PT sky
+  vec3 skyBg = uUseStormCloudDeck > 0.5 ? texture2D(uStormClouds, vUv).rgb : pt;
+  vec3 bg = mix(relitSea, skyBg, aboveHorizon * uUseMoodSky);
+
+  // Preserve bright emissive flame / nav light bloom sitting over or behind hard surfaces
   float rtLuma = dot(rt, vec3(0.299, 0.587, 0.114));
   float ptLuma = dot(pt, vec3(0.299, 0.587, 0.114));
-  float emissiveProtect = smoothstep(1.15, 2.2, rtLuma - ptLuma);
-  vec3 blended = mix(rt, pt, clamp(m * (1.0 - emissiveProtect * 0.75), 0.0, 1.0));
+  float emissiveProtect = smoothstep(0.95, 2.0, rtLuma - ptLuma);
+  vec3 blended = mix(bg, pt, clamp(m * (1.0 - emissiveProtect * 0.8), 0.0, 1.0));
   gl_FragColor = vec4(blended, 1.0);
 }
 `;
@@ -153,6 +278,13 @@ uniform float uSaturation;
 uniform float uContrast;
 uniform float uWarmth;
 uniform float uTealShadow;
+uniform float uGodRaysIntensity;
+uniform vec3 uGodRaysColor;
+uniform vec2 uSunScreenPos;
+uniform float uSunVisible;
+uniform sampler2D uStormClouds;
+uniform float uUseStormCloudDeck;
+uniform float uHorizonY;
 varying vec2 vUv;
 
 float hash12(vec2 p) {
@@ -249,6 +381,73 @@ void main() {
         }
         col = blur / w;
       }
+    }
+  }
+
+  // TRUE Cloud-Gap Occluded Volumetric Crepuscular Light Shafts ("God Rays" / 耶稣光)
+  if (uGodRaysIntensity > 0.01 && uSunVisible > 0.01) {
+    vec2 sunUv = uSunScreenPos;
+    if (uUseStormCloudDeck > 0.5) {
+      // Place sun origin high above the clouds so beams fan DOWNWARD diagonally onto the sea!
+      vec2 highSunUv = vec2(sunUv.x, 1.38);
+      vec2 toSun = highSunUv - vUv;
+      // Per-pixel interleaved gradient noise eliminates any fixed-step banding completely
+      float ign = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      const int STEPS = 48;
+      vec2 deltaUv = toSun * (0.94 / float(STEPS));
+      vec2 sampleUv = vUv + deltaUv * (ign - 0.5);
+      float illumDecay = 1.0;
+      float rayAccum = 0.0;
+      float wSum = 0.0;
+      for (int i = 0; i < STEPS; i++) {
+        sampleUv += deltaUv;
+        // Continuous boundary fade (ZERO discrete break jump banding!)
+        float yValid = smoothstep(1.00, 0.88, sampleUv.y) * smoothstep(uHorizonY - 0.02, uHorizonY + 0.14, sampleUv.y);
+        float xValid = smoothstep(-0.04, 0.06, sampleUv.x) * smoothstep(1.04, 0.94, sampleUv.x);
+        float w = illumDecay * yValid * xValid;
+        vec2 cuv = clamp(sampleUv, vec2(0.0), vec2(1.0));
+        float gap = texture2D(uStormClouds, cuv).a;
+        float occ = 1.0 - texture2D(uMask, cuv).r * 0.92;
+        rayAccum += gap * occ * w;
+        wSum += max(0.02, w) * 0.52;
+        illumDecay *= 0.986;
+      }
+      float normRay = rayAccum / max(0.01, wSum);
+      // Crisp high-contrast narrow shafts that stay airy and translucent (do not wash out aircraft!)
+      float shaped = pow(clamp(normRay * 1.12, 0.0, 2.0), 2.08);
+      float entitySoft = 1.0 - texture2D(uMask, vUv).r * 0.92;
+      float airFade = smoothstep(0.02, 0.72, vUv.y);
+      float shaftStrength = 0.46 * uGodRaysIntensity;
+      col += uGodRaysColor * shaped * (0.28 + 0.72 * airFade) * shaftStrength * entitySoft;
+
+      // Matching sunlit golden shimmer pools where narrow crepuscular shafts hit the dark Atlantic waves
+      float isSea = 1.0 - smoothstep(uHorizonY - 0.022, uHorizonY + 0.008, vUv.y);
+      if (isSea > 0.01) {
+        float pool = pow(clamp(normRay * 1.18, 0.0, 2.0), 2.25);
+        float distSea = smoothstep(0.05, uHorizonY - 0.015, vUv.y);
+        float waveTex = 0.34 + 1.05 * smoothstep(0.14, 0.52, dot(col, vec3(0.299, 0.587, 0.114)));
+        col += uGodRaysColor * pool * distSea * isSea * waveTex * 0.40 * uGodRaysIntensity * entitySoft;
+      }
+    } else {
+      // Gentle natural atmospheric scatter for Golden Afternoon / Dusk / Dawn
+      vec2 deltaUv = (vUv - sunUv) * (0.82 / 28.0);
+      vec2 sampleUv = vUv;
+      float illumDecay = 1.0;
+      float rays = 0.0;
+      for (int i = 0; i < 28; i++) {
+        sampleUv -= deltaUv;
+        vec2 cuv = clamp(sampleUv, vec2(0.0), vec2(1.0));
+        float occ = 1.0 - texture2D(uMask, cuv).r * 0.85;
+        vec3 sc = max(vec3(0.0), texture2D(uColor, cuv).rgb);
+        float sLuma = dot(sc, vec3(0.299, 0.587, 0.114));
+        float skyEmitter = smoothstep(0.32, 1.05, sLuma) * smoothstep(0.54, 0.82, cuv.y);
+        rays += skyEmitter * occ * illumDecay * 0.05;
+        illumDecay *= 0.94;
+      }
+      float entitySoft = 1.0 - texture2D(uMask, vUv).r * 0.72;
+      float dist = length(vUv - sunUv);
+      float coreGlow = exp(-dist * dist * 12.0) * 0.35;
+      col += uGodRaysColor * (coreGlow + min(0.6, rays) * smoothstep(0.95, 0.15, dist)) * uGodRaysIntensity * uSunVisible * entitySoft;
     }
   }
 
@@ -547,6 +746,7 @@ export class BvhPathTracerEngine {
     const rtDenoiseA = new THREE.WebGLRenderTarget(width, height, hdrOpts);
     const rtDenoiseB = new THREE.WebGLRenderTarget(width, height, hdrOpts);
     const rtComposite = new THREE.WebGLRenderTarget(width, height, hdrOpts);
+    const rtStormClouds = new THREE.WebGLRenderTarget(width, height, hdrOpts);
     const rtFinal = new THREE.WebGLRenderTarget(width, height, byteOpts);
 
     const gbufMat = new THREE.ShaderMaterial({
@@ -575,6 +775,55 @@ export class BvhPathTracerEngine {
         uSigmaDepth: { value: 0.015 },
       },
     });
+    const mood = settings.skyMood ?? "auto";
+    const pal = getSkyMoodPalette(mood, settings.sunElevationDeg);
+    const sunDirWorld = anglesDegToSunDirection(settings.sunElevationDeg, settings.sunAzimuthDeg);
+    const camDir = new THREE.Vector3();
+    camera.getWorldDirection(camDir);
+    const ptCamera = camera.clone();
+    ptCamera.aspect = width / height;
+    ptCamera.updateProjectionMatrix();
+    ptCamera.updateMatrixWorld(true);
+
+    // Project distant 3D sun position into UV screen space for volumetric God Rays & sea glint
+    const sunWorldPt = ptCamera.position.clone().addScaledVector(sunDirWorld, 900);
+    const sunNdc = sunWorldPt.project(ptCamera);
+    const rawSunFacing = camDir.dot(sunDirWorld);
+    const sunScreenPos = (rawSunFacing > 0.08 && mood !== "god-rays")
+      ? new THREE.Vector2(
+        THREE.MathUtils.clamp(sunNdc.x * 0.5 + 0.5, 0.12, 0.88),
+        THREE.MathUtils.clamp(sunNdc.y * 0.5 + 0.5, 0.55, 0.94),
+      )
+      : new THREE.Vector2(
+        mood === "god-rays" ? 0.58 : THREE.MathUtils.clamp(0.5 + sunDirWorld.x * 0.45, 0.18, 0.82),
+        mood === "god-rays" ? 0.86 : 0.78,
+      );
+    const sunVisible = mood === "god-rays"
+      ? 1.0
+      : mood === "dusk"
+        ? Math.max(0.75, THREE.MathUtils.smoothstep(rawSunFacing, -0.35, 0.35))
+        : THREE.MathUtils.smoothstep(rawSunFacing, -0.25, 0.35);
+
+    // Project horizon point along camera horizontal forward direction
+    const horizFwd = new THREE.Vector3(camDir.x, 0, camDir.z);
+    if (horizFwd.lengthSq() < 1e-4) horizFwd.set(0, 0, -1);
+    horizFwd.normalize();
+    const horizonNdc = ptCamera.position.clone().addScaledVector(horizFwd, 1000).project(ptCamera);
+    const horizonY = THREE.MathUtils.clamp(horizonNdc.y * 0.5 + 0.5, 0.15, 0.85);
+    const useMoodSky = mood === "auto" ? 0.0 : 1.0;
+    const useStormCloudDeck = mood === "god-rays" ? 1.0 : 0.0;
+
+    const stormCloudsMat = new THREE.ShaderMaterial({
+      vertexShader: FULLSCREEN_VERT,
+      fragmentShader: STORM_CLOUDS_FRAG,
+      uniforms: {
+        uSunScreenPos: { value: sunScreenPos.clone() },
+        uHorizonY: { value: horizonY },
+        uCloudDensity: { value: settings.cloudDensity ?? 0.85 },
+        uSunColor: { value: pal.sunColor.clone() },
+      },
+    });
+
     const compositeMat = new THREE.ShaderMaterial({
       vertexShader: FULLSCREEN_VERT,
       fragmentShader: COMPOSITE_FRAG,
@@ -582,7 +831,15 @@ export class BvhPathTracerEngine {
         uRealtime: { value: rtRealtime.texture },
         uPathtraced: { value: rtDenoiseA.texture },
         uMask: { value: rtMask.texture },
+        uStormClouds: { value: rtStormClouds.texture },
         uTexelSize: { value: new THREE.Vector2(1 / width, 1 / height) },
+        uHorizonY: { value: horizonY },
+        uSeaTint: { value: pal.seaRelightTint.clone() },
+        uHorizonHaze: { value: pal.horizonHaze.clone() },
+        uSunColor: { value: pal.sunColor.clone() },
+        uSunScreenPos: { value: sunScreenPos.clone() },
+        uUseMoodSky: { value: useMoodSky },
+        uUseStormCloudDeck: { value: useStormCloudDeck },
       },
     });
     const focusNorm = Math.max(
@@ -611,6 +868,13 @@ export class BvhPathTracerEngine {
         uContrast: { value: settings.contrast },
         uWarmth: { value: settings.warmth },
         uTealShadow: { value: settings.tealShadowTint },
+        uGodRaysIntensity: { value: settings.godRaysIntensity ?? 0 },
+        uGodRaysColor: { value: pal.godRaysColor.clone() },
+        uSunScreenPos: { value: sunScreenPos.clone() },
+        uSunVisible: { value: sunVisible },
+        uStormClouds: { value: rtStormClouds.texture },
+        uUseStormCloudDeck: { value: useStormCloudDeck },
+        uHorizonY: { value: horizonY },
       },
     });
 
@@ -627,13 +891,11 @@ export class BvhPathTracerEngine {
       sunAzimuthDeg: settings.sunAzimuthDeg,
       sunIntensity: settings.sunIntensity,
       isNightOrTwilight: settings.sunElevationDeg < 4,
+      mood,
+      cloudDensity: settings.cloudDensity,
     });
     extracted.ptScene.environment = envTex;
     extracted.ptScene.background = envTex;
-
-    const ptCamera = camera.clone();
-    ptCamera.aspect = width / height;
-    ptCamera.updateProjectionMatrix();
 
     let pathTracer: WebGLPathTracer | null = null;
     try {
@@ -655,6 +917,7 @@ export class BvhPathTracerEngine {
         con: finalMat.uniforms.uContrast.value,
         warm: finalMat.uniforms.uWarmth.value,
         teal: finalMat.uniforms.uTealShadow.value,
+        godRays: finalMat.uniforms.uGodRaysIntensity.value,
       };
       finalMat.uniforms.uColor.value = rtRealtime.texture;
       finalMat.uniforms.uToneMapping.value = 0.0;
@@ -668,6 +931,7 @@ export class BvhPathTracerEngine {
       finalMat.uniforms.uContrast.value = 1.0;
       finalMat.uniforms.uWarmth.value = 0.0;
       finalMat.uniforms.uTealShadow.value = 0.0;
+      finalMat.uniforms.uGodRaysIntensity.value = 0.0;
       this.renderQuad(renderer, finalMat, rtFinal);
       const beforeDataUrl = this.readTargetToDataUrl(renderer, rtFinal, settings.format);
       finalMat.uniforms.uToneMapping.value = saveFinal.tone;
@@ -681,6 +945,7 @@ export class BvhPathTracerEngine {
       finalMat.uniforms.uContrast.value = saveFinal.con;
       finalMat.uniforms.uWarmth.value = saveFinal.warm;
       finalMat.uniforms.uTealShadow.value = saveFinal.teal;
+      finalMat.uniforms.uGodRaysIntensity.value = saveFinal.godRays;
 
       // 2. Render G-buffer (normal + linear depth) & entity silhouette mask from exact BVH geometry
       extracted.ptScene.background = null;
@@ -793,10 +1058,17 @@ export class BvhPathTracerEngine {
 
       // 5. Render PT RAW output (shows pure BVH path tracer against HDR physical sky)
       finalMat.uniforms.uColor.value = ptResultTex;
+      finalMat.uniforms.uUseStormCloudDeck.value = 0.0;
       this.renderQuad(renderer, finalMat, rtFinal);
       const ptRawDataUrl = this.readTargetToDataUrl(renderer, rtFinal, settings.format);
+      finalMat.uniforms.uUseStormCloudDeck.value = useStormCloudDeck;
 
-      // 6. Render COMPOSITE output (ray-traced hard-surface entities seamlessly over live sea/sky/afterburners)
+      // 6. Render high-resolution storm cloud deck + gap occlusion mask (only for God Rays mood)
+      if (useStormCloudDeck > 0.5) {
+        this.renderQuad(renderer, stormCloudsMat, rtStormClouds);
+      }
+
+      // 7. Render COMPOSITE output (ray-traced hard-surface entities seamlessly over live sea/sky/afterburners)
       compositeMat.uniforms.uRealtime.value = rtRealtime.texture;
       compositeMat.uniforms.uPathtraced.value = ptResultTex;
       this.renderQuad(renderer, compositeMat, rtComposite);
@@ -848,10 +1120,12 @@ export class BvhPathTracerEngine {
       rtDenoiseA.dispose();
       rtDenoiseB.dispose();
       rtComposite.dispose();
+      rtStormClouds.dispose();
       rtFinal.dispose();
       gbufMat.dispose();
       maskMat.dispose();
       atrousMat.dispose();
+      stormCloudsMat.dispose();
       compositeMat.dispose();
       finalMat.dispose();
     }

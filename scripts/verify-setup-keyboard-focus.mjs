@@ -42,11 +42,12 @@ try {
   });
   await page.locator("#scene").waitFor({ state: "visible", timeout: 10_000 });
   await page.evaluate(() => { window.__cwiKeyboardFocusProbe = "alive"; });
-  await page.locator("#sbCount").waitFor({ state: "visible" });
+  await page.locator("#sbAdvancedToggle").waitFor({ state: "visible" });
   await page.waitForFunction(() => Boolean(document.querySelector("#scene")?.dataset.cameraViewMode));
 
   // The setup panel only hides on START, so this pass runs the player's very
-  // first interaction: typing counts and coordinates into the number fields.
+  // first interaction: switching camera hotkeys over the lobby, then opening
+  // the Advanced Sandbox drawer to type counts into #sbCount.
   const initial = await readState();
   if (!initial.viewMode) failures.push("cameraViewMode dataset is missing");
 
@@ -57,6 +58,8 @@ try {
   if (unfocused.viewMode !== "9")
     failures.push(`unfocused 9 did not switch the view: ${initial.viewMode} -> ${unfocused.viewMode}`);
 
+  await page.locator("#sbAdvancedToggle").click();
+  await page.locator("#sbCount").waitFor({ state: "visible" });
   await page.locator("#sbCount").click();
   const focused = await readFocus();
   if (focused.tag !== "INPUT" || focused.id !== "sbCount" || focused.type !== "number" || focused.contentEditable)

@@ -41,7 +41,7 @@ export interface ShipLauncherAdapterOptions {
   ship: ShipCombatantInstance;
   resolveTarget: (localTrackId: string) => DefenseTarget | undefined;
   launch: (event: ShipPhysicalLaunch) => Interceptor;
-  launchEffect: (origin: THREE.Vector3, direction: THREE.Vector3) => void;
+  launchEffect: (origin: THREE.Vector3, direction: THREE.Vector3, kind?: "mk10-rail" | "mk41-vls") => void;
   log: (message: string) => void;
 }
 
@@ -56,11 +56,11 @@ function makeMk10State(name: "AFT" | "FORWARD", model: THREE.Group): Mk10Launche
   return {
     name,
     model,
-    stowAzimuth: Math.PI,
+    stowAzimuth: 0,
     phase: "ready",
     phaseSince: 0,
     pending: null,
-    azimuth: Math.PI,
+    azimuth: 0,
     elevation: 0,
     railIndex: 0,
     reloadRail: 0,
@@ -264,6 +264,7 @@ export class ShipLauncherAdapter {
         cancel: (request) => this.cancel(request, now),
         launch: (request, label, point, origin, direction) =>
           this.depart(request, label, point, origin, direction, now),
+        launchEffect: this.options.launchEffect,
         log: (message) => this.options.log(`${ship.id} / ${message}`),
       });
       return;

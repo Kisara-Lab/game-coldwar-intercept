@@ -8,7 +8,18 @@ export const SCENARIO_ENVIRONMENT_PRESET_IDS = [
   "arctic-twilight-high-sea",
 ] as const;
 
-export const SCENARIO_TIME_OF_DAY_IDS = ["afternoon", "polar-twilight"] as const;
+export const SCENARIO_TIME_OF_DAY_IDS = [
+  "afternoon",
+  "polar-twilight",
+  "dawn",
+  "noon",
+  "golden",
+  "dusk",
+  "blue-hour",
+  "midnight",
+] as const;
+
+export const SCENARIO_TIME_FLOW_RATES = [0, 1, 60, 360] as const;
 
 export const SCENARIO_COAST_BACKDROP_IDS = ["norwegian-barents-distant-coast"] as const;
 
@@ -32,6 +43,7 @@ export const SCENARIO_SHIP_LOADOUT_IDS = [
   "RIM-67",
   "SM-2MR",
   "SM-2ER",
+  "RIM-165",
   "ciws",
   "surfaceStrike",
 ] as const;
@@ -80,10 +92,14 @@ export const SCENARIO_THREAT_IDS = [
   "ASM-1",
   "RBS-15 Mk. II",
   "MM38 Exocet",
+  "P-95 Hailstorm",
+  "P-98 Flashveil",
+  "P-105 Sidestep",
 ] as const;
 
 /** No physical launch platform is supplied for these catalog additions yet. */
 export const SCENARIO_IN_FLIGHT_ONLY_THREAT_IDS: readonly string[] = [
   "R-360 Neptune", "3M24 Uran", "ASM-1",
   "RBS-15 Mk. II", "MM38 Exocet",
+  "P-95 Hailstorm", "P-98 Flashveil", "P-105 Sidestep",
 ];

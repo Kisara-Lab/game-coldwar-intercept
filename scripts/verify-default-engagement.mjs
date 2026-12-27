@@ -18,6 +18,10 @@ await page.goto(process.env.APP_URL ?? "http://127.0.0.1:5173/", {
   waitUntil: "domcontentloaded",
   timeout: 15_000,
 });
+const advToggle = page.locator("#sbAdvancedToggle");
+if ((await advToggle.count()) && (await advToggle.getAttribute("aria-expanded")) !== "true") {
+  await advToggle.click();
+}
 const configuredRangeKm = Math.hypot(
   Number(await page.locator("#sbX").inputValue()) -
     Number(await page.locator("#sbShipX").inputValue()),

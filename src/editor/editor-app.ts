@@ -4,11 +4,13 @@ import { exportScenarioJson, importScenarioJson } from "../scenario-system/impor
 import {
   SCENARIO_AIR_PLATFORM_IDS,
   SCENARIO_AIR_WEAPON_IDS,
+  SCENARIO_COAST_BACKDROP_IDS,
   SCENARIO_ENVIRONMENT_PRESET_IDS,
   SCENARIO_IN_FLIGHT_ONLY_THREAT_IDS,
   SCENARIO_SHIP_LOADOUT_IDS,
   SCENARIO_SHIP_PLATFORM_IDS,
   SCENARIO_THREAT_IDS,
+  SCENARIO_TIME_FLOW_RATES,
   SCENARIO_TIME_OF_DAY_IDS,
 } from "../scenario-system/reference-catalogs.js";
 import { resolveWorldUnitsPerKm } from "../scenario-system/world-scale.js";
@@ -261,6 +263,39 @@ const ZH_FIELD_LABELS: Readonly<Record<string, string>> = {
   Turbulence: "湍流",
   "Cloud Base": "云底高",
   "Cloud Top": "云顶高",
+  "Start Hour (0-24)": "起始时刻 (0-24时)",
+  "Time Flow": "时间流速",
+  "Coast Backdrop": "海岸背景",
+  "RIM-165": "RIM-165 (RCS)",
+};
+
+const TIME_OF_DAY_PRESET_HOURS: Readonly<Record<string, number>> = {
+  dawn: 5.5,
+  noon: 12.0,
+  afternoon: 16.0,
+  golden: 16.0,
+  dusk: 18.75,
+  "blue-hour": 19.75,
+  "polar-twilight": 19.75,
+  midnight: 0.5,
+};
+
+function defaultThreatAltitude(threatId: string): number {
+  switch (threatId) {
+    case "Kh-22": return 48;
+    case "P-98 Flashveil": return 4.5;
+    case "P-105 Sidestep": return 2.2;
+    case "P-95 Hailstorm": return 1.4;
+    case "P-500": return 1.2;
+    case "P-700": return 1.5;
+    default: return 1.8;
+  }
+}
+
+const SPECIAL_THREAT_NOTES: Readonly<Record<string, string>> = {
+  "P-95 Hailstorm": "✦ Cluster anti-ship munition: splits into 42 submunitions (EFP + anti-radar) over the deck.",
+  "P-98 Flashveil": "✦ Standoff triple-flash & metal-dust veil weapon: blinds optics/CIWS and degrades radar.",
+  "P-105 Sidestep": "✦ RCS side-thrust maneuvering ASM: high-G terminal lateral evasion (best countered by RIM-165).",
 };
 
 const WEATHER_PHASES = ["quiet", "warning", "solar-flare", "degrading", "total-blackout", "intermittent", "recovery"] as const;
@@ -610,7 +645,7 @@ export class ScenarioEditorApp {
     } else {
       const ids = new Set((this.doc.threatWaves ?? []).map((t) => t.id));
       const id = makeUniqueId(ids, "wave");
-      const alt = this.placeThreatPreset.threatId === "Kh-22" ? 48 : 1.8;
+      const alt = defaultThreatAltitude(this.placeThreatPreset.threatId);
       const wave: ScenarioThreatWaveDefinition = {
         id,
         threatId: this.placeThreatPreset.threatId,
@@ -1438,7 +1473,21 @@ export class ScenarioEditorApp {
       this.field("Datalink Era", this.selectInput(this.doc.simulation.datalinkEra, Object.keys(DATALINK_ERAS), (v) => this.mutate((d) => { d.simulation = { ...d.simulation, datalinkEra: v }; }))),
       this.field("Soviet C2 Era", this.selectInput(this.doc.simulation.sovietCommandEra, Object.keys(SOVIET_COMMAND_ERAS), (v) => this.mutate((d) => { d.simulation = { ...d.simulation, sovietCommandEra: v }; }))),
       this.field("Environment", this.selectInput(this.doc.environment.presetId, SCENARIO_ENVIRONMENT_PRESET_IDS, (v) => this.mutate((d) => { d.environment = { ...d.environment, presetId: v }; }))),
-      this.field("Time of Day", this.selectInput(this.doc.environment.timeOfDay ?? "afternoon", SCENARIO_TIME_OF_DAY_IDS, (v) => this.mutate((d) => { d.environment = { ...d.environment, timeOfDay: v }; }))),
+      this.field("Time of Day", this.selectInput(this.doc.environment.timeOfDay ?? "afternoon", SCENARIO_TIME_OF_DAY_IDS, (v) => this.mutate((d) => { d.environment = { ...d.environment, timeOfDay: v, startHour: TIME_OF_DAY_PRESET_HOURS[v] }; }))),
+      (() => {
+        const todRow = el("div", { class: "ed-row-2" });
+        const curHour = this.doc.environment.startHour ?? TIME_OF_DAY_PRESET_HOURS[this.doc.environment.timeOfDay ?? "afternoon"] ?? 16.0;
+        todRow.append(
+          this.field("Start Hour (0-24)", this.numInput(curHour, (v) => {
+            this.mutate((d) => { d.environment = { ...d.environment, startHour: Math.max(0, Math.min(24, v)) }; });
+          }, "0.25")),
+          this.field("Time Flow", this.selectInput(String(this.doc.environment.timeFlowRate ?? 60), SCENARIO_TIME_FLOW_RATES.map(String), (v) => {
+            this.mutate((d) => { d.environment = { ...d.environment, timeFlowRate: Number(v) as 0 | 1 | 60 | 360 }; });
+          })),
+        );
+        return todRow;
+      })(),
+      this.field("Coast Backdrop", this.selectInput(this.doc.environment.coastBackdropId ?? "", ["", ...SCENARIO_COAST_BACKDROP_IDS], (v) => this.mutate((d) => { d.environment = { ...d.environment, coastBackdropId: v || undefined }; }))),
       this.field("Space Weather", this.selectInput(this.doc.environment.spaceWeatherPresetId ?? "", ["", ...Object.keys(SPACE_WEATHER_PRESETS)], (v) => {
         this.mutate((d) => {
           d.environment = { ...d.environment, spaceWeatherPresetId: v || undefined };
@@ -1507,8 +1556,13 @@ export class ScenarioEditorApp {
     for (const wId of ids) {
       const lbl = el("div", { class: "ed-field" });
       const isLate = wId === "Kh-31P-C";
-      const labelText = isLate && this.doc.simulation.sovietCommandEra !== "late-soviet" ? `${wId} (late!)` : wId;
-      lbl.append(el("label", { style: isLate ? "color:#fde68a;" : "" }, labelText));
+      const isRcsSam = wId === "RIM-165";
+      const labelText = isLate && this.doc.simulation.sovietCommandEra !== "late-soviet"
+        ? `${wId} (late!)`
+        : isRcsSam
+          ? "RIM-165 (RCS)"
+          : wId;
+      lbl.append(el("label", { style: isLate ? "color:#fde68a;" : isRcsSam ? "color:#67e8f9;" : "", title: isRcsSam ? "Space-tech RCS lateral-thrust anti-air interceptor" : "" }, labelText));
       const inp = this.numInput(current[wId] ?? 0, (v) => {
         const next: Record<string, number> = { ...current };
         const n = Math.max(0, Math.round(v));
@@ -1662,13 +1716,22 @@ export class ScenarioEditorApp {
       })),
       this.field("Threat Weapon", this.selectInput(wave.threatId, SCENARIO_THREAT_IDS, (v) => {
         const locked = SCENARIO_IN_FLIGHT_ONLY_THREAT_IDS.includes(v);
-        updateWave({ threatId: v, source: locked ? "in-flight" : wave.source, sourcePlatformId: locked ? undefined : wave.sourcePlatformId });
+        updateWave({
+          threatId: v,
+          altitude: defaultThreatAltitude(v),
+          source: locked ? "in-flight" : wave.source,
+          sourcePlatformId: locked ? undefined : wave.sourcePlatformId,
+        });
       })),
       this.field("Side", this.selectInput(wave.side, ["red", "blue"], (v) => updateWave({ side: v as "blue" | "red" }))),
       this.field("Source", this.selectInput(inFlightOnly ? "in-flight" : wave.source, inFlightOnly ? ["in-flight"] : ["in-flight", "surface-platform"], (v) => {
         updateWave({ source: v as "in-flight" | "surface-platform", sourcePlatformId: v === "surface-platform" ? (wave.sourcePlatformId ?? shipIds[0]) : undefined });
       })),
     );
+    const specialNote = SPECIAL_THREAT_NOTES[wave.threatId];
+    if (specialNote) {
+      this.inspectorEl.append(el("div", { class: "ed-hint", style: "color:#67e8f9;border:1px solid rgba(103,232,249,0.32);background:rgba(12,48,60,0.45);padding:6px 8px;border-radius:4px;" }, specialNote));
+    }
     if (inFlightOnly) {
       this.inspectorEl.append(el("div", { class: "ed-warn" }, "⚠ This weapon supports in-flight waves only (no physical launcher)."));
     }

@@ -207,7 +207,10 @@
     "verify:webgpu-water-reflections": "node scripts/verify-webgpu-water-reflections.mjs",
     "verify:night-sky-milkyway": "node scripts/verify-night-sky-milkyway.mjs",
     "verify:webgpu-epic-observatory": "node scripts/verify-webgpu-epic-observatory.mjs",
-    "verify:ship-models-lod": "node scripts/verify-ship-models-lod.mjs"
+    "verify:ship-models-lod": "node scripts/verify-ship-models-lod.mjs",
+    "verify:launch-effects": "node scripts/verify-launch-effects.mjs",
+    "verify:lobby-ui": "node scripts/verify-lobby-ui.mjs",
+    "verify:scenario-editor": "node scripts/verify-scenario-editor-catalogs.mjs"
   },
   "dependencies": {
     "three": "^0.188.0",

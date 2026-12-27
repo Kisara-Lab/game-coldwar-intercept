@@ -36,15 +36,33 @@ export function attachShipNocturnalLighting(
   };
 
   // ==================== BRIDGE & SUPERSTRUCTURE WARM AMBER LIGHTS ====================
+  const anchors = ship.userData.nocturnalAnchors as
+    | {
+        bridgeLight?: [number, number, number];
+        midDeckLight?: [number, number, number];
+        fwdStrip?: [number, number, number];
+        fwdStripWidth?: number;
+        sideStrip?: [number, number, number];
+        cabinStrip?: [number, number, number];
+        helipadLight?: [number, number, number];
+        padMarkerXs?: [number, number];
+        padMarkerZ?: number;
+        padMarkerY?: number;
+        searchlightPivot?: [number, number, number];
+      }
+    | undefined;
+
   const bridgeLight = new THREE.PointLight(0xffb45a, 0, 56, 1.5);
   bridgeLight.name = "nocturnal-bridge-amber";
-  bridgeLight.position.set(isLongBeach ? 8 : 6, isLongBeach ? 13.5 : 12.2, 0);
+  if (anchors?.bridgeLight) bridgeLight.position.set(...anchors.bridgeLight);
+  else bridgeLight.position.set(isLongBeach ? 8 : 6, isLongBeach ? 13.5 : 12.2, 0);
   bridgeLight.visible = false;
   group.add(bridgeLight);
 
   const midDeckLight = new THREE.PointLight(0xffc97a, 0, 44, 1.6);
   midDeckLight.name = "nocturnal-middeck-worklight";
-  midDeckLight.position.set(isLongBeach ? -3 : -4, isLongBeach ? 9.5 : 9.0, 2.8);
+  if (anchors?.midDeckLight) midDeckLight.position.set(...anchors.midDeckLight);
+  else midDeckLight.position.set(isLongBeach ? -3 : -4, isLongBeach ? 9.5 : 9.0, 2.8);
   midDeckLight.visible = false;
   group.add(midDeckLight);
 
@@ -58,26 +76,30 @@ export function attachShipNocturnalLighting(
       blending: THREE.AdditiveBlending,
     }),
   );
-  const fwdStripGeom = track(new THREE.BoxGeometry(0.18, 0.42, isLongBeach ? 4.4 : 4.8));
+  const fwdStripGeom = track(new THREE.BoxGeometry(0.18, 0.42, anchors?.fwdStripWidth ?? (isLongBeach ? 4.4 : 4.8)));
   const fwdStrip = new THREE.Mesh(fwdStripGeom, windowMat);
-  fwdStrip.position.set(isLongBeach ? 9.6 : 10.6, isLongBeach ? 14.0 : 12.3, 0);
+  if (anchors?.fwdStrip) fwdStrip.position.set(...anchors.fwdStrip);
+  else fwdStrip.position.set(isLongBeach ? 9.6 : 10.6, isLongBeach ? 14.0 : 12.3, 0);
   group.add(fwdStrip);
 
   const sideStripGeom = track(new THREE.BoxGeometry(3.2, 0.36, 0.16));
+  const [sx, sy, sz] = anchors?.sideStrip ?? [isLongBeach ? 7.6 : 8.4, isLongBeach ? 14.0 : 12.3, isLongBeach ? 2.55 : 2.75];
+  const [cx, cy, cz] = anchors?.cabinStrip ?? [isLongBeach ? -2.0 : -1.5, isLongBeach ? 10.2 : 9.6, isLongBeach ? 3.1 : 3.25];
   for (const sideZ of [-1, 1]) {
     const strip = new THREE.Mesh(sideStripGeom, windowMat);
-    strip.position.set(isLongBeach ? 7.6 : 8.4, isLongBeach ? 14.0 : 12.3, sideZ * (isLongBeach ? 2.55 : 2.75));
+    strip.position.set(sx, sy, sideZ * sz);
     group.add(strip);
     const cabinStrip = new THREE.Mesh(sideStripGeom, windowMat);
     cabinStrip.scale.set(1.6, 0.85, 1);
-    cabinStrip.position.set(isLongBeach ? -2.0 : -1.5, isLongBeach ? 10.2 : 9.6, sideZ * (isLongBeach ? 3.1 : 3.25));
+    cabinStrip.position.set(cx, cy, sideZ * cz);
     group.add(cabinStrip);
   }
 
   // ==================== STERN HELIPAD FLOODLIGHTS ====================
   const helipadLight = new THREE.PointLight(0xffe1a8, 0, 48, 1.55);
   helipadLight.name = "nocturnal-helipad-flood";
-  helipadLight.position.set(isLongBeach ? -21 : -24, 7.6, 0);
+  if (anchors?.helipadLight) helipadLight.position.set(...anchors.helipadLight);
+  else helipadLight.position.set(isLongBeach ? -21 : -24, 7.6, 0);
   helipadLight.visible = false;
   group.add(helipadLight);
 
@@ -91,10 +113,13 @@ export function attachShipNocturnalLighting(
     }),
   );
   const padMarkerGeom = track(new THREE.SphereGeometry(0.18, 8, 8));
-  for (const px of [isLongBeach ? -18.5 : -20.5, isLongBeach ? -25.5 : -28.0]) {
-    for (const pz of [-2.8, 2.8]) {
+  const padXs = anchors?.padMarkerXs ?? [isLongBeach ? -18.5 : -20.5, isLongBeach ? -25.5 : -28.0];
+  const padZ = anchors?.padMarkerZ ?? 2.8;
+  const padY = anchors?.padMarkerY ?? 5.2;
+  for (const px of padXs) {
+    for (const pz of [-padZ, padZ]) {
       const m = new THREE.Mesh(padMarkerGeom, padMarkerMat);
-      m.position.set(px, 5.2, pz);
+      m.position.set(px, padY, pz);
       group.add(m);
     }
   }
@@ -102,7 +127,8 @@ export function attachShipNocturnalLighting(
   // ==================== BOW SWEEPING VOLUMETRIC SEARCHLIGHT ====================
   const searchlightPivot = new THREE.Group();
   searchlightPivot.name = "nocturnal-searchlight-pivot";
-  searchlightPivot.position.set(isLongBeach ? 10.2 : 11.4, isLongBeach ? 11.8 : 11.2, 0);
+  if (anchors?.searchlightPivot) searchlightPivot.position.set(...anchors.searchlightPivot);
+  else searchlightPivot.position.set(isLongBeach ? 10.2 : 11.4, isLongBeach ? 11.8 : 11.2, 0);
   group.add(searchlightPivot);
 
   const housingMat = track(

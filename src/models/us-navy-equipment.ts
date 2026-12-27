@@ -1,5 +1,6 @@
 import * as THREE from "three";
-import { createSlopedBoxGeometry } from "./model-primitives";
+import { createChamferedSlopedBoxGeometry, createSlopedBoxGeometry } from "./model-primitives";
+import { getShipDetailProfile } from "./ship-detail-config";
 
 export type VlsCell = {
   lid: THREE.Group;
@@ -11,24 +12,42 @@ export function createMk45Gun(
   material: THREE.Material,
   dark: THREE.Material,
 ) {
+  const segs = getShipDetailProfile().cylinderSegments;
   const group = new THREE.Group();
   const base = new THREE.Mesh(
-    new THREE.CylinderGeometry(1.45, 1.75, 0.65, 12),
+    new THREE.CylinderGeometry(1.48, 1.78, 0.68, segs),
     dark,
   );
   const turret = new THREE.Mesh(
-    createSlopedBoxGeometry(2.9, 1.6, 2.5, 0.65, 0.25),
+    createChamferedSlopedBoxGeometry(2.95, 1.62, 2.52, 0.18, 0.68, 0.26),
     material,
   );
+  const mantlet = new THREE.Mesh(
+    new THREE.BoxGeometry(0.55, 0.78, 0.86),
+    dark,
+  );
   const barrel = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.13, 0.2, 5.2, 8),
+    new THREE.CylinderGeometry(0.12, 0.21, 5.25, segs),
     dark,
   );
   base.position.y = 0.3;
-  turret.position.set(0.15, 1.15, 0);
+  turret.position.set(0.15, 1.16, 0);
+  mantlet.position.set(1.38, 1.52, 0);
   barrel.rotation.z = Math.PI / 2;
-  barrel.position.set(3.1, 1.55, 0);
-  group.add(base, turret, barrel);
+  barrel.position.set(3.12, 1.55, 0);
+  group.add(base, turret, mantlet, barrel);
+
+  if (segs >= 14) {
+    const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.34, segs), dark);
+    collar.rotation.z = Math.PI / 2;
+    collar.position.set(2.45, 1.55, 0);
+    const muzzle = new THREE.Mesh(new THREE.CylinderGeometry(0.155, 0.14, 0.26, segs), dark);
+    muzzle.rotation.z = Math.PI / 2;
+    muzzle.position.set(5.68, 1.55, 0);
+    const hatch = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.85, 0.72), dark);
+    hatch.position.set(-1.32, 1.1, 0);
+    group.add(collar, muzzle, hatch);
+  }
   return group;
 }
 
@@ -37,27 +56,58 @@ export function createPhalanxCiws(
   dark: THREE.Material,
   name: string,
 ) {
+  const segs = getShipDetailProfile().cylinderSegments;
   const group = new THREE.Group();
   group.name = name;
   const base = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.7, 0.95, 0.7, 12),
+    new THREE.CylinderGeometry(0.72, 0.96, 0.72, segs),
     dark,
   );
-  const turret = new THREE.Mesh(new THREE.BoxGeometry(1, 1.05, 0.9), material);
+  const turret = new THREE.Mesh(
+    createChamferedSlopedBoxGeometry(1.06, 1.05, 0.94, 0.1, 0.12, 0.08),
+    material,
+  );
   const pivot = new THREE.Group();
-  const radome = new THREE.Mesh(new THREE.SphereGeometry(0.38, 10, 7), material);
+  // Smooth ogive LatheGeometry radome (authentic R2-D2 Phalanx profile!)
+  const radomePts = [
+    new THREE.Vector2(0.0, 0.96),
+    new THREE.Vector2(0.19, 0.91),
+    new THREE.Vector2(0.32, 0.74),
+    new THREE.Vector2(0.38, 0.48),
+    new THREE.Vector2(0.39, 0.0),
+  ];
+  const radome = new THREE.Mesh(new THREE.LatheGeometry(radomePts, segs), material);
+  base.position.y = 0.34;
   turret.position.y = 0.88;
   pivot.position.set(0, 1.08, 0);
-  for (let index = -1; index <= 1; index++) {
+  const barrelCount = segs >= 22 ? 6 : 3;
+  const bSegs = Math.max(6, Math.round(segs * 0.4));
+  for (let i = 0; i < barrelCount; i++) {
+    const a = (i / barrelCount) * Math.PI * 2;
     const barrel = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.035, 0.035, 2.2, 6),
+      new THREE.CylinderGeometry(0.028, 0.03, 2.24, bSegs),
       dark,
     );
     barrel.rotation.z = Math.PI / 2;
-    barrel.position.set(1.3, 0, index * 0.11);
+    barrel.position.set(1.3, Math.sin(a) * 0.075, Math.cos(a) * 0.075);
     pivot.add(barrel);
   }
-  radome.position.set(-0.25, 1.55, 0);
+  if (segs >= 14) {
+    const clampGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.08, segs);
+    clampGeo.rotateZ(Math.PI / 2);
+    for (const cx of [1.25, 2.15]) {
+      const clamp = new THREE.Mesh(clampGeo, dark);
+      clamp.position.set(cx, 0, 0);
+      pivot.add(clamp);
+    }
+    const flir = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 0.24), dark);
+    flir.position.set(0.18, 0.22, 0.48);
+    pivot.add(flir);
+    const drum = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.34, 0.42, segs), dark);
+    drum.position.set(-0.18, 0.68, -0.32);
+    group.add(drum);
+  }
+  radome.position.set(-0.24, 1.32, 0);
   group.add(base, turret, pivot, radome);
   group.userData.elevationPivot = pivot;
   return group;
@@ -67,14 +117,13 @@ export function createSlq32Array(
   material: THREE.Material,
   dark: THREE.Material,
 ) {
+  const segs = Math.max(8, getShipDetailProfile().microSegments);
   const group = new THREE.Group();
-  group.add(new THREE.Mesh(new THREE.BoxGeometry(1.15, 1.7, 0.28), dark));
+  group.add(new THREE.Mesh(createSlopedBoxGeometry(1.18, 1.72, 0.3, 0.08, 0.08), dark));
+  const eGeo = new THREE.SphereGeometry(0.085, segs, Math.max(6, Math.round(segs * 0.6)));
   for (let y = -0.48; y <= 0.48; y += 0.32)
     for (let x = -0.32; x <= 0.32; x += 0.32) {
-      const emitter = new THREE.Mesh(
-        new THREE.SphereGeometry(0.085, 7, 5),
-        material,
-      );
+      const emitter = new THREE.Mesh(eGeo, material);
       emitter.position.set(x, y, 0.19);
       group.add(emitter);
     }
@@ -87,25 +136,26 @@ export function createSpg62Director(
   position: THREE.Vector3,
   heading: number,
 ) {
+  const segs = getShipDetailProfile().cylinderSegments;
   const group = new THREE.Group();
   group.position.copy(position);
   group.rotation.y = heading;
   group.userData.stowHeading = heading;
   const pedestal = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.58, 0.82, 1.05, 12),
+    new THREE.CylinderGeometry(0.58, 0.82, 1.05, segs),
     dark,
   );
   const pivot = new THREE.Group();
   const dish = new THREE.Mesh(
-    new THREE.SphereGeometry(1.05, 16, 8, 0, Math.PI * 2, 0, Math.PI * 0.46),
+    new THREE.SphereGeometry(1.05, Math.max(16, segs), 10, 0, Math.PI * 2, 0, Math.PI * 0.46),
     material,
   );
   const back = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.88, 0.72, 0.28, 14),
+    new THREE.CylinderGeometry(0.88, 0.72, 0.28, segs),
     dark,
   );
   const feed = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.055, 0.11, 1.45, 7),
+    new THREE.CylinderGeometry(0.055, 0.11, 1.45, Math.max(8, Math.round(segs * 0.5))),
     dark,
   );
   const tip = new THREE.Object3D();
@@ -118,6 +168,23 @@ export function createSpg62Director(
   feed.position.x = 1.35;
   tip.position.x = 2.1;
   pivot.add(back, dish, feed, tip);
+  if (segs >= 14) {
+    // 3-strut feed tripod
+    for (let i = 0; i < 3; i++) {
+      const a = (i / 3) * Math.PI * 2;
+      const from = new THREE.Vector3(0.75, Math.sin(a) * 0.82, Math.cos(a) * 0.82);
+      const to = new THREE.Vector3(1.98, 0, 0);
+      const delta = to.clone().sub(from);
+      const strut = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, delta.length(), 6), dark);
+      strut.position.copy(from).add(to).multiplyScalar(0.5);
+      strut.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.normalize());
+      pivot.add(strut);
+    }
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(1.03, 0.04, 6, segs), dark);
+    rim.rotation.y = Math.PI / 2;
+    rim.position.x = 0.74;
+    pivot.add(rim);
+  }
   group.add(pedestal, pivot);
   group.userData.elevationPivot = pivot;
   group.userData.feedTip = tip;
@@ -132,6 +199,7 @@ export function createMk41VlsBank(
   dark: THREE.Material,
   omitted: readonly number[] = [],
 ) {
+  const segs = Math.max(6, getShipDetailProfile().microSegments);
   const group = new THREE.Group();
   const cells: VlsCell[] = [];
   const width = (rows - 1) * spacing + 1.05;
@@ -142,37 +210,28 @@ export function createMk41VlsBank(
   );
   plinth.position.y = 0.05;
   group.add(plinth);
+  const frameGeo = new THREE.BoxGeometry(0.67, 0.1, 0.67);
+  const wellGeo = new THREE.BoxGeometry(0.51, 0.04, 0.51);
+  const wellMat = new THREE.MeshBasicMaterial({ color: 0x182326 });
+  const panelGeo = new THREE.BoxGeometry(0.53, 0.055, 0.53);
+  const ribGeo = new THREE.BoxGeometry(0.46, 0.018, 0.045);
+  const hingeGeo = new THREE.CylinderGeometry(0.035, 0.035, 0.5, segs >= 10 ? 8 : 6);
   for (let row = 0; row < rows; row++)
     for (let column = 0; column < columns; column++) {
       const physicalIndex = row * columns + column;
       const x = (row - (rows - 1) / 2) * spacing;
       const z = (column - (columns - 1) / 2) * spacing;
       if (omitted.includes(physicalIndex)) {
-        const cranePlate = new THREE.Mesh(
-          new THREE.BoxGeometry(0.68, 0.1, 0.68),
-          dark,
-        );
+        const cranePlate = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.1, 0.68), dark);
         cranePlate.position.set(x, 0.25, z);
         group.add(cranePlate);
         continue;
       }
-      const frame = new THREE.Mesh(
-        new THREE.BoxGeometry(0.67, 0.1, 0.67),
-        material,
-      );
-      const well = new THREE.Mesh(
-        new THREE.BoxGeometry(0.51, 0.04, 0.51),
-        new THREE.MeshBasicMaterial({ color: 0x182326 }),
-      );
+      const frame = new THREE.Mesh(frameGeo, material);
+      const well = new THREE.Mesh(wellGeo, wellMat);
       const lid = new THREE.Group();
-      const panel = new THREE.Mesh(
-        new THREE.BoxGeometry(0.53, 0.055, 0.53),
-        material,
-      );
-      const hinge = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.035, 0.035, 0.5, 6),
-        dark,
-      );
+      const panel = new THREE.Mesh(panelGeo, material);
+      const hinge = new THREE.Mesh(hingeGeo, dark);
       const origin = new THREE.Object3D();
       frame.position.set(x, 0.22, z);
       well.position.set(x, 0.29, z);
@@ -182,6 +241,11 @@ export function createMk41VlsBank(
       hinge.position.z = -0.265;
       origin.position.set(x, 0.42, z);
       lid.add(panel, hinge);
+      if (segs >= 12) {
+        const rib = new THREE.Mesh(ribGeo, dark);
+        rib.position.set(0.265, 0.032, 0);
+        lid.add(rib);
+      }
       group.add(frame, well, lid, origin);
       cells.push({ lid, origin, index: physicalIndex });
     }
@@ -195,11 +259,16 @@ export function createSpy1Array(
   position: THREE.Vector3,
   rotation: THREE.Euler,
 ) {
+  const segs = getShipDetailProfile().microSegments;
   const group = new THREE.Group();
   group.position.copy(position);
   group.rotation.copy(rotation);
   const border = new THREE.Mesh(
-    new THREE.CylinderGeometry(2.45, 2.45, 0.14, 8),
+    new THREE.CylinderGeometry(2.48, 2.52, 0.16, 8),
+    dark,
+  );
+  const innerBezel = new THREE.Mesh(
+    new THREE.CylinderGeometry(2.3, 2.34, 0.14, 8),
     dark,
   );
   const panelMaterial = material.clone();
@@ -208,9 +277,17 @@ export function createSpy1Array(
     panelMaterial,
   );
   border.rotation.x = Math.PI / 2;
+  innerBezel.rotation.x = Math.PI / 2;
+  innerBezel.position.z = 0.05;
   panel.rotation.x = Math.PI / 2;
-  panel.position.z = 0.09;
-  group.add(border, panel);
+  panel.position.z = 0.095;
+  group.add(border, innerBezel, panel);
+  if (segs >= 12) {
+    // Top weather drip hood across upper face edge
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.08, 0.24), dark);
+    hood.position.set(0, 2.18, 0.14);
+    group.add(hood);
+  }
   const modulePositions: THREE.Vector2[] = [];
   for (let x = -1.54; x <= 1.54; x += 0.28)
     for (let y = -1.54; y <= 1.54; y += 0.28)
@@ -222,7 +299,7 @@ export function createSpy1Array(
   );
   const matrix = new THREE.Matrix4();
   modulePositions.forEach((point, index) => {
-    matrix.makeTranslation(point.x, point.y, 0.2);
+    matrix.makeTranslation(point.x, point.y, 0.205);
     modules.setMatrixAt(index, matrix);
   });
   modules.instanceMatrix.needsUpdate = true;

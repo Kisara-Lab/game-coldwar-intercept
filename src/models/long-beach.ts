@@ -16,6 +16,16 @@ import {
   createSlopedBoxGeometry,
   type ModelWeaponHardpoint,
 } from "./model-primitives";
+import {
+  createDeckGuardrails,
+  createDetailedShipBoat,
+  createFlightDeckFittings,
+  createForecastleGroundTackle,
+  createLifeRaftRack,
+  createSuperstructureFittings,
+  registerShipDamageRig,
+  type SuperstructureFittingSpec,
+} from "./naval-detail-kit";
 
 // Keep the established 59.5-unit gameplay length, but derive the beam from
 // the real 219.8 m x 22.3 m proportions.  The original mesh was almost 30%
@@ -423,7 +433,7 @@ export function buildLongBeach(color = 0x7a8583, scale = 1) {
   g.add(mast);
   const yard = new THREE.Mesh(new THREE.BoxGeometry(9, 0.24, 0.24), darkMat);
   yard.position.set(1, 27.1, 0);
-  g.add(yard);
+  mast.add(yard);
   const radar = new THREE.Group();
   radar.position.set(1, 24, 0);
   const dish = new THREE.Mesh(
@@ -1255,6 +1265,59 @@ export function buildLongBeach(color = 0x7a8583, scale = 1) {
     safetyRing.position.set(x, 6.24, 0);
     highDetail.add(safetyRing);
   }
+
+  // High-detail naval exterior upgrade: sheer guardrails, ground tackle, RHIBs on davits,
+  // liferaft racks, superstructure watertight doors/louvers/ladders/portholes & helipad nets.
+  const railMat = new THREE.MeshStandardMaterial({ color: 0x9aa6a4, metalness: 0.35, roughness: 0.55 });
+  const boatHullMat = new THREE.MeshStandardMaterial({ color: 0xc9c6b2, roughness: 0.58 });
+  const boatInteriorMat = new THREE.MeshStandardMaterial({ color: 0x4d5552, roughness: 0.78 });
+  const chainMat = new THREE.MeshStandardMaterial({ color: 0x2c2826, metalness: 0.72, roughness: 0.62 });
+  const raftMat = new THREE.MeshStandardMaterial({ color: 0xd9ddd6, roughness: 0.46 });
+  const buoyMat = new THREE.MeshStandardMaterial({ color: 0xc8462c, roughness: 0.55 });
+  const lensMat = new THREE.MeshBasicMaterial({ color: 0xf4ecd2 });
+  highDetail.add(
+    createDeckGuardrails(LONG_BEACH_HULL, -28.8, 28.0, railMat, {
+      height: 0.52,
+      spacing: 1.9,
+      skipRanges: [[14.8, 19.0], [21.3, 25.4]],
+    }),
+    createForecastleGroundTackle(LONG_BEACH_HULL, 24.4, 28.6, darkMat, chainMat, hullMat),
+    createFlightDeckFittings(-29.8, -22.2, 2.62, 6.08, darkMat, raftMat),
+  );
+  for (const side of [-1, 1]) {
+    const rhib = createDetailedShipBoat(boatHullMat, boatInteriorMat, darkMat, 3.0, 1.05);
+    rhib.position.set(-14.6, 6.0, side * 2.38);
+    if (side < 0) rhib.rotation.y = Math.PI;
+    highDetail.add(rhib);
+
+    const raftRack = createLifeRaftRack(raftMat, darkMat, 3);
+    raftRack.position.set(-5.8, 6.02, side * 2.55);
+    highDetail.add(raftRack);
+  }
+  const lbFittings: SuperstructureFittingSpec[] = [];
+  for (const side of [-1, 1]) {
+    const rotY = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+    for (const x of [-1.2, 3.2, 7.6, 10.6]) {
+      lbFittings.push({ kind: "door", position: new THREE.Vector3(x, 7.02, side * 2.66), rotationY: rotY });
+      lbFittings.push({ kind: "porthole", position: new THREE.Vector3(x + 1.1, 4.92, side * 2.74) });
+    }
+    for (const x of [-4.4, 1.2, 6.2]) {
+      lbFittings.push({ kind: "louver", position: new THREE.Vector3(x, 9.25, side * 2.66), rotationY: rotY });
+    }
+    for (const x of [-2.2, 4.8]) {
+      lbFittings.push({ kind: "ladder", position: new THREE.Vector3(x, 8.2, side * 2.66), rotationY: rotY });
+    }
+    lbFittings.push({ kind: "lifebuoy", position: new THREE.Vector3(8.8, 13.7, side * 2.62) });
+    lbFittings.push({ kind: "searchlight", position: new THREE.Vector3(10.8, 14.55, side * 2.55), rotationY: side * 0.25 });
+  }
+  highDetail.add(createSuperstructureFittings(lbFittings, darkMat, darkMat, buoyMat, lensMat));
+  // Mk 10 blast deflectors & deck reloading hatch collars
+  for (const x of [14.2, 20.8]) {
+    const deflector = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.72, 2.85), darkMat);
+    deflector.position.set(x, 6.52, 0);
+    deflector.rotation.z = -0.3;
+    highDetail.add(deflector);
+  }
   const mediumDetail = new THREE.Group();
   for (const side of [-1, 1]) {
     const rail = createGuardRailBeam(
@@ -1430,5 +1493,37 @@ export function buildLongBeach(color = 0x7a8583, scale = 1) {
       ...visualDirectors,
     ],
   };
+  registerShipDamageRig(g, {
+    shipClass: "long-beach",
+    hullStations: LONG_BEACH_HULL,
+    hullLength: LONG_BEACH_MODEL_LENGTH,
+    hullBeam: LONG_BEACH_MODEL_BEAM,
+    verticalScale: LONG_BEACH_VERTICAL_SCALE,
+    midDeckY: 6.0,
+    parts: [
+      { id: "mainMast", object: mast, subsystem: "primaryRadar", mode: "mast-fold", foldAxis: "z", foldSign: -1, foldMaxAngle: 0.62, foldPivot: new THREE.Vector3(1, 13.4, 0), ventLocal: new THREE.Vector3(1, 21, 0) },
+      { id: "primaryRadar", object: radar, subsystem: "primaryRadar", mode: "mast-fold", foldAxis: "z", foldSign: -1, foldMaxAngle: 0.62, foldPivot: new THREE.Vector3(1, 13.4, 0) },
+      { id: "aftMast", object: aftMast, subsystem: "secondaryRadar", mode: "mast-fold", foldAxis: "z", foldSign: 1, foldMaxAngle: 0.68, foldPivot: new THREE.Vector3(-8.9, 12.6, 0), ventLocal: new THREE.Vector3(-8.9, 19, 0) },
+      { id: "secondaryRadar", object: sps49, subsystem: "secondaryRadar", mode: "mast-fold", foldAxis: "z", foldSign: 1, foldMaxAngle: 0.68, foldPivot: new THREE.Vector3(-8.9, 12.6, 0) },
+      { id: "aftFlag", object: flag, subsystem: "secondaryRadar", mode: "mast-fold", foldAxis: "z", foldSign: 1, foldMaxAngle: 0.68, foldPivot: new THREE.Vector3(-8.9, 12.6, 0) },
+      { id: "fireControl", object: fireControl, subsystem: "fireControl", mode: "radar-tilt", foldAxis: "z", foldSign: -1, foldMaxAngle: 0.45 },
+      { id: "fwdMk10", object: forwardLauncher, subsystem: "forwardLauncher", mode: "launcher-twist", foldAxis: "x", foldSign: 1, foldMaxAngle: 0.36, ventLocal: new THREE.Vector3(23.45, 7.2, 0) },
+      { id: "aftMk10", object: launcher, subsystem: "aftLauncher", mode: "launcher-twist", foldAxis: "x", foldSign: -1, foldMaxAngle: 0.36, ventLocal: new THREE.Vector3(16.9, 7.0, 0) },
+      { id: "bridgeWindows", object: windows, subsystem: "fireControl", mode: "bridge-window", ventLocal: new THREE.Vector3(9.6, 15.0, 0) },
+      { id: "ventTrunks", object: ventTrunks, subsystem: "propulsion", mode: "funnel-smoke", ventLocal: new THREE.Vector3(-4, 13.8, 0) },
+    ],
+    bridgeWindows: windows.children.filter((c): c is THREE.Mesh => c instanceof THREE.Mesh),
+    lights: [...navigationLights, ...lightBulbs],
+    zones: [
+      { id: "bow", minX: 14, maxX: 29.5, centerY: 3.4, height: 5.8, halfBeam: 2.8 },
+      { id: "fwd", minX: 3, maxX: 14, centerY: 6.2, height: 10.2, halfBeam: 2.95 },
+      { id: "mid", minX: -11, maxX: 3, centerY: 6.0, height: 10.0, halfBeam: 2.95 },
+      { id: "aft", minX: -30, maxX: -11, centerY: 3.4, height: 5.8, halfBeam: 2.9 },
+    ],
+    superBoxes: [
+      { minX: -4.2, maxX: 12.6, minY: 6.0, maxY: 13.4, halfWidth: 2.65 },
+      { minX: 6.4, maxX: 12.1, minY: 13.4, maxY: 16.4, halfWidth: 2.25 },
+    ],
+  });
   return g;
 }

@@ -45,24 +45,34 @@ export function allocateVlsLoadout(
   capacity: number,
   requestedMr: number,
   requestedEr: number,
+  requestedRcs = 0,
 ) {
-  const total = Math.max(0, requestedMr) + Math.max(0, requestedEr),
-    scale = total > capacity ? capacity / total : 1;
-  const mrTarget = Math.min(
-    capacity,
-    Math.floor(Math.max(0, requestedMr) * scale),
-  );
-  const erTarget = Math.min(
-    capacity - mrTarget,
-    Math.floor(Math.max(0, requestedEr) * scale),
-  );
+  const mrReq = Math.max(0, requestedMr);
+  const erReq = Math.max(0, requestedEr);
+  const rcsReq = Math.max(0, requestedRcs);
+  const total = mrReq + erReq + rcsReq;
+  const scale = total > capacity ? capacity / total : 1;
+  const mrTarget = Math.min(capacity, Math.floor(mrReq * scale));
+  const erTarget = Math.min(capacity - mrTarget, Math.floor(erReq * scale));
+  const rcsTarget = Math.min(capacity - mrTarget - erTarget, Math.floor(rcsReq * scale));
   const remainder = Math.min(
-    capacity - mrTarget - erTarget,
-    total > 0 ? Math.round(Math.min(capacity, total) - mrTarget - erTarget) : 0,
+    capacity - mrTarget - erTarget - rcsTarget,
+    total > 0 ? Math.round(Math.min(capacity, total) - mrTarget - erTarget - rcsTarget) : 0,
   );
+  if (rcsReq === 0) {
+    return {
+      mr: mrTarget + (mrReq >= erReq ? remainder : 0),
+      er: erTarget + (mrReq < erReq ? remainder : 0),
+      rcs: 0,
+    };
+  }
+  const addMr = mrReq >= erReq && mrReq >= rcsReq ? remainder : 0;
+  const addEr = addMr === 0 && erReq >= rcsReq ? remainder : 0;
+  const addRcs = addMr === 0 && addEr === 0 ? remainder : 0;
   return {
-    mr: mrTarget + (requestedMr >= requestedEr ? remainder : 0),
-    er: erTarget + (requestedMr < requestedEr ? remainder : 0),
+    mr: mrTarget + addMr,
+    er: erTarget + addEr,
+    rcs: rcsTarget + addRcs,
   };
 }
 

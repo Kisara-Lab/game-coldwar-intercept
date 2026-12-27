@@ -3,6 +3,7 @@ import { buildLongBeach } from "../models/long-beach.js";
 import { buildTiconderoga } from "../models/ticonderoga.js";
 import { MOSKVA } from "../platforms/models/moskva.js";
 import { mountViewerShell } from "../visual/asset-viewer.js";
+import { attachShipDamageController, type ShipDamagePreset } from "../visual/ship-damage-system.js";
 
 type GalleryPlatformId = "cgn-9" | "cg-57" | "project-1164";
 type GalleryQuality = "ultra" | "high" | "standard";
@@ -41,7 +42,12 @@ const requestedPlatform = params.get("platform") as GalleryPlatformId | null;
 const platformId = requestedPlatform && platforms[requestedPlatform]
   ? requestedPlatform
   : "cgn-9";
-mountViewerShell({
+const requestedDamage = params.get("damage") as ShipDamagePreset | null;
+const damageState: ShipDamagePreset =
+  requestedDamage && ["intact", "light", "heavy", "destroyed"].includes(requestedDamage)
+    ? requestedDamage
+    : "intact";
+const shell = mountViewerShell({
   activePage: "surface",
   items: (Object.keys(platforms) as GalleryPlatformId[]).map((id) => ({
     id,
@@ -54,6 +60,32 @@ mountViewerShell({
     location.search = nextParams.toString();
   },
 });
+if (shell.toolbar) {
+  const dLabel = document.createElement("label");
+  dLabel.style.marginLeft = "12px";
+  dLabel.textContent = "DAMAGE ";
+  const dSelect = document.createElement("select");
+  dSelect.setAttribute("aria-label", "Select ship damage state");
+  for (const [val, label] of [
+    ["intact", "INTACT"],
+    ["light", "LIGHT DAMAGE"],
+    ["heavy", "HEAVY DAMAGE"],
+    ["destroyed", "CRITICAL / SINKING"],
+  ] as const) {
+    const opt = document.createElement("option");
+    opt.value = val;
+    opt.textContent = label;
+    if (val === damageState) opt.selected = true;
+    dSelect.appendChild(opt);
+  }
+  dSelect.addEventListener("change", () => {
+    const nextParams = new URLSearchParams(location.search);
+    nextParams.set("damage", dSelect.value);
+    location.search = nextParams.toString();
+  });
+  dLabel.appendChild(dSelect);
+  shell.toolbar.appendChild(dLabel);
+}
 const requestedQuality = params.get("quality") as GalleryQuality | null;
 const quality: GalleryQuality = requestedQuality === "high" || requestedQuality === "standard"
   ? requestedQuality
@@ -230,7 +262,7 @@ const modelRatio = declaredHullLength > 0 && declaredHullBeam > 0
 const realRatio = definition.realLengthMeters / definition.realBeamMeters;
 const info = document.querySelector("#info") as HTMLElement;
 info.textContent = [
-  `${definition.name} / ${quality.toUpperCase()} / ${view.toUpperCase()}`,
+  `${definition.name} / ${quality.toUpperCase()} / ${view.toUpperCase()} / ${damageState.toUpperCase()}`,
   `VISIBLE EXTENT L ${dimensions.length}  H ${dimensions.height}  B ${dimensions.beam}`,
   `HULL L/B      ${modelRatio > 0 ? modelRatio.toFixed(2) : "NOT DECLARED"}`,
   `REAL L/B      ${realRatio.toFixed(2)}  (${definition.realLengthMeters.toFixed(1)} M / ${definition.realBeamMeters.toFixed(1)} M)`,
@@ -239,15 +271,38 @@ info.textContent = [
 const scale = document.querySelector("#scale") as HTMLElement;
 scale.textContent = `${Math.max(10, Math.round(definition.realLengthMeters * 0.1 / 5) * 5)} M VISUAL REFERENCE`;
 
+// Attach damage controller AFTER intact bounding box framing so all 4 stages share pixel-locked framing.
+const damageController = attachShipDamageController(model, {
+  scene: null,
+  maxBreaches: 8,
+  maxFireLights: 3,
+});
+if (damageState !== "intact") {
+  damageController.applyPreset(damageState, 4.2);
+}
+
 renderer.render(scene, camera);
 renderer.domElement.dataset.galleryReady = "true";
 renderer.domElement.dataset.surfacePlatform = platformId;
 renderer.domElement.dataset.assetQuality = quality;
 renderer.domElement.dataset.galleryView = view;
+renderer.domElement.dataset.damageState = damageState;
+renderer.domElement.dataset.damageBreaches = String(damageController.breachCount);
 renderer.domElement.dataset.visibleMeshes = String(meshes);
 renderer.domElement.dataset.visibleTriangles = String(Math.round(triangles));
 renderer.domElement.dataset.modelExtent = `${dimensions.length},${dimensions.height},${dimensions.beam}`;
 renderer.domElement.dataset.modelLengthBeamRatio = modelRatio.toFixed(3);
+
+if (damageState !== "intact" && !shell.suppressed) {
+  let startStamp = performance.now();
+  const animateGallery = (now: number) => {
+    const t = 4.2 + (now - startStamp) * 0.001;
+    damageController.update(t, 0.016);
+    renderer.render(scene, camera);
+    requestAnimationFrame(animateGallery);
+  };
+  requestAnimationFrame(animateGallery);
+}
 
 Object.assign(window, {
   __surfaceGallery: {
@@ -255,6 +310,9 @@ Object.assign(window, {
     name: definition.name,
     quality,
     view,
+    damageState,
+    damageBreaches: damageController.breachCount,
+    damageListDeg: Number(damageController.listDeg.toFixed(2)),
     meshes,
     triangles: Math.round(triangles),
     dimensions,

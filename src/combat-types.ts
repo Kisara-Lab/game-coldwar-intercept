@@ -4,7 +4,7 @@ import type { EnemyType } from "./threats/catalog";
 import type { PlatformLaunchReservation } from "./platforms/types";
 
 export type { EnemyType } from "./threats/catalog";
-export type WeaponType = "RIM-67" | "SM-2MR" | "SM-2ER";
+export type WeaponType = "RIM-67" | "SM-2MR" | "SM-2ER" | "RIM-165";
 export type MissilePhase =
   | "inbound"
   | "boost"
@@ -78,7 +78,7 @@ export type Mk10LauncherState = {
   reloadRail: number;
   rounds: THREE.Group[];
 };
-export type VlsLoadout = "SM-2MR" | "SM-2ER" | "OTHER";
+export type VlsLoadout = "SM-2MR" | "SM-2ER" | "RIM-165" | "OTHER";
 export type VlsCellState = {
   lid: THREE.Group;
   origin: THREE.Object3D;
@@ -229,7 +229,7 @@ export type AarFleetSnapshot = {
     x: number; y: number; z: number; heading: number; speedKnots: number;
     hull: number; alive: boolean; formationRole: string; commandRoles: string[];
     stationStatus: string; stationError: number;
-    magazines: { rim67: number; sm2mr: number; sm2er: number };
+    magazines: { rim67: number; sm2mr: number; sm2er: number; rim165?: number };
     localTracks: number; networkTracks: number;
     commsConnected: boolean; lostCommsDoctrine: string;
     bestObservedTrack?: {

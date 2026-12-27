@@ -19,6 +19,16 @@ import {
   type ModelWeaponHardpoint,
 } from "./model-primitives";
 import {
+  createDeckGuardrails,
+  createDetailedShipBoat,
+  createFlightDeckFittings,
+  createForecastleGroundTackle,
+  createLifeRaftRack,
+  createSuperstructureFittings,
+  registerShipDamageRig,
+  type SuperstructureFittingSpec,
+} from "./naval-detail-kit";
+import {
   createMk41VlsBank,
   createMk45Gun,
   createPhalanxCiws,
@@ -1006,6 +1016,69 @@ export function buildTiconderoga() {
   }
   ewPulse.visible = false;
   ship.add(ewPulse);
+
+  // High-detail naval exterior upgrade for CG-57: sheer guardrails, ground tackle,
+  // RHIBs on davits, liferaft racks, SPY-1B catwalks, VLS coaming frames, doors/louvers & flight deck nets.
+  const railMat = new THREE.MeshStandardMaterial({ color: 0xa1adab, metalness: 0.35, roughness: 0.55 });
+  const boatHullMat = new THREE.MeshStandardMaterial({ color: 0xc8c5b1, roughness: 0.58 });
+  const boatInteriorMat = new THREE.MeshStandardMaterial({ color: 0x4b5350, roughness: 0.78 });
+  const chainMat = new THREE.MeshStandardMaterial({ color: 0x2a2725, metalness: 0.72, roughness: 0.62 });
+  const raftMat = new THREE.MeshStandardMaterial({ color: 0xd9ddd6, roughness: 0.45 });
+  const buoyMat = new THREE.MeshStandardMaterial({ color: 0xc8462c, roughness: 0.55 });
+  const lensMat = new THREE.MeshBasicMaterial({ color: 0xf4ecd2 });
+  highDetail.add(
+    createDeckGuardrails(TICONDEROGA_HULL, longitudinal(-33.4), longitudinal(32.5), railMat, {
+      height: 0.5,
+      spacing: 1.9,
+      skipRanges: [[longitudinal(18.5), longitudinal(24.5)], [longitudinal(-28.0), longitudinal(-22.2)]],
+    }),
+    createForecastleGroundTackle(TICONDEROGA_HULL, longitudinal(25.2), longitudinal(32.6), dark, chainMat, hullMat),
+    createFlightDeckFittings(longitudinal(-33.4), longitudinal(-24.6), 3.15, 5.72, dark, raftMat),
+  );
+  for (const side of [-1, 1]) {
+    const rhib = createDetailedShipBoat(boatHullMat, boatInteriorMat, dark, 2.85, 1.0);
+    rhib.position.set(longitudinal(-11.5), 5.88, side * 3.05);
+    if (side < 0) rhib.rotation.y = Math.PI;
+    highDetail.add(rhib);
+
+    const raftRack = createLifeRaftRack(raftMat, dark, 3);
+    raftRack.position.set(longitudinal(-1.2), 5.9, side * 3.18);
+    highDetail.add(raftRack);
+  }
+  const cgFittings: SuperstructureFittingSpec[] = [];
+  for (const side of [-1, 1]) {
+    const rotY = side > 0 ? Math.PI / 2 : -Math.PI / 2;
+    for (const x of [longitudinal(1.8), longitudinal(8.8), longitudinal(-4.5), longitudinal(-14.2)]) {
+      cgFittings.push({ kind: "door", position: new THREE.Vector3(x, 6.72, side * 3.28), rotationY: rotY });
+      cgFittings.push({ kind: "porthole", position: new THREE.Vector3(x + 0.8, 4.75, side * 3.55) });
+    }
+    for (const x of [longitudinal(-2.8), longitudinal(-8.6)]) {
+      cgFittings.push({ kind: "louver", position: new THREE.Vector3(x, 9.6, side * 3.18), rotationY: rotY });
+    }
+    for (const x of [longitudinal(4.8), longitudinal(-12.5)]) {
+      cgFittings.push({ kind: "ladder", position: new THREE.Vector3(x, 8.1, side * 3.22), rotationY: rotY });
+    }
+    cgFittings.push({ kind: "lifebuoy", position: new THREE.Vector3(longitudinal(9.2), 14.3, side * 3.0) });
+    cgFittings.push({ kind: "searchlight", position: new THREE.Vector3(longitudinal(10.8), 15.1, side * 2.95), rotationY: side * 0.25 });
+  }
+  highDetail.add(createSuperstructureFittings(cgFittings, dark, dark, buoyMat, lensMat));
+  // Mk 41 VLS coaming curbs & exhaust plenum edge strips
+  for (const [vx, vy] of [[longitudinal(21.4), 6.08], [longitudinal(-25.2), 6.02]] as const) {
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(5.1, 0.24, 5.1), dark);
+    frame.position.set(vx, vy, 0);
+    highDetail.add(frame);
+  }
+  // Recessed SPY-1B face perimeter trim ribs
+  for (const face of arrays) {
+    const rim = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.55, 2.55), sensorBorderMat);
+    rim.position.set(-0.08, 0, 0);
+    face.add(rim);
+  }
+  const bridgeWindowMeshes: THREE.Mesh[] = [];
+  ship.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && obj.material === windowMat) bridgeWindowMeshes.push(obj);
+  });
+
   ship.userData = {
     shipClass: "ticonderoga",
     hullStations: TICONDEROGA_HULL.length,
@@ -1060,6 +1133,41 @@ export function buildTiconderoga() {
       ...arrays,
     ],
   };
+  registerShipDamageRig(ship, {
+    shipClass: "ticonderoga",
+    hullStations: TICONDEROGA_HULL,
+    hullLength: longitudinal(68),
+    hullBeam: TICONDEROGA_MODEL_BEAM,
+    verticalScale: 1,
+    midDeckY: 5.86,
+    parts: [
+      { id: "foreMast", object: foreMast, subsystem: "primaryRadar", mode: "mast-fold", foldAxis: "z", foldSign: -1, foldMaxAngle: 0.72, ventLocal: new THREE.Vector3(longitudinal(4), 22, 0) },
+      { id: "aftMast", object: aftMast, subsystem: "secondaryRadar", mode: "mast-fold", foldAxis: "z", foldSign: 1, foldMaxAngle: 0.76, ventLocal: new THREE.Vector3(longitudinal(-11), 21, 0) },
+      { id: "secondaryRadar", object: sps49, subsystem: "secondaryRadar", mode: "radar-tilt", foldAxis: "x", foldSign: 1, foldMaxAngle: 0.55 },
+      { id: "foreGun", object: foreGun, subsystem: "forwardLauncher", mode: "turret-slump", foldAxis: "z", foldSign: -1, foldMaxAngle: 0.35, ventLocal: new THREE.Vector3(longitudinal(29.15), 7.2, 0) },
+      { id: "aftGun", object: aftGun, subsystem: "aftLauncher", mode: "turret-slump", foldAxis: "z", foldSign: 1, foldMaxAngle: 0.35, ventLocal: new THREE.Vector3(longitudinal(-31), 7.0, 0) },
+      ...(exhaustUptakes[0] ? [{ id: "funnelFore", object: exhaustUptakes[0], subsystem: "propulsion", mode: "funnel-smoke" as const, ventLocal: new THREE.Vector3(longitudinal(1.5), 14.2, 0) }] : []),
+      ...(exhaustUptakes[1] ? [{ id: "funnelAft", object: exhaustUptakes[1], subsystem: "propulsion", mode: "funnel-smoke" as const, ventLocal: new THREE.Vector3(longitudinal(-10), 14.2, 0) }] : []),
+    ],
+    sensorFaces: arrays,
+    bridgeWindows: bridgeWindowMeshes,
+    lights: [...navigationLights, ...lightBulbs],
+    vlsBanks: [
+      { id: "FWD", position: new THREE.Vector3(longitudinal(21.4), 6.24, 0), width: 4.8, depth: 4.8 },
+      { id: "AFT", position: new THREE.Vector3(longitudinal(-25.2), 6.18, 0), width: 4.8, depth: 4.8 },
+    ],
+    zones: [
+      { id: "bow", minX: longitudinal(16), maxX: longitudinal(34), centerY: 3.3, height: 5.5, halfBeam: 3.2 },
+      { id: "fwd", minX: longitudinal(2), maxX: longitudinal(16), centerY: 8.2, height: 12.2, halfBeam: 3.5 },
+      { id: "mid", minX: longitudinal(-14), maxX: longitudinal(2), centerY: 7.4, height: 10.6, halfBeam: 3.5 },
+      { id: "aft", minX: longitudinal(-34), maxX: longitudinal(-14), centerY: 3.6, height: 6.2, halfBeam: 3.3 },
+    ],
+    superBoxes: [
+      { minX: longitudinal(0.2), maxX: longitudinal(13.6), minY: 5.9, maxY: 13.7, halfWidth: 3.28 },
+      { minX: longitudinal(5.4), maxX: longitudinal(13.2), minY: 13.7, maxY: 16.9, halfWidth: 2.92 },
+      { minX: longitudinal(-15.5), maxX: longitudinal(-2.5), minY: 5.8, maxY: 12.6, halfWidth: 3.1 },
+    ],
+  });
   return ship;
 }
 
@@ -1119,7 +1227,7 @@ export const TICONDEROGA_METADATA: Omit<ShipDefinition, "build"> = {
   launcher: {
     kind: "mk41",
     displayName: "MK 41 VLS",
-    compatibleWeapons: ["SM-2MR", "SM-2ER"],
+    compatibleWeapons: ["SM-2MR", "SM-2ER", "RIM-165"],
     columns: 8,
     sequenceInterval: 0.5,
     exhaustClearance: 1.6,
@@ -1203,6 +1311,7 @@ export const TICONDEROGA_METADATA: Omit<ShipDefinition, "build"> = {
     rim67: 0,
     sm2mr: 48,
     sm2er: 32,
+    rim165: 16,
     ciws: 1800,
     channels: 6,
     illuminators: 4,

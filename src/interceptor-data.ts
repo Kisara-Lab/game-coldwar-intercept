@@ -8,6 +8,8 @@ export interface InterceptorProfile {
   acceleration: number;
   turnRate: number;
   terminalRange: number;
+  hasRcsDivert?: boolean;
+  hitToKill?: boolean;
 }
 
 export const WEAPON_PROFILES: Record<WeaponType, InterceptorProfile> = {
@@ -37,5 +39,16 @@ export const WEAPON_PROFILES: Record<WeaponType, InterceptorProfile> = {
     acceleration: 3.3,
     turnRate: (16 * Math.PI) / 180,
     terminalRange: 190,
+  },
+  "RIM-165": {
+    minRange: 10,
+    maxRange: 620,
+    maxSpeed: 16.4,
+    boost: 3.2,
+    acceleration: 5.4,
+    turnRate: (52 * Math.PI) / 180,
+    terminalRange: 210,
+    hasRcsDivert: true,
+    hitToKill: true,
   },
 };

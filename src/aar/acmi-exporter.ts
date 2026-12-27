@@ -110,6 +110,7 @@ function frameObjects(snapshot: AarSnapshot, blueShipName: string): AcmiObject[]
           SAM_RIM67: member.magazines.rim67,
           SAM_SM2MR: member.magazines.sm2mr,
           SAM_SM2ER: member.magazines.sm2er,
+          SAM_RIM165: member.magazines.rim165 ?? 0,
           LocalTracks: member.localTracks,
           NetworkTracks: member.networkTracks,
           CommsConnected: member.commsConnected === false ? 0 : 1,

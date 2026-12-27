@@ -117,11 +117,17 @@ export class ShipLauncherAdapter {
     if (launcher.kind !== "mk41") return;
     const mr = this.options.ship.magazines.rounds.get("SM-2MR") ?? 0;
     const er = this.options.ship.magazines.rounds.get("SM-2ER") ?? 0;
+    const rcs = this.options.ship.magazines.rounds.get("RIM-165") ?? 0;
     const ordered = vlsLoadOrder(this.vlsCells, launcher);
-    for (let index = 0; index < Math.min(mr, ordered.length); index++)
+    const mrEnd = Math.min(mr, ordered.length);
+    const erEnd = Math.min(mrEnd + er, ordered.length);
+    const rcsEnd = Math.min(erEnd + rcs, ordered.length);
+    for (let index = 0; index < mrEnd; index++)
       ordered[index].loadout = "SM-2MR";
-    for (let index = mr; index < Math.min(mr + er, ordered.length); index++)
+    for (let index = mrEnd; index < erEnd; index++)
       ordered[index].loadout = "SM-2ER";
+    for (let index = erEnd; index < rcsEnd; index++)
+      ordered[index].loadout = "RIM-165";
   }
 
   private subsystemHealth(bank: "FWD" | "AFT") {

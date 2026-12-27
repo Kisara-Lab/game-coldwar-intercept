@@ -60,12 +60,14 @@ function selectWeapon(
 ) {
   const compatible = new Set(ship.definition.launcher.compatibleWeapons);
   const priority: readonly ShipWeapon[] = range > WEAPON_PROFILES["SM-2MR"].maxRange * 0.75
-    ? ["SM-2ER", "RIM-67", "SM-2MR"] : ["SM-2MR", "RIM-67", "SM-2ER"];
+    ? ["SM-2ER", "RIM-165", "RIM-67", "SM-2MR"] : ["SM-2MR", "RIM-165", "RIM-67", "SM-2ER"];
   return priority.find((weapon) => {
     const profile = WEAPON_PROFILES[weapon];
     const rounds = ship.magazines.rounds.get(weapon) ?? 0;
     const initial = weapon === "RIM-67" ? ship.definition.ammo.rim67
-      : weapon === "SM-2MR" ? ship.definition.ammo.sm2mr : ship.definition.ammo.sm2er;
+      : weapon === "SM-2MR" ? ship.definition.ammo.sm2mr
+      : weapon === "RIM-165" ? (ship.definition.ammo.rim165 ?? 0)
+      : ship.definition.ammo.sm2er;
     const reserve = emergency ? 0 : Math.ceil(initial * force.doctrine.reserveFraction);
     return compatible.has(weapon) && rounds > reserve
       && range >= profile.minRange && range <= profile.maxRange;

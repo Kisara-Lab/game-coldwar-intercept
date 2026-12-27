@@ -34,6 +34,7 @@ export function createShipCombatant(input: CreateShipCombatantInput): ShipCombat
     ["RIM-67", input.loadout?.["RIM-67"] ?? input.definition.ammo.rim67],
     ["SM-2MR", input.loadout?.["SM-2MR"] ?? input.definition.ammo.sm2mr],
     ["SM-2ER", input.loadout?.["SM-2ER"] ?? input.definition.ammo.sm2er],
+    ["RIM-165", input.loadout?.["RIM-165"] ?? input.definition.ammo.rim165 ?? 0],
   ]);
   const emconMode = input.definition.defaultEmconMode ?? "active";
   const emconActive = emconMode === "active";

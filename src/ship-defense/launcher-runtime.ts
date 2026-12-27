@@ -54,6 +54,7 @@ export type Mk10RuntimeDependencies = {
     origin: THREE.Vector3,
     direction: THREE.Vector3,
   ) => Interceptor | null;
+  launchEffect?: (origin: THREE.Vector3, direction: THREE.Vector3, kind?: "mk10-rail" | "mk41-vls") => void;
   log: (message: string) => void;
 };
 
@@ -150,6 +151,7 @@ export function updateMk10LauncherRuntime(deps: Mk10RuntimeDependencies): void {
           abortMk10Task(launcher, launcher.pending, deps, "TASK CANCEL / TARGET LOST");
           continue;
         }
+        deps.launchEffect?.(origin, direction, "mk10-rail");
         launcher.pending = null;
         launcher.phase = "firing";
         launcher.phaseSince = deps.elapsed;
@@ -179,8 +181,8 @@ export function updateMk10LauncherRuntime(deps: Mk10RuntimeDependencies): void {
         (launcher as { reloadProgress?: number }).reloadProgress = 0;
         const round = launcher.rounds[launcher.reloadRail];
         const home = round.userData.homePosition as THREE.Vector3;
-        round.position.copy(home).add(new THREE.Vector3(-5.2, -0.12, 0));
-        round.scale.copy(round.userData.homeScale as THREE.Vector3).multiplyScalar(0.72);
+        round.position.copy(home).add(new THREE.Vector3(-2.1, -0.1, 0));
+        round.scale.copy(round.userData.homeScale as THREE.Vector3).multiplyScalar(0.84);
         round.visible = true;
         deps.log(`${deps.config.displayName} ${launcher.name} LOADING / RAIL ${launcher.reloadRail + 1}`);
       }
@@ -196,8 +198,8 @@ export function updateMk10LauncherRuntime(deps: Mk10RuntimeDependencies): void {
       const progress = Math.min(1, prevProgress + deps.dt * reloadRate);
       (launcher as { reloadProgress?: number }).reloadProgress = progress;
       const t = THREE.MathUtils.smoothstep(progress, 0, 1);
-      round.position.lerpVectors(home.clone().add(new THREE.Vector3(-5.2, -0.12, 0)), home, t);
-      round.scale.copy(round.userData.homeScale as THREE.Vector3).multiplyScalar(THREE.MathUtils.lerp(0.72, 1, t));
+      round.position.lerpVectors(home.clone().add(new THREE.Vector3(-2.1, -0.1, 0)), home, t);
+      round.scale.copy(round.userData.homeScale as THREE.Vector3).multiplyScalar(THREE.MathUtils.lerp(0.84, 1, t));
       if (progress >= 1) {
         round.position.copy(home);
         round.scale.copy(round.userData.homeScale as THREE.Vector3);
@@ -492,7 +494,9 @@ export function updateVlsRuntime(deps: VlsRuntimeDependencies): void {
       deps.log(`MK 41 ${cell.bank} CASUALTY / CELL ${cell.index + 1} ABORT / ROUND TRAPPED`);
     }
     if (cell.phase === "opening") {
-      cell.lid.rotation.z = moveToward(cell.lid.rotation.z, Math.PI * 0.52, deps.dt * 4.8);
+      if (!cell.lid.userData.damageBlown) {
+        cell.lid.rotation.z = moveToward(cell.lid.rotation.z, Math.PI * 0.52, deps.dt * 4.8);
+      }
       if (
         cell.lid.rotation.z >= Math.PI * 0.5 &&
         cell.pending &&
@@ -536,6 +540,10 @@ export function updateVlsRuntime(deps: VlsRuntimeDependencies): void {
       cell.phase = "closing";
       cell.phaseSince = deps.elapsed;
     } else if (cell.phase === "closing") {
+      if (cell.lid.userData.damageBlown) {
+        cell.phase = cell.closeTo;
+        continue;
+      }
       cell.lid.rotation.z = moveToward(cell.lid.rotation.z, 0, deps.dt * 3.6);
       if (cell.lid.rotation.z <= 0.01) {
         cell.lid.rotation.z = 0;

@@ -3,6 +3,7 @@ import { createPlatformModelSlots } from "../../../platforms/model-slots";
 import { registerAssetDetailLod } from "../../../visual/asset-detail-lod";
 import { getShipDetailProfile, type ShipModelQuality } from "../../ship-detail-config";
 import { registerShipDamageRig } from "../../naval-detail-kit";
+import { getSoftExhaustTexture } from "../../../visual/launch-effects";
 import {
   MOSKVA_LEGACY_STATIONS,
   buildMoskvaHullGroup,
@@ -21,6 +22,28 @@ export function createMoskvaModel(options?: { quality?: ShipModelQuality }): THR
   const hullBuilt = buildMoskvaHullGroup(mats, profile);
   const superBuilt = buildMoskvaSuperstructureAndMasts(mats, profile);
   const weaponsBuilt = buildMoskvaWeaponsAndFittings(mats, profile, slots);
+
+  // Soft alpha-feathered Soviet gas-turbine exhaust billboards aligned to twin swept-back funnels
+  const funnelOrigins = [
+    new THREE.Vector3(-0.6, 9.55, 0),
+    new THREE.Vector3(-5.8, 9.55, 0),
+  ];
+  const smokePuffs: THREE.Mesh[] = [];
+  const exhaustTex = getSoftExhaustTexture();
+  for (let i = 0; i < 10; i++) {
+    const puffMat = new THREE.MeshBasicMaterial({
+      map: exhaustTex,
+      color: 0xcad2d8,
+      transparent: true,
+      opacity: 0.08,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 1.75), puffMat);
+    p.position.copy(funnelOrigins[i % funnelOrigins.length]);
+    smokePuffs.push(p);
+    ship.add(p);
+  }
 
   const lowDetail = new THREE.Group();
   lowDetail.name = "MoskvaLowDetail";
@@ -68,6 +91,10 @@ export function createMoskvaModel(options?: { quality?: ShipModelQuality }): THR
   ship.userData.highDetail = highDetail;
   ship.userData.mediumDetail = mediumDetail;
   ship.userData.lowDetail = lowDetail;
+  ship.userData.smokePuffs = smokePuffs;
+  ship.userData.funnelOrigins = funnelOrigins;
+  ship.userData.topSteer = superBuilt.topSteer;
+  ship.userData.topPair = superBuilt.topPair;
   ship.userData.detail = [superBuilt.forwardMast, superBuilt.aftMast, superBuilt.topDome, weaponsBuilt.group];
 
   registerShipDamageRig(ship, {

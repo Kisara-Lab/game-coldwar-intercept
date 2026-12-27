@@ -21,6 +21,10 @@ page.on("pageerror", (error) => errors.push(error.message));
 await page.goto(process.env.APP_URL ?? "http://127.0.0.1:5173/", {
   waitUntil: "networkidle",
 });
+const advToggle = page.locator("#sbAdvancedToggle");
+if ((await advToggle.count()) && (await advToggle.getAttribute("aria-expanded")) !== "true") {
+  await advToggle.click();
+}
 const selects = page.locator("select");
 let selected = false;
 for (let index = 0; index < (await selects.count()); index++) {

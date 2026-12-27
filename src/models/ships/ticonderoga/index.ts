@@ -2,6 +2,7 @@ import * as THREE from "three";
 import type { ShipDefinition } from "../../../ship-types";
 import { getShipDetailProfile, type ShipModelQuality } from "../../ship-detail-config";
 import { registerShipDamageRig } from "../../naval-detail-kit";
+import { getSoftExhaustTexture } from "../../../visual/launch-effects";
 import {
   MODEL_METERS_PER_UNIT,
   TICONDEROGA_LEGACY_STATIONS,
@@ -25,12 +26,28 @@ export function buildTiconderoga(options?: { quality?: ShipModelQuality }): THRE
   const superBuilt = buildTiconderogaSuperstructureAndMasts(mats, profile);
   const weaponsBuilt = buildTiconderogaWeaponsAndFittings(mats, profile);
 
-  // Subtle exhaust puffs
+  // Soft alpha-feathered gas-turbine exhaust billboards aligned to BOTH real funnel uptakes (zero low-poly spheres!)
+  const funnelOrigins = [
+    new THREE.Vector3(longitudinal(-0.2), 9.45, 0),
+    new THREE.Vector3(longitudinal(-8.6), 11.2, 0),
+  ];
+  const srbocOrigins = [
+    new THREE.Vector3(longitudinal(-2.8), 5.65, 2.45),
+    new THREE.Vector3(longitudinal(-2.8), 5.65, -2.45),
+  ];
   const smokePuffs: THREE.Mesh[] = [];
-  const puffMat = new THREE.MeshBasicMaterial({ color: 0xc8d4de, transparent: true, opacity: 0.08, depthWrite: false });
-  for (let i = 0; i < 9; i++) {
-    const p = new THREE.Mesh(new THREE.SphereGeometry(0.38 + (i % 3) * 0.14, 8, 6), puffMat);
-    p.position.set(longitudinal(-0.2), 10.5, 0);
+  const exhaustTex = getSoftExhaustTexture();
+  for (let i = 0; i < 10; i++) {
+    const puffMat = new THREE.MeshBasicMaterial({
+      map: exhaustTex,
+      color: 0xd6dee4,
+      transparent: true,
+      opacity: 0.075,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const p = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.6), puffMat);
+    p.position.copy(funnelOrigins[i % funnelOrigins.length]);
     smokePuffs.push(p);
     ship.add(p);
   }
@@ -93,6 +110,8 @@ export function buildTiconderoga(options?: { quality?: ShipModelQuality }): THRE
     mediumDetail,
     lowDetail,
     smokePuffs,
+    funnelOrigins,
+    srbocOrigins,
     hangarDoors: superBuilt.hangarDoors,
     flag: superBuilt.flag,
     hullMat: mats.hullMat,

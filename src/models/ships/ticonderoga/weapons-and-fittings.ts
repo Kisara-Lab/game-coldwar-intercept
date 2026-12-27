@@ -205,11 +205,13 @@ function buildMk141(mats: TiconderogaMaterials, profile: ShipDetailProfile, pref
   return g;
 }
 
+export type TiconderogaVlsCell = VlsCell & { bank: "FWD" | "AFT" };
+
 export interface TiconderogaWeaponsResult {
   group: THREE.Group;
   forwardVls: THREE.Group;
   aftVls: THREE.Group;
-  vlsCells: VlsCell[];
+  vlsCells: TiconderogaVlsCell[];
   directors: THREE.Group[];
   foreGun: THREE.Group;
   aftGun: THREE.Group;
@@ -232,9 +234,9 @@ export function buildTiconderogaWeaponsAndFittings(
   const aftVls = buildMk41Well(8, 8, 0.66, mats, profile, [27, 28, 35]);
   aftVls.position.set(longitudinal(-25.2), 2.84, 0);
   group.add(forwardVls, aftVls);
-  const vlsCells: VlsCell[] = [
-    ...(forwardVls.userData.cells as VlsCell[]),
-    ...(aftVls.userData.cells as VlsCell[]),
+  const vlsCells: TiconderogaVlsCell[] = [
+    ...(forwardVls.userData.cells as VlsCell[]).map((cell) => ({ ...cell, bank: "FWD" as const })),
+    ...(aftVls.userData.cells as VlsCell[]).map((cell) => ({ ...cell, bank: "AFT" as const })),
   ];
 
   // 2x crisp angular wedge Mk 45 5"/54 turrets

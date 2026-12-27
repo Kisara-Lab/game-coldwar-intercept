@@ -1408,6 +1408,7 @@ export function attachShipDamageController(
         for (const c of entry.cellEntries) {
           const blown = c.rank < blownCount;
           c.pit.visible = blown;
+          c.lid.userData.damageBlown = blown;
           if (!blown) {
             c.lid.position.copy(c.savedPos);
             c.lid.rotation.copy(c.savedRot);
@@ -1658,6 +1659,7 @@ export function attachShipDamageController(
       if (c.light) { c.light.visible = false; c.light.intensity = 0; }
       for (const ce of c.cellEntries) {
         ce.pit.visible = false;
+        ce.lid.userData.damageBlown = false;
         ce.lid.position.copy(ce.savedPos);
         ce.lid.rotation.copy(ce.savedRot);
         ce.lid.visible = ce.savedVis;

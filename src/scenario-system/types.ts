@@ -31,6 +31,10 @@ export interface ScenarioEnvironmentConfig {
   auroraControlled?: boolean;
   coastBackdropId?: string;
   timeOfDay?: string;
+  /** Optional starting hour in [0, 24] for the 24h dynamic time-of-day system. */
+  startHour?: number;
+  /** Optional time progression multiplier (0, 1, 60, or 360). */
+  timeFlowRate?: 0 | 1 | 60 | 360;
 }
 
 export interface ScenarioShipDefinition {

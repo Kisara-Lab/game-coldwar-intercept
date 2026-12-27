@@ -26,15 +26,13 @@ export function buildLongBeach(color = 0x6c7983, scale = 1, options?: { quality?
   const superBuilt = buildLongBeachSuperstructureAndMasts(mats, profile);
   const weaponsBuilt = buildLongBeachWeaponsAndFittings(mats, profile);
 
-  // Subtle vent heat-haze puffs (kept invisible in gallery, animated in live sim)
+  // Nuclear cruiser — no smoky fossil-fuel funnel puffs!
   const smokePuffs: THREE.Mesh[] = [];
-  const puffMat = new THREE.MeshBasicMaterial({ color: 0xd0dce4, transparent: true, opacity: 0.08, depthWrite: false });
-  for (let i = 0; i < 9; i++) {
-    const p = new THREE.Mesh(new THREE.SphereGeometry(0.42 + (i % 3) * 0.14, 8, 6), puffMat);
-    p.position.set(-4.2, 11.2, 0);
-    smokePuffs.push(p);
-    g.add(p);
-  }
+  const funnelOrigins: THREE.Vector3[] = [];
+  const srbocOrigins = [
+    new THREE.Vector3(-4.5, 6.2, 2.3),
+    new THREE.Vector3(-4.5, 6.2, -2.3),
+  ];
 
   // Navigation lights & EW pulse ring
   const navPort = new THREE.PointLight(0xff2c2c, 0.8, 12);
@@ -95,6 +93,8 @@ export function buildLongBeach(color = 0x6c7983, scale = 1, options?: { quality?
     mediumDetail,
     lowDetail,
     smokePuffs,
+    funnelOrigins,
+    srbocOrigins,
     flag: superBuilt.flag,
     hullMat: mats.hullMat,
     hullMaterial: mats.hullMat,

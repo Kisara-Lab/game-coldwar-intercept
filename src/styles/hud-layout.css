@@ -31,6 +31,8 @@
 .masthead {
   grid-row: 1;
   grid-column: 1 / -1;
+  position: relative;
+  z-index: 5;
   pointer-events: auto;
   display: flex;
   flex-wrap: wrap;
@@ -123,9 +125,75 @@
 
 .masthead-flow {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 6px;
+}
+
+.masthead-more-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.masthead-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  min-width: 224px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: rgba(6, 17, 25, 0.95);
+  backdrop-filter: blur(14px);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.65);
+  z-index: 20;
+}
+
+.masthead-more-menu[hidden] {
+  display: none !important;
+}
+
+.masthead-more-menu .hud-btn,
+.masthead-more-menu a {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  text-align: left;
+  text-decoration: none;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-primary);
+  font: 600 11px / 1.25 var(--font-mono);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+
+.masthead-more-menu .hud-btn:hover,
+.masthead-more-menu a:hover {
+  border-color: rgba(98, 203, 196, 0.4);
+  background: rgba(18, 60, 72, 0.78);
+  color: #ffffff;
+}
+
+.masthead-more-menu .hud-btn.danger {
+  color: #ffd0c9;
+}
+
+.masthead-more-menu .hud-btn.danger:hover {
+  border-color: var(--accent-red);
+  background: rgba(90, 24, 20, 0.85);
+}
+
+.masthead-more-divider {
+  border: 0;
+  border-top: 1px solid rgba(98, 203, 196, 0.16);
+  margin: 4px 2px;
 }
 
 .masthead-utils {

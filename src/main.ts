@@ -107,6 +107,7 @@ import { initializeNativeWebGpuUltra, type NativeWebGpuUltraResources } from "./
 import { createNativeWebGpuPostPipeline, resolveInitialSsgi, resolveInitialUpscaler, tagOpaqueHullLayers, type NativeWebGpuPostPipeline } from "./visual/webgpu-postprocessing";
 import { createWebGpuTileShadowController, resolveInitialTileShadow, type WebGpuTileShadowController } from "./visual/webgpu-tile-shadow";
 import { attachShipDamageController, type ShipDamageController, type ShipDamagePreset } from "./visual/ship-damage-system";
+import { createLaunchEffectsManager, type LaunchEffectKind } from "./visual/launch-effects";
 import { ClusterMunitionRuntime } from "./visual/cluster-munition-runtime";
 import { createSpeculativeWeaponsRuntime } from "./visual/speculative-weapons-runtime";
 import { bootstrapRenderer, showRendererReloadPrompt, type NativeUltraStatus } from "./visual/render-backend";
@@ -669,8 +670,10 @@ scene.add(defender);
 const damagePreviewParam = new URLSearchParams(location.search).get("damagePreview") as ShipDamagePreset | null;
 const todSearchParams = new URLSearchParams(location.search);
 const timeCycleDemoMode = todSearchParams.get("timeCycleDemo") === "1";
-const requestedTodHour = Number(todSearchParams.get("timeOfDayHour"));
-const requestedTodFlow = Number(todSearchParams.get("timeFlowRate"));
+const rawTodHour = todSearchParams.get("timeOfDayHour");
+const rawTodFlow = todSearchParams.get("timeFlowRate");
+const requestedTodHour = rawTodHour !== null && rawTodHour.trim() !== "" ? Number(rawTodHour) : Number.NaN;
+const requestedTodFlow = rawTodFlow !== null && rawTodFlow.trim() !== "" ? Number(rawTodFlow) : Number.NaN;
 const validFlowRates: readonly TimeFlowRate[] = [0, 1, 60, 360];
 const initialTodFlowRate: TimeFlowRate = timeCycleDemoMode
   ? 0
@@ -697,7 +700,7 @@ let dynamicIblActive = false;
 const todBar = document.createElement("div");
 todBar.id = "todBar";
 todBar.style.cssText =
-  "position:fixed;top:96px;left:50%;transform:translateX(-50%);z-index:42;display:flex;align-items:center;flex-wrap:nowrap;white-space:nowrap;gap:4px;padding:4px 7px;border-radius:6px;background:rgba(7,18,28,0.82);border:1px solid rgba(98,175,208,0.38);backdrop-filter:blur(6px);font:600 10px/1 'JetBrains Mono',ui-monospace,monospace;color:#d6eef5;letter-spacing:0.03em;box-shadow:0 4px 16px rgba(0,0,0,0.32);max-width:calc(100vw - 24px);";
+  "position:fixed;top:96px;left:50%;transform:translateX(-50%);z-index:9;display:flex;align-items:center;flex-wrap:nowrap;white-space:nowrap;gap:4px;padding:4px 7px;border-radius:6px;background:rgba(7,18,28,0.82);border:1px solid rgba(98,175,208,0.38);backdrop-filter:blur(6px);font:600 10px/1 'JetBrains Mono',ui-monospace,monospace;color:#d6eef5;letter-spacing:0.03em;box-shadow:0 4px 16px rgba(0,0,0,0.32);max-width:calc(100vw - 24px);";
 todBar.innerHTML = `<span id="todClock" style="min-width:34px;color:#ffd88a;">${formatHourClock(initialTodHour)}</span><span id="todPhase" style="padding:2px 5px;border-radius:4px;background:rgba(66,140,180,0.28);color:#9ee0ff;min-width:48px;text-align:center;">GOLDEN</span><input id="todSlider" type="range" min="0" max="24" step="0.05" value="${initialTodHour}" style="width:76px;accent-color:#68c8ff;cursor:pointer;" /><button id="todFlowBtn" type="button" style="background:rgba(20,54,74,0.85);border:1px solid rgba(98,175,208,0.45);color:#cfeef8;border-radius:4px;padding:3px 5px;white-space:nowrap;cursor:pointer;font:inherit;">FLOW: ${initialTodFlowRate}X</button><button id="todSearchlightBtn" type="button" style="background:rgba(15,38,54,0.85);border:1px solid rgba(98,175,208,0.45);color:#b7dde8;border-radius:4px;padding:3px 5px;white-space:nowrap;cursor:pointer;font:inherit;">BEAM: OFF</button>${TIME_OF_DAY_PRESETS.map((p) => `<button type="button" class="tod-preset-btn" data-hour="${p.hour}" title="${p.label}" style="background:rgba(15,38,54,0.8);border:1px solid rgba(82,145,178,0.35);color:#b7dde8;border-radius:4px;padding:3px 4px;white-space:nowrap;cursor:pointer;font:inherit;font-size:9px;">${p.shortLabel}</button>`).join("")}`;
 const todHost = document.querySelector("#app") ?? document.body;
 todHost.appendChild(todBar);
@@ -956,6 +959,19 @@ todBar.querySelectorAll<HTMLButtonElement>(".tod-preset-btn").forEach((btn) => {
 };
 
 let enemyPlatformDamageController: ShipDamageController | null = null;
+const launchEffects = createLaunchEffectsManager(scene, {
+  onEmitGpuParticles: (worldPos, kind, count, energy) => {
+    if (gpuParticlesEnabled) {
+      webGpuUltraResult?.particles?.emit({
+        kind,
+        position: worldPos,
+        count,
+        energy,
+        seed: elapsed * 37.3 + worldPos.x * 0.23,
+      });
+    }
+  },
+});
 const makeDefenderDamageController = (shipModel: THREE.Group) =>
   attachShipDamageController(shipModel, {
     scene,
@@ -1002,7 +1018,14 @@ const clusterMunitionRuntime = new ClusterMunitionRuntime({
   canCiwsFire: () => ciwsEnabled && ciwsRounds > 0 && (subsystems.ciws?.health ?? 100) > 5,
   onCiwsFire: (targetPos) => {
     ciwsRounds = Math.max(0, ciwsRounds - 30);
-    createCiwsTracer(scene, targetPos, defender.position.clone().add(new THREE.Vector3(4, 10, 0)), 140, {
+    const mount = defender.getObjectByName("ciwsFore") ?? defender.getObjectByName("ciwsAft");
+    const muzzle = mount
+      ? mount.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, 0.95, 0))
+      : defender.position.clone().add(new THREE.Vector3(2, 6.2, 0));
+    if (mount) {
+      aimLocal(mount, targetPos, 0.08, THREE.MathUtils.degToRad(90), THREE.MathUtils.degToRad(65));
+    }
+    createCiwsTracer(scene, targetPos, muzzle, 140, {
       color: 0xffe48a,
       streaks: 6,
       spread: 1.8,
@@ -1145,8 +1168,8 @@ function makeMk10State(
   };
 }
 let mk10Launchers: Mk10LauncherState[] = [
-    makeMk10State("AFT", defender.userData.launcher, Math.PI),
-    makeMk10State("FORWARD", defender.userData.forwardLauncher, Math.PI),
+    makeMk10State("AFT", defender.userData.launcher, 0),
+    makeMk10State("FORWARD", defender.userData.forwardLauncher, 0),
   ],
   vlsCells: VlsCellState[] = [];
 const vlsBanks: Record<"FWD" | "AFT", VlsBankState> = {
@@ -2047,6 +2070,7 @@ function updateMk10Launchers(dt: number) {
         origin,
         direction,
       ),
+    launchEffect: (origin, direction, kind) => createVlsLaunchEffect(origin, direction, kind ?? "mk10-rail"),
     log,
   });
 }
@@ -2088,53 +2112,19 @@ function configureVlsLoadout(requestedMr: number, requestedEr: number, requested
 function resetVlsCells() {
   resetVlsRuntime(vlsCells, vlsBanks);
 }
+let launchEffectCount = 0;
 function createVlsLaunchEffect(
   origin: THREE.Vector3,
   departureDirection?: THREE.Vector3,
+  kind: LaunchEffectKind = "mk41-vls",
 ) {
-  const group = new THREE.Group(),
-    flame = new THREE.Mesh(
-      new THREE.ConeGeometry(0.55, 4.8, 12, 1, true),
-      new THREE.MeshBasicMaterial({
-        color: 0xffd36a,
-        transparent: true,
-        opacity: 0.9,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-      }),
-    ),
-    light = new THREE.PointLight(0xff9b45, 13, 55),
-    smoke: THREE.Mesh[] = [];
-  flame.rotation.z = Math.PI;
-  flame.position.y = 2.15;
-  light.position.y = 1.2;
-  group.add(flame, light);
-  for (let n = 0; n < 12; n++) {
-    const puff = new THREE.Mesh(
-      new THREE.SphereGeometry(0.5, 7, 5),
-      new THREE.MeshBasicMaterial({
-        color: 0xb7c0bd,
-        transparent: true,
-        opacity: 0.3,
-        depthWrite: false,
-      }),
-    );
-    puff.position.set(
-      Math.sin(n * 2.4) * 0.35,
-      0.1 + n * 0.08,
-      Math.cos(n * 1.7) * 0.35,
-    );
-    smoke.push(puff);
-    group.add(puff);
-  }
-  group.position.copy(origin);
-  if (departureDirection && departureDirection.lengthSq() > 0)
-    group.quaternion.setFromUnitVectors(
-      new THREE.Vector3(0, -1, 0),
-      departureDirection.clone().normalize().negate(),
-    );
-  scene.add(group);
-  vlsLaunchEffects.push({ group, flame, smoke, light, age: 0 });
+  launchEffectCount++;
+  telemetryBridge.set("launchEffectsSpawned", String(launchEffectCount));
+  launchEffects.spawn({
+    kind,
+    origin,
+    direction: departureDirection,
+  });
 }
 function disposeObject3D(root: THREE.Object3D | null | undefined) {
   if (!root) return;
@@ -2160,37 +2150,7 @@ function retireInterceptor(interceptor: Interceptor) {
   disposeObject3D(interceptor.guidancePath);
 }
 function updateVlsLaunchEffects(dt: number) {
-  for (let index = vlsLaunchEffects.length - 1; index >= 0; index--) {
-    const effect = vlsLaunchEffects[index];
-    effect.age += dt;
-    const age = effect.age;
-    effect.flame.scale.set(
-      0.8 + Math.sin(age * 35) * 0.12,
-      Math.max(0.15, 1 - age * 0.55),
-      0.8 + Math.sin(age * 31) * 0.12,
-    );
-    (effect.flame.material as THREE.MeshBasicMaterial).opacity = Math.max(
-      0,
-      0.9 - age * 0.32,
-    );
-    effect.light.intensity = Math.max(0, 13 - age * 5.5);
-    effect.smoke.forEach((puff, n) => {
-      const spread = age * (1.1 + n * 0.045);
-      puff.position.x = Math.sin(n * 2.4) * spread;
-      puff.position.z = Math.cos(n * 1.7) * spread;
-      puff.position.y = 0.2 + age * (1.05 + n * 0.06);
-      puff.scale.setScalar(0.45 + age * (1.6 + n * 0.04));
-      (puff.material as THREE.MeshBasicMaterial).opacity = Math.max(
-        0,
-        0.28 - age * 0.05,
-      );
-    });
-    if (age > 5.5) {
-      scene.remove(effect.group);
-      disposeObject3D(effect.group);
-      vlsLaunchEffects.splice(index, 1);
-    }
-  }
+  launchEffects.update(dt);
 }
 function updateVlsCells(dt: number) {
   if (activeShip.launcher.kind !== "mk41") return;
@@ -2421,7 +2381,11 @@ function deployShipChaffAt(threatPosition: THREE.Vector3) {
       .normalize(),
     offset = new THREE.Vector3(-relative.z, 0, relative.x).multiplyScalar(22),
     side = srbocRounds % 2 === 0 ? 1 : -1,
-    start = defender.localToWorld(new THREE.Vector3(0, 8, side * 4.8)),
+    srbocOrigins = (defender.userData.srbocOrigins as THREE.Vector3[] | undefined) ?? [],
+    podLocal = srbocOrigins.length
+      ? srbocOrigins[srbocRounds % srbocOrigins.length].clone()
+      : new THREE.Vector3(-2.5, 5.8, side * 2.5),
+    start = defender.localToWorld(podLocal),
     burst = defender.position
       .clone()
       .add(offset)
@@ -2742,8 +2706,8 @@ function configureShip(shipClass: ShipClass) {
   mk10Launchers =
     activeShip.launcher.kind === "mk10"
       ? [
-          makeMk10State("AFT", defender.userData.launcher, Math.PI),
-          makeMk10State("FORWARD", defender.userData.forwardLauncher, Math.PI),
+          makeMk10State("AFT", defender.userData.launcher, 0),
+          makeMk10State("FORWARD", defender.userData.forwardLauncher, 0),
         ]
       : [];
   vlsCells =
@@ -3364,6 +3328,11 @@ resultPanel.style.display = "none";
 document.body.appendChild(resultPanel);
 
 let placementMode: false | "enemy" | "ship" = false;
+type LobbyModeId = "standard" | "blackout" | "fleet" | "pure-air";
+let lobbyActive = false;
+let activeLobbyMode: LobbyModeId = "standard";
+let syncLobbyUiFromControls: (() => void) | null = null;
+let refreshLobbyLanguage: (() => void) | null = null;
 const sandbox = document.createElement("div");
 sandbox.className = "sandbox-panel";
 const threatOptions = THREAT_DEFINITIONS.map(
@@ -3389,12 +3358,31 @@ const defaultThreatPreset = getThreatDefinition(DEFAULT_THREAT_ID).preset;
   -defaultThreatPreset.range,
 );
 document.body.appendChild(sandbox);
+function setLobbyActive(active: boolean) {
+  lobbyActive = active;
+  document.body.classList.toggle("lobby-active", active);
+  if (active) {
+    sandbox.style.display = "flex";
+    syncLobbyUiFromControls?.();
+  } else {
+    document.body.classList.remove("lobby-scenic-peek", "lobby-radar-pick");
+    const toolsMenu = document.querySelector("#lobbyToolsMenu") as HTMLElement | null;
+    const toolsBtn = document.querySelector("#lobbyToolsBtn") as HTMLButtonElement | null;
+    if (toolsMenu) toolsMenu.hidden = true;
+    if (toolsBtn) toolsBtn.setAttribute("aria-expanded", "false");
+    const peekBtn = document.querySelector("#lobbyScenicPeekBtn") as HTMLButtonElement | null;
+    if (peekBtn) peekBtn.dataset.active = "false";
+    sandbox.style.display = "none";
+    requestAnimationFrame(positionTodBarBelowMasthead);
+  }
+}
 running = false;
 missiles.forEach((m) => {
   m.mesh.visible = false;
   m.path.visible = false;
 });
 sandbox.className = "sandbox-panel";
+setLobbyActive(true);
 modalManager.open({
   id: "sandbox",
   element: sandbox,
@@ -3403,7 +3391,7 @@ modalManager.open({
   restoreFocus: false,
   onClose: () => {
     modalManager.close("sandbox");
-    sandbox.style.display = "none";
+    setLobbyActive(false);
   },
   closeOnEscape: () => elapsed > 0,
 });
@@ -3541,16 +3529,9 @@ function getEpicRiskCopy(isZh: boolean, warnings: readonly string[]) {
 
 const sbEpicRiskBox = document.createElement("div");
 sbEpicRiskBox.id = "sbWebGpuEpicRiskBox";
-sbEpicRiskBox.style.cssText = [
-  "margin:4px 0 8px",
-  "padding:8px 10px",
-  "border:1px solid rgba(255,210,122,0.58)",
-  "background:rgba(38,26,8,0.68)",
-  "color:#ffe6b3",
-  "font:11px/1.45 'IBM Plex Mono',monospace",
-].join(";");
+sbEpicRiskBox.className = "lobby-epic-risk-box";
 sbEpicRiskBox.hidden = !(isEpicObservatory || bootedRenderer.epicRiskGatePending);
-sbEpicRiskBox.innerHTML = `<div id="sbWebGpuEpicRiskText" style="margin-bottom:6px"></div><label class="sandbox-toggle" style="margin:0;color:#fff2d1"><input id="sbWebGpuEpicAcceptRisk" type="checkbox"> <span id="sbWebGpuEpicAcceptLabel"></span></label>`;
+sbEpicRiskBox.innerHTML = `<div id="sbWebGpuEpicRiskText"></div><label class="sandbox-toggle"><input id="sbWebGpuEpicAcceptRisk" type="checkbox"> <span id="sbWebGpuEpicAcceptLabel"></span></label>`;
 sandbox.insertBefore(sbEpicRiskBox, sandbox.querySelector("#sbStart"));
 const sbEpicRiskText = sbEpicRiskBox.querySelector("#sbWebGpuEpicRiskText") as HTMLDivElement;
 const sbEpicAcceptRiskInput = sbEpicRiskBox.querySelector("#sbWebGpuEpicAcceptRisk") as HTMLInputElement;
@@ -3669,6 +3650,7 @@ function updateWebGpuUltraStatus() {
   telemetryBridge.set("webGpuUltraHiZLevels", nativeActive ? String(webGpuUltraResult?.hiz.levels ?? 0) : "0");
   telemetryBridge.set("webGpuUltraHiZConsumers", nativeActive ? String(nativePostPipeline?.hizConsumersCount ?? 0) : "0");
   telemetryBridge.flush(performance.now(), true);
+  syncLobbyUiFromControls?.();
 }
 
 async function configureWebGpuUltra(requested: boolean, epic = false) {
@@ -3994,6 +3976,7 @@ sandbox.insertBefore(pickPlacement, sandbox.querySelector("#sbStart"));
 pickPlacement.onclick = () => {
   placementMode = "enemy";
   pickPlacement.textContent = "CLICK TACTICAL RADAR...";
+  if (lobbyActive) document.body.classList.add("lobby-radar-pick");
 };
 const pickShip = document.createElement("button");
 pickShip.id = "pickShip";
@@ -4003,6 +3986,7 @@ sandbox.insertBefore(pickShip, sandbox.querySelector("#sbStart"));
 pickShip.onclick = () => {
   placementMode = "ship";
   pickShip.textContent = "CLICK TACTICAL RADAR...";
+  if (lobbyActive) document.body.classList.add("lobby-radar-pick");
 };
 const patternWrap = document.createElement("label");
 patternWrap.innerHTML =
@@ -4033,7 +4017,6 @@ for (const [label, id, value] of [
   field.appendChild(input);
   sandboxGrid.appendChild(field);
 }
-sandbox.style.height = "640px";
 const shipField = document.createElement("label"),
   shipOptions = SHIP_CATALOG.map(
     (ship) =>
@@ -4207,7 +4190,6 @@ for (const [label, id, value, max] of [
   field.appendChild(input);
   sandboxGrid.appendChild(field);
 }
-sandbox.style.height = "810px";
 const channelField = document.createElement("label");
 channelField.textContent = "SAM FIRE CHANNELS";
 const channelInput = document.createElement("input");
@@ -4273,10 +4255,6 @@ for (const [label, id, value, max] of [
   field.appendChild(input);
   sandboxGrid.appendChild(field);
 }
-sandbox.style.height = "950px";
-sandbox.style.maxHeight = "calc(100vh - 48px)";
-sandbox.style.overflowY = "auto";
-sandbox.style.boxSizing = "border-box";
 const presets = document.createElement("div");
 presets.style.cssText =
   "display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:12px";
@@ -4347,6 +4325,541 @@ scenarioIo.className = "scenario-io-controls";
 scenarioIo.innerHTML = '<button type="button" data-import>IMPORT SCENARIO JSON</button><button type="button" data-copy>COPY BUILT-IN</button><button type="button" data-export>EXPORT SCENARIO JSON</button><button type="button" data-editor>SCENARIO EDITOR</button><input type="file" accept="application/json,.json" hidden>';
 sandbox.insertBefore(scenarioIo, scenarioField.nextSibling);
 const scenarioFileInput = scenarioIo.querySelector("input") as HTMLInputElement;
+
+// Assemble immersive left-docked Mission Lobby + expandable 4-tab Advanced Sandbox drawer
+const lobbyHeader = sandbox.querySelector(".sandbox-header") as HTMLElement;
+const lobbyStartBtn = sandbox.querySelector("#sbStart") as HTMLButtonElement;
+const lobbyHeaderTop = document.createElement("div");
+lobbyHeaderTop.className = "lobby-header-top";
+const lobbyKicker = lobbyHeader.querySelector(".sandbox-kicker") as HTMLElement;
+const lobbyTierBadge = document.createElement("span");
+lobbyTierBadge.id = "lobbyTierBadge";
+lobbyTierBadge.className = "lobby-tier-badge";
+lobbyHeaderTop.append(lobbyKicker, lobbyTierBadge);
+const lobbyTitle = lobbyHeader.querySelector("h2") as HTMLElement;
+const lobbySubtitle = document.createElement("p");
+lobbySubtitle.className = "lobby-subtitle";
+lobbyHeader.replaceChildren(lobbyHeaderTop, lobbyTitle, lobbySubtitle);
+
+const lobbyPrimaryCard = document.createElement("section");
+lobbyPrimaryCard.className = "lobby-primary-card";
+const lobbyCardBody = document.createElement("div");
+lobbyCardBody.className = "lobby-card-body";
+const lobbyCardFooter = document.createElement("div");
+lobbyCardFooter.className = "lobby-card-footer";
+
+const modeSection = document.createElement("div");
+modeSection.className = "lobby-section";
+const modeSectionLabel = document.createElement("div");
+modeSectionLabel.className = "lobby-section-label";
+const modeGrid = document.createElement("div");
+modeGrid.className = "lobby-mode-grid";
+const LOBBY_MODES = [
+  { id: "standard" as const },
+  { id: "blackout" as const },
+  { id: "fleet" as const },
+  { id: "pure-air" as const },
+];
+const modeCardEls = new Map<LobbyModeId, HTMLButtonElement>();
+for (const mode of LOBBY_MODES) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "lobby-mode-card";
+  btn.dataset.mode = mode.id;
+  btn.innerHTML = `<span class="lobby-mode-tag"></span><strong></strong><small></small>`;
+  btn.addEventListener("click", () => {
+    activeLobbyMode = mode.id;
+    if (mode.id === "standard") {
+      pureAirCombatStart = false;
+      scenarioInput.value = "sandbox-custom";
+      applyScenarioToSandbox(null);
+      platformSelect.value = ENEMY_PLATFORM_DEFINITIONS[0]?.id ?? "AIRBORNE";
+      syncPlatformThreatOptions();
+      (sandbox.querySelector("#sbCount") as HTMLInputElement).value = String(defaultThreatPreset.count);
+      (sandbox.querySelector("#sbInterval") as HTMLInputElement).value = String(defaultThreatPreset.interval);
+      (sandbox.querySelector("#sbSpread") as HTMLInputElement).value = String(defaultThreatPreset.spread);
+      fleetScenarioInput.checked = false;
+      fleetModeEnabled = false;
+      airScenarioInput.checked = true;
+      rebuildFleetIntegration();
+    } else if (mode.id === "blackout") {
+      pureAirCombatStart = false;
+      scenarioInput.value = "full-spectrum-blackout";
+      scenarioInput.dispatchEvent(new Event("change"));
+    } else if (mode.id === "fleet") {
+      pureAirCombatStart = false;
+      scenarioInput.value = "sandbox-custom";
+      applyScenarioToSandbox(null);
+      (sandbox.querySelector("#sbCount") as HTMLInputElement).value = String(defaultThreatPreset.count);
+      (sandbox.querySelector("#sbInterval") as HTMLInputElement).value = String(defaultThreatPreset.interval);
+      (sandbox.querySelector("#sbSpread") as HTMLInputElement).value = String(defaultThreatPreset.spread);
+      fleetScenarioInput.checked = true;
+      fleetModeEnabled = true;
+      airScenarioInput.checked = true;
+      link16Input.checked = true;
+      rebuildFleetIntegration();
+    } else if (mode.id === "pure-air") {
+      pureAirCombatStart = true;
+      scenarioInput.value = "sandbox-custom";
+      applyScenarioToSandbox(null);
+      airScenarioInput.checked = true;
+      airPresetInput.value = "fighter";
+      wave2Select.value = "NONE";
+    }
+    syncLobbyUiFromControls?.();
+  });
+  modeCardEls.set(mode.id, btn);
+  modeGrid.appendChild(btn);
+}
+modeSection.append(modeSectionLabel, modeGrid);
+
+const shipSection = document.createElement("div");
+shipSection.className = "lobby-section";
+const shipSectionLabel = document.createElement("div");
+shipSectionLabel.className = "lobby-section-label";
+const shipSegGroup = document.createElement("div");
+shipSegGroup.id = "lobbyShipSeg";
+shipSegGroup.className = "lobby-seg-group";
+const shipSegButtons = new Map<string, HTMLButtonElement>();
+for (const ship of SHIP_CATALOG) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "lobby-seg-btn";
+  btn.dataset.ship = ship.id;
+  const shortName = ship.name.replace(/^USS\s+/i, "");
+  btn.innerHTML = `<span>${ship.hullNumber}</span><small>${shortName}</small>`;
+  btn.addEventListener("click", () => {
+    shipSelect.value = ship.id;
+    shipSelect.dispatchEvent(new Event("change"));
+    if (typeof shipSelect.onchange === "function") {
+      shipSelect.onchange(new Event("change"));
+    }
+    syncLobbyUiFromControls?.();
+  });
+  shipSegButtons.set(ship.id, btn);
+  shipSegGroup.appendChild(btn);
+}
+shipSection.append(shipSectionLabel, shipSegGroup);
+
+const tierSection = document.createElement("div");
+tierSection.className = "lobby-section";
+const tierSectionLabel = document.createElement("div");
+tierSectionLabel.className = "lobby-section-label";
+const tierSegGroup = document.createElement("div");
+tierSegGroup.id = "lobbyTierSeg";
+tierSegGroup.className = "lobby-seg-group";
+const tierDefs: Array<{ tier: GraphicsTier; label: string; subEn: string; subZh: string }> = [
+  { tier: "standard", label: "STD", subEn: "WebGL2", subZh: "标准" },
+  { tier: "high-quality", label: "HIGH", subEn: "Sky+Fog", subZh: "高画质" },
+  { tier: "webgpu-ultra", label: "ULTRA", subEn: "WebGPU", subZh: "极清" },
+  { tier: "webgpu-epic", label: "EPIC", subEn: "Max", subZh: "发烧" },
+];
+const tierSegButtons = new Map<GraphicsTier, HTMLButtonElement>();
+for (const def of tierDefs) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "lobby-seg-btn";
+  btn.dataset.tier = def.tier;
+  btn.innerHTML = `<span>${def.label}</span><small>${def.subEn}</small>`;
+  btn.addEventListener("click", () => {
+    const targetTier = def.tier;
+    highQualityEnvironmentInput.checked = targetTier !== "standard";
+    webGpuUltraInput.checked = targetTier === "webgpu-ultra" || targetTier === "webgpu-epic";
+    webGpuEpicInput.checked = targetTier === "webgpu-epic";
+    if (targetTier === "webgpu-epic") {
+      sbEpicRiskBox.hidden = false;
+      if (!userSettings.epicRiskAccepted) {
+        updateWebGpuUltraStatus();
+        syncLobbyUiFromControls?.();
+        sbEpicAcceptRiskInput.focus();
+        return;
+      }
+      void configureWebGpuUltra(true, true);
+    } else if (targetTier === "webgpu-ultra") {
+      sbEpicRiskBox.hidden = true;
+      void configureWebGpuUltra(true, false);
+    } else {
+      sbEpicRiskBox.hidden = true;
+      userSettings.graphicsTier = targetTier;
+      saveUserSettings(userSettings);
+      if (isNativeWebGpu) {
+        showRendererReloadPrompt(targetTier, userSettings.language === "zh-CN");
+      }
+      updateWebGpuUltraStatus();
+    }
+    syncLobbyUiFromControls?.();
+  });
+  tierSegButtons.set(def.tier, btn);
+  tierSegGroup.appendChild(btn);
+}
+tierSection.append(tierSectionLabel, tierSegGroup, sbEpicRiskBox);
+
+const chipsSection = document.createElement("div");
+chipsSection.className = "lobby-section";
+const chipsSectionLabel = document.createElement("div");
+chipsSectionLabel.className = "lobby-section-label";
+const chipRow = document.createElement("div");
+chipRow.className = "lobby-chip-row";
+const auroraToggleLabel = sandbox.querySelector(".aurora-toggle") as HTMLLabelElement | null;
+chipRow.append(airScenarioField, fleetScenarioField);
+if (auroraToggleLabel) chipRow.appendChild(auroraToggleLabel);
+chipsSection.append(chipsSectionLabel, chipRow);
+
+lobbyCardBody.append(modeSection, shipSection, tierSection, chipsSection);
+
+// Compact footer CTA + secondary buttons
+pureAirStartButton.className = "lobby-secondary-btn pure-air";
+pureAirStartButton.removeAttribute("style");
+const scenarioEditorBtn = document.createElement("button");
+scenarioEditorBtn.id = "sbScenarioEditor";
+scenarioEditorBtn.type = "button";
+scenarioEditorBtn.className = "lobby-secondary-btn editor";
+scenarioEditorBtn.addEventListener("click", () => {
+  window.location.href = "./scenario-editor.html";
+});
+const advancedToggleBtn = document.createElement("button");
+advancedToggleBtn.id = "sbAdvancedToggle";
+advancedToggleBtn.type = "button";
+advancedToggleBtn.className = "lobby-secondary-btn";
+advancedToggleBtn.setAttribute("aria-expanded", "false");
+const footerSecondary = document.createElement("div");
+footerSecondary.className = "lobby-footer-secondary";
+footerSecondary.append(pureAirStartButton, scenarioEditorBtn, advancedToggleBtn);
+lobbyCardFooter.append(lobbyStartBtn, footerSecondary);
+lobbyPrimaryCard.append(lobbyHeader, lobbyCardBody, lobbyCardFooter);
+
+// Advanced 4-tab drawer
+const advDrawer = document.createElement("aside");
+advDrawer.className = "lobby-advanced-drawer";
+advDrawer.id = "lobbyAdvancedDrawer";
+advDrawer.hidden = true;
+const advHeader = document.createElement("div");
+advHeader.className = "lobby-adv-header";
+const advTitle = document.createElement("h3");
+const advCloseBtn = document.createElement("button");
+advCloseBtn.type = "button";
+advCloseBtn.className = "lobby-adv-close";
+advCloseBtn.setAttribute("aria-label", "Close advanced sandbox");
+advCloseBtn.textContent = "✕";
+advHeader.append(advTitle, advCloseBtn);
+
+const advTabBar = document.createElement("div");
+advTabBar.className = "lobby-adv-tabs";
+type AdvTabId = "threats" | "armament" | "c2" | "scenario";
+let activeAdvTab: AdvTabId = "threats";
+const advTabs: Array<{ id: AdvTabId; en: string; zh: string }> = [
+  { id: "threats", en: "THREATS", zh: "威胁与阵位" },
+  { id: "armament", en: "ARMAMENT", zh: "弹药与损管" },
+  { id: "c2", en: "C2 / AIR", zh: "指挥与空战" },
+  { id: "scenario", en: "SCENARIO", zh: "想定与画质" },
+];
+const advTabButtons = new Map<AdvTabId, HTMLButtonElement>();
+const advPanes = new Map<AdvTabId, HTMLDivElement>();
+const advBody = document.createElement("div");
+advBody.className = "lobby-adv-body";
+
+function setActiveAdvTab(id: AdvTabId) {
+  activeAdvTab = id;
+  for (const [tabId, btn] of advTabButtons) {
+    btn.dataset.active = String(tabId === id);
+    btn.setAttribute("aria-selected", String(tabId === id));
+  }
+  for (const [tabId, pane] of advPanes) {
+    pane.hidden = tabId !== id;
+  }
+}
+
+for (const tab of advTabs) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "lobby-adv-tab";
+  btn.dataset.advTab = tab.id;
+  btn.textContent = tab.en;
+  btn.addEventListener("click", () => setActiveAdvTab(tab.id));
+  advTabButtons.set(tab.id, btn);
+  advTabBar.appendChild(btn);
+
+  const pane = document.createElement("div");
+  pane.className = "lobby-adv-pane";
+  pane.dataset.advPane = tab.id;
+  pane.hidden = tab.id !== activeAdvTab;
+  advPanes.set(tab.id, pane);
+  advBody.appendChild(pane);
+}
+
+// Route existing sandboxGrid labels into the exact matching tabs without changing any #sb* IDs
+function gridLabelOf(selector: string): HTMLElement | null {
+  const el = sandboxGrid.querySelector(selector);
+  return el?.closest("label") ?? null;
+}
+function appendGridItems(container: HTMLElement, selectors: string[]) {
+  for (const sel of selectors) {
+    const label = gridLabelOf(sel);
+    if (label) container.appendChild(label);
+  }
+}
+
+// Tab 1: Threats & Positioning
+const threatsPane = advPanes.get("threats")!;
+const threatsGrid = document.createElement("div");
+threatsGrid.className = "sandbox-grid";
+appendGridItems(threatsGrid, [
+  "#sbShip", "#sbPlatform", "#sbType", "#sbCount", "#sbInterval", "#sbAltitude",
+  "#sbX", "#sbZ", "#sbSpread", "#sbShipX", "#sbShipZ", "#sbType2", "#sbCount2", "#sbDelay2",
+]);
+patternWrap.removeAttribute("style");
+const patternFieldLabel = patternWrap;
+patternSelect.removeAttribute("style");
+pickPlacement.removeAttribute("style");
+pickShip.removeAttribute("style");
+const radarPickRow = document.createElement("div");
+radarPickRow.className = "lobby-adv-btn-row";
+radarPickRow.append(pickPlacement, pickShip);
+const presetsFold = document.createElement("details");
+presetsFold.className = "lobby-presets-fold";
+const presetsSummary = document.createElement("summary");
+presetsSummary.textContent = `QUICK THREAT PRESETS (${THREAT_DEFINITIONS.length})`;
+presets.removeAttribute("style");
+presets.className = "lobby-presets-grid";
+presets.querySelectorAll("button").forEach((btn) => btn.removeAttribute("style"));
+presetsFold.append(presetsSummary, presets);
+threatsPane.append(scenarioField, threatsGrid, patternFieldLabel, radarPickRow, presetsFold);
+
+// Tab 2: Armament & Subsystem Health
+const armamentPane = advPanes.get("armament")!;
+const armamentGrid = document.createElement("div");
+armamentGrid.className = "sandbox-grid";
+appendGridItems(armamentGrid, [
+  "#sbWeapon", "#sbRim", "#sbSm2", "#sbSm2er", "#sbRim165", "#sbCiws", "#sbHarpoon",
+  "#sbChannels", "#sbIlluminators",
+  "#sbLauncherFwdHealth", "#sbLauncherAftHealth",
+  "#sbOpforPointDefenseHealth", "#sbOpforStrikeLauncherHealth",
+  "#sbOpforFireControlHealth", "#sbOpforEcmHealth",
+  "#sbOpforDecoyHealth", "#sbOpforDamageControlHealth",
+]);
+armamentGrid.querySelectorAll("input,select").forEach((el) => el.removeAttribute("style"));
+threatsGrid.querySelectorAll("input,select").forEach((el) => el.removeAttribute("style"));
+armamentPane.appendChild(armamentGrid);
+
+// Tab 3: C2 & Air Operations
+const c2Pane = advPanes.get("c2")!;
+c2Pane.append(
+  airPresetField,
+  advancedAirAiField,
+  fleetFormationField,
+  datalinkEraField,
+  link16Field,
+  sovietCommandEraField,
+  sovietCommandField,
+  tacviewExportField,
+);
+
+// Tab 4: Scenario JSON & Raw Graphics Controls
+const scenarioPane = advPanes.get("scenario")!;
+const gfxDivider = document.createElement("hr");
+gfxDivider.className = "lobby-adv-divider";
+scenarioPane.append(scenarioIo, gfxDivider, highQualityField, ultraQualityField, epicQualityField);
+
+// Replace sandbox inner children cleanly with the two-panel shell
+sandbox.replaceChildren(lobbyPrimaryCard, advDrawer);
+advDrawer.append(advHeader, advTabBar, advBody);
+
+let advancedOpen = false;
+function setAdvancedOpen(open: boolean) {
+  advancedOpen = open;
+  advDrawer.hidden = !open;
+  sandbox.dataset.advanced = String(open);
+  advancedToggleBtn.setAttribute("aria-expanded", String(open));
+  const isZh = userSettings.language === "zh-CN";
+  advancedToggleBtn.textContent = isZh
+    ? (open ? "收起高级 ◂" : "高级沙盒 ▸")
+    : (open ? "HIDE ADVANCED ◂" : "ADVANCED ▸");
+}
+advancedToggleBtn.addEventListener("click", () => setAdvancedOpen(!advancedOpen));
+advCloseBtn.addEventListener("click", () => setAdvancedOpen(false));
+if (new URLSearchParams(location.search).get("setup") === "advanced") {
+  setAdvancedOpen(true);
+}
+setActiveAdvTab("threats");
+
+// Corner Utility Pill (visible only while lobby is active)
+const lobbyUtilityBar = document.createElement("div");
+lobbyUtilityBar.id = "lobbyUtilityBar";
+lobbyUtilityBar.className = "lobby-utility-bar";
+lobbyUtilityBar.setAttribute("role", "toolbar");
+lobbyUtilityBar.setAttribute("aria-label", "Lobby tools and galleries");
+lobbyUtilityBar.innerHTML = `<div class="lobby-dropdown-wrap">
+  <button type="button" class="lobby-util-btn" id="lobbyToolsBtn" aria-expanded="false">TOOLS ▾</button>
+  <div class="lobby-dropdown-menu" id="lobbyToolsMenu" hidden>
+    <a href="/surface-gallery.html" data-lobby-link="surface">SURFACE FLEET GALLERY <span>→</span></a>
+    <a href="/aircraft-gallery.html" data-lobby-link="aircraft">AIRCRAFT GALLERY <span>→</span></a>
+    <a href="./scenario-editor.html" data-lobby-link="editor">SCENARIO EDITOR <span>→</span></a>
+    <a href="/webgpu-lab.html" data-lobby-link="webgpu">WEBGPU LAB <span>→</span></a>
+    <button type="button" id="lobbyPhotoBtn">PHOTO STUDIO (P)</button>
+  </div>
+</div>
+<button type="button" class="lobby-util-btn" id="lobbyScenicPeekBtn" data-active="false">SCENIC</button>
+<button type="button" class="lobby-util-btn" id="lobbyLangBtn">${userSettings.language === "zh-CN" ? "中文" : "EN"}</button>
+<button type="button" class="lobby-util-btn" id="lobbySettingsBtn" aria-label="Settings">⚙</button>
+<button type="button" class="lobby-util-btn" id="lobbyHelpBtn" aria-label="Help">?</button>`;
+document.body.appendChild(lobbyUtilityBar);
+
+const lobbyToolsBtn = lobbyUtilityBar.querySelector("#lobbyToolsBtn") as HTMLButtonElement;
+const lobbyToolsMenu = lobbyUtilityBar.querySelector("#lobbyToolsMenu") as HTMLDivElement;
+const lobbyScenicPeekBtn = lobbyUtilityBar.querySelector("#lobbyScenicPeekBtn") as HTMLButtonElement;
+const lobbyLangBtn = lobbyUtilityBar.querySelector("#lobbyLangBtn") as HTMLButtonElement;
+const lobbySettingsBtn = lobbyUtilityBar.querySelector("#lobbySettingsBtn") as HTMLButtonElement;
+const lobbyHelpBtn = lobbyUtilityBar.querySelector("#lobbyHelpBtn") as HTMLButtonElement;
+const lobbyPhotoBtn = lobbyUtilityBar.querySelector("#lobbyPhotoBtn") as HTMLButtonElement;
+
+lobbyToolsBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const nextOpen = lobbyToolsMenu.hidden;
+  lobbyToolsMenu.hidden = !nextOpen;
+  lobbyToolsBtn.setAttribute("aria-expanded", String(nextOpen));
+});
+lobbyScenicPeekBtn.addEventListener("click", () => {
+  const peek = document.body.classList.toggle("lobby-scenic-peek");
+  lobbyScenicPeekBtn.dataset.active = String(peek);
+  const isZh = userSettings.language === "zh-CN";
+  lobbyScenicPeekBtn.textContent = isZh ? (peek ? "返回大厅" : "纯赏景") : (peek ? "LOBBY" : "SCENIC");
+});
+lobbyLangBtn.addEventListener("click", () => {
+  const nextLang = userSettings.language === "en" ? "zh-CN" : "en";
+  userSettings.language = nextLang;
+  setLanguage(nextLang);
+  saveUserSettings(userSettings);
+  const cfgLangEl = document.querySelector("#cfgLanguage") as HTMLSelectElement | null;
+  if (cfgLangEl) cfgLangEl.value = nextLang;
+  const mastheadLangEl = document.querySelector("#langToggleBtn") as HTMLButtonElement | null;
+  if (mastheadLangEl) mastheadLangEl.textContent = nextLang === "zh-CN" ? "中文" : "EN";
+  refreshEpicRiskCopy();
+  updateWebGpuUltraStatus();
+  refreshLobbyLanguage?.();
+});
+lobbySettingsBtn.addEventListener("click", () => {
+  (document.querySelector("#openSettingsBtn") as HTMLButtonElement | null)?.click();
+});
+lobbyHelpBtn.addEventListener("click", () => {
+  (document.querySelector("#openHelpBtn") as HTMLButtonElement | null)?.click();
+});
+lobbyPhotoBtn.addEventListener("click", () => {
+  lobbyToolsMenu.hidden = true;
+  lobbyToolsBtn.setAttribute("aria-expanded", "false");
+  (document.querySelector("#flowPhotoStudio") as HTMLButtonElement | null)?.click();
+});
+
+function setChipText(labelEl: HTMLElement | null, text: string) {
+  if (!labelEl) return;
+  const textNodes = [...labelEl.childNodes].filter((n) => n.nodeType === Node.TEXT_NODE);
+  if (textNodes.length) {
+    textNodes[textNodes.length - 1].textContent = ` ${text}`;
+    for (let i = 0; i < textNodes.length - 1; i++) textNodes[i].textContent = "";
+  } else {
+    labelEl.appendChild(document.createTextNode(` ${text}`));
+  }
+}
+
+syncLobbyUiFromControls = () => {
+  const activeTier: GraphicsTier = webGpuEpicInput.checked
+    ? "webgpu-epic"
+    : webGpuUltraInput.checked
+      ? "webgpu-ultra"
+      : highQualityEnvironmentInput.checked
+        ? "high-quality"
+        : "standard";
+  const badgeText =
+    activeTier === "webgpu-epic"
+      ? (isEpicObservatory ? "WEBGPU EPIC" : "EPIC · CONFIRM")
+      : activeTier === "webgpu-ultra"
+        ? (isNativeWebGpu ? "WEBGPU ULTRA" : "ULTRA · RELOAD")
+        : activeTier === "high-quality"
+          ? "HIGH QUALITY"
+          : "WEBGL2 STD";
+  lobbyTierBadge.textContent = badgeText;
+  lobbyTierBadge.dataset.tier = activeTier;
+
+  for (const [tier, btn] of tierSegButtons) {
+    const isSelected = tier === activeTier;
+    btn.dataset.active = String(isSelected);
+    btn.dataset.confirm = String(tier === "webgpu-epic" && isSelected && !userSettings.epicRiskAccepted);
+  }
+  for (const [shipId, btn] of shipSegButtons) {
+    btn.dataset.active = String(shipSelect.value === shipId);
+  }
+  for (const [modeId, btn] of modeCardEls) {
+    btn.dataset.active = String(modeId === activeLobbyMode);
+  }
+};
+
+refreshLobbyLanguage = () => {
+  const isZh = userSettings.language === "zh-CN";
+  lobbyKicker.textContent = isZh ? "任务大厅 // FLEETEX 83-4" : "MISSION LOBBY // FLEETEX 83-4";
+  lobbyTitle.textContent = isZh ? "NTU 拦截演习" : "NTU INTERCEPT";
+  lobbySubtitle.textContent = isZh
+    ? "冷战海空联合防空模拟 · 可在右侧自由拖拽赏舰"
+    : "Cold War naval & air intercept sandbox · Drag sea to orbit";
+  modeSectionLabel.textContent = isZh ? "快速任务" : "MISSION PRESET";
+  shipSectionLabel.textContent = isZh ? "本舰选择" : "DEFENDING SHIP";
+  tierSectionLabel.textContent = isZh ? "画质档位" : "GRAPHICS QUALITY";
+  chipsSectionLabel.textContent = isZh ? "快捷开关" : "QUICK OPTIONS";
+
+  const modeCopy: Record<LobbyModeId, { tag: string; title: string; desc: string }> = isZh
+    ? {
+        standard: { tag: "默认", title: "舰艇防空截击", desc: "水面舰对决与防空链" },
+        blackout: { tag: "想定", title: "极夜断链", desc: "全频带干扰 · 挪威海" },
+        fleet: { tag: "编队", title: "联合海空编队", desc: "双舰协同与数据链" },
+        "pure-air": { tag: "空战", title: "纯空战拦截", desc: "F-14A 对决 MiG-29A" },
+      }
+    : {
+        standard: { tag: "DEFAULT", title: "Fleet Defense", desc: "Surface battle & SAM chain" },
+        blackout: { tag: "SCENARIO", title: "Polar Blackout", desc: "Full-spectrum jamming" },
+        fleet: { tag: "JOINT", title: "Fleet Screen", desc: "Multi-ship + Link 11/16" },
+        "pure-air": { tag: "AIR", title: "Pure Air Combat", desc: "F-14A vs MiG-29A BVR" },
+      };
+  for (const [id, btn] of modeCardEls) {
+    const c = modeCopy[id];
+    btn.querySelector(".lobby-mode-tag")!.textContent = c.tag;
+    btn.querySelector("strong")!.textContent = c.title;
+    btn.querySelector("small")!.textContent = c.desc;
+  }
+
+  for (const def of tierDefs) {
+    const btn = tierSegButtons.get(def.tier);
+    if (btn) btn.querySelector("small")!.textContent = isZh ? def.subZh : def.subEn;
+  }
+
+  setChipText(airScenarioField, isZh ? "联合空战" : "JOINT AIR");
+  setChipText(fleetScenarioField, isZh ? "编队协同" : "FLEET SCREEN");
+  setChipText(auroraToggleLabel, isZh ? "✦ 极光" : "✦ AURORA");
+
+  lobbyStartBtn.textContent = isZh ? "开始演习 / START EXERCISE" : "START EXERCISE";
+  pureAirStartButton.textContent = isZh ? "纯空战" : "PURE AIR";
+  scenarioEditorBtn.textContent = isZh ? "场景编辑器" : "SCENARIO EDITOR";
+  setAdvancedOpen(advancedOpen);
+
+  advTitle.textContent = isZh ? "高级沙盒参数" : "ADVANCED SANDBOX SETUP";
+  for (const tab of advTabs) {
+    const btn = advTabButtons.get(tab.id);
+    if (btn) btn.textContent = isZh ? tab.zh : tab.en;
+  }
+  presetsSummary.textContent = isZh
+    ? `快速威胁预设 (${THREAT_DEFINITIONS.length})`
+    : `QUICK THREAT PRESETS (${THREAT_DEFINITIONS.length})`;
+
+  lobbyToolsBtn.textContent = isZh ? "工具与画廊 ▾" : "TOOLS ▾";
+  const peek = document.body.classList.contains("lobby-scenic-peek");
+  lobbyScenicPeekBtn.textContent = isZh ? (peek ? "返回大厅" : "纯赏景") : (peek ? "LOBBY" : "SCENIC");
+  lobbyLangBtn.textContent = isZh ? "中文" : "EN";
+  lobbyPhotoBtn.textContent = isZh ? "摄影棚 (P)" : "PHOTO STUDIO (P)";
+  const moreBtnEl = document.querySelector("#flowMoreBtn") as HTMLButtonElement | null;
+  if (moreBtnEl) moreBtnEl.textContent = isZh ? "更多 ▾" : "MORE ▾";
+
+  syncLobbyUiFromControls?.();
+};
+
+shipSelect.addEventListener("change", () => syncLobbyUiFromControls?.());
+refreshLobbyLanguage();
 
 function setNumberInput(selector: string, value: number) {
   (sandbox.querySelector(selector) as HTMLInputElement).value = String(value);
@@ -4447,6 +4960,14 @@ function applyScenarioToSandbox(compiled: CompiledScenario | null) {
   if (flagship) {
     shipSelect.value = flagship.definitionId;
     configureShip(flagship.definitionId);
+    syncWeaponOptions();
+    const defaults = activeShip.ammo;
+    setNumberInput("#sbRim", flagship.loadout?.["RIM-67"] ?? defaults.rim67);
+    setNumberInput("#sbSm2", flagship.loadout?.["SM-2MR"] ?? defaults.sm2mr);
+    setNumberInput("#sbSm2er", flagship.loadout?.["SM-2ER"] ?? defaults.sm2er);
+    setNumberInput("#sbRim165", flagship.loadout?.["RIM-165"] ?? defaults.rim165 ?? 0);
+    setNumberInput("#sbCiws", flagship.loadout?.ciws ?? defaults.ciws);
+    setNumberInput("#sbHarpoon", flagship.loadout?.surfaceStrike ?? activeShip.surfaceStrike?.magazine ?? 0);
     setNumberInput("#sbShipX", flagship.position[0]);
     setNumberInput("#sbShipZ", flagship.position[2]);
   }
@@ -5151,11 +5672,12 @@ radarCanvas.addEventListener("pointerdown", (e) => {
     pickPlacement.textContent = `CENTER SET / X ${x} / Z ${z}`;
   }
   placementMode = false;
+  document.body.classList.remove("lobby-radar-pick");
 });
 (sandbox.querySelector("#sbStart") as HTMLButtonElement).addEventListener(
   "pointerdown",
   (event) => {
-    if (event.isTrusted) pureAirCombatStart = false;
+    if (event.isTrusted && activeLobbyMode !== "pure-air") pureAirCombatStart = false;
   },
   true,
 );
@@ -5175,8 +5697,32 @@ async function startExercise() {
   if (Number.isFinite(validationTimeScale) && validationTimeScale >= 1 && validationTimeScale <= 32)
     timeScale = validationTimeScale;
   highQualityEnvironmentEnabled = highQualityEnvironmentInput.checked || isNativeWebGpu;
-  if (activeScenarioDocument?.environment.timeOfDay === "polar-twilight" && !Number.isFinite(requestedTodHour)) {
-    timeOfDayController.setHour(19.75);
+  if (activeScenarioDocument?.environment) {
+    const SCENARIO_TOD_HOURS: Readonly<Record<string, number>> = {
+      dawn: 5.5,
+      noon: 12.0,
+      afternoon: 16.0,
+      golden: 16.0,
+      dusk: 18.75,
+      "blue-hour": 19.75,
+      "polar-twilight": 19.75,
+      midnight: 0.5,
+    };
+    const env = activeScenarioDocument.environment;
+    if (!Number.isFinite(requestedTodHour)) {
+      if (typeof env.startHour === "number" && Number.isFinite(env.startHour)) {
+        timeOfDayController.setHour(env.startHour);
+      } else if (env.timeOfDay && env.timeOfDay in SCENARIO_TOD_HOURS) {
+        timeOfDayController.setHour(SCENARIO_TOD_HOURS[env.timeOfDay]);
+      }
+    }
+    if (
+      !validFlowRates.includes(requestedTodFlow as TimeFlowRate) &&
+      env.timeFlowRate !== undefined &&
+      validFlowRates.includes(env.timeFlowRate as TimeFlowRate)
+    ) {
+      timeOfDayController.setFlowRate(env.timeFlowRate as TimeFlowRate);
+    }
   }
   activeLightingPreset = timeOfDayController.getCurrentPreset();
   highQualityEnvironment.setEnabled(highQualityEnvironmentEnabled);
@@ -5287,6 +5833,9 @@ async function startExercise() {
     disposeObject3D(effect.group);
   });
   vlsLaunchEffects.length = 0;
+  launchEffects.clear();
+  launchEffectCount = 0;
+  telemetryBridge.set("launchEffectsSpawned", "0");
   engagements.clear();
   simAccumulator = 0;
   nextSamLaunch = 0;
@@ -5382,6 +5931,8 @@ async function startExercise() {
   if (pureAirCombatStart) {
     autoFire = false;
     ciwsEnabled = false;
+    autoButton.textContent = "AUTO FIRE: OFF";
+    ciwsButton.textContent = "CIWS: HOLD";
     log("PURE AIR COMBAT / SURFACE WEAPONS HOLD / SHIPS OBSERVATION ONLY");
   } else if (speculativeDemoMode) {
     // Full 3-weapon choreography on CG-57 Ticonderoga (Mk 41 VLS)
@@ -5422,8 +5973,10 @@ async function startExercise() {
     selectedTargetId = 1;
     log("P-95 HAILSTORM DEMO / SAM HOLD / CIWS ACTIVE");
   } else if (platformSelection === "AIRBORNE") {
-    autoFire = DEFAULT_SURFACE_CONFIG.autoFire;
+    autoFire = activeScenarioDocument ? activeScenarioDocument.simulation.autoFire : DEFAULT_SURFACE_CONFIG.autoFire;
     ciwsEnabled = true;
+    autoButton.textContent = `AUTO FIRE: ${autoFire ? "ON" : "OFF"}`;
+    ciwsButton.textContent = "CIWS: AUTO";
     for (let index = 0; index < count; index++) {
       const offset = count === 1 ? 0 : (index / (count - 1) - 0.5) * spread;
       addMissile(
@@ -5437,6 +5990,10 @@ async function startExercise() {
       );
     }
   } else {
+    autoFire = activeScenarioDocument ? activeScenarioDocument.simulation.autoFire : DEFAULT_SURFACE_CONFIG.autoFire;
+    ciwsEnabled = true;
+    autoButton.textContent = `AUTO FIRE: ${autoFire ? "ON" : "OFF"}`;
+    ciwsButton.textContent = "CIWS: AUTO";
     const definition = getEnemyPlatformDefinition(platformSelection);
     const heading = activeScenarioSession?.surfacePlatform()?.heading ?? Math.atan2(
       -(defender.position.z - cz),
@@ -5605,7 +6162,7 @@ async function startExercise() {
   weaponButton.textContent = `WEAPON: ${selectedWeapon}`;
   ammoEl.textContent = `RIM ${ammo} / MR ${sm2Ammo} / ER ${sm2erAmmo} / RCS ${rim165Ammo}`;
   modalManager.close("sandbox");
-  sandbox.style.display = "none";
+  setLobbyActive(false);
   initializeActiveScenarioSystems();
   if (activeCompiledScenario) {
     for (let i = 1; i < activeCompiledScenario.threatWaves.length; i++) {
@@ -5632,7 +6189,7 @@ async function startExercise() {
 if (pendingEditorDraftAutoStart) {
   pendingEditorDraftAutoStart = false;
   modalManager.close("sandbox");
-  sandbox.style.display = "none";
+  setLobbyActive(false);
   queueMicrotask(() => { void startExercise(); });
 }
 function classifyAarEvent(text: string): AarCategory {
@@ -6432,7 +6989,7 @@ function syncHudLayoutState() {
   opforToggleBtn.setAttribute("aria-expanded", String(activePopover === "opfor"));
 }
 
-// Masthead Flow Bar
+// Masthead Flow Bar (4 direct primary controls + compact MORE dropdown)
 const flowPauseButton = controlButton(
   "PAUSE",
   () => commandBus.dispatch({ type: "sim/toggle-pause" }),
@@ -6444,31 +7001,48 @@ const speedButton = controlButton(
   () => commandBus.dispatch({ type: "sim/cycle-speed" }),
   mastheadFlow,
 );
-const flowRestartButton = controlButton(
-  "RESTART",
-  () => commandBus.dispatch({ type: "sim/request-restart" }),
-  mastheadFlow,
-  "danger",
-);
-flowRestartButton.id = "flowRestart";
-controlButton(
+
+const flowMoreWrap = document.createElement("div");
+flowMoreWrap.className = "masthead-more-wrap";
+const flowMoreBtn = document.createElement("button");
+flowMoreBtn.id = "flowMoreBtn";
+flowMoreBtn.type = "button";
+flowMoreBtn.className = "hud-btn";
+flowMoreBtn.setAttribute("aria-expanded", "false");
+flowMoreBtn.textContent = userSettings.language === "zh-CN" ? "更多 ▾" : "MORE ▾";
+const flowMoreMenu = document.createElement("div");
+flowMoreMenu.id = "flowMoreMenu";
+flowMoreMenu.className = "masthead-more-menu";
+flowMoreMenu.hidden = true;
+flowMoreWrap.append(flowMoreBtn, flowMoreMenu);
+const closeFlowMoreMenu = () => {
+  flowMoreMenu.hidden = true;
+  flowMoreBtn.setAttribute("aria-expanded", "false");
+};
+flowMoreBtn.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const nextOpen = flowMoreMenu.hidden;
+  flowMoreMenu.hidden = !nextOpen;
+  flowMoreBtn.setAttribute("aria-expanded", String(nextOpen));
+});
+
+const flowSetupButton = controlButton(
   "SCENARIO SETUP",
-  () => commandBus.dispatch({ type: "sim/open-setup" }),
-  mastheadFlow,
+  () => {
+    closeFlowMoreMenu();
+    commandBus.dispatch({ type: "sim/open-setup" });
+  },
+  flowMoreMenu,
 );
+flowSetupButton.id = "flowScenarioSetup";
 if (activeEditorDraftSlot) {
   const backBtn = controlButton(
     "EDIT SCENARIO",
     () => { window.location.href = `./scenario-editor.html?slot=${encodeURIComponent(activeEditorDraftSlot!)}`; },
-    mastheadFlow,
+    flowMoreMenu,
   );
   backBtn.id = "flowEditScenario";
 }
-controlButton(
-  "END EXERCISE / AAR",
-  () => commandBus.dispatch({ type: "sim/end-exercise" }),
-  mastheadFlow,
-);
 
 const cinematicCaptureEngine = isNativeWebGpu
   ? new BvhPathTracerEngine()
@@ -6498,6 +7072,7 @@ const photoStudio = new PhotoStudioController({
 });
 const openPhotoStudio = () => {
   if (photoStudio.isOpen()) return;
+  closeFlowMoreMenu();
   wasRunningBeforePhoto = running;
   running = false;
   activeGuidanceRuntime?.setPaused(true);
@@ -6505,12 +7080,48 @@ const openPhotoStudio = () => {
   void photoStudio.open();
 };
 const flowPhotoButton = controlButton(
-  "PHOTO",
+  "PHOTO STUDIO",
   openPhotoStudio,
-  mastheadFlow,
+  flowMoreMenu,
 );
 flowPhotoButton.id = "flowPhotoStudio";
 flowPhotoButton.title = "Experimental Cinematic Photo Studio (P)";
+
+const flowEndAarButton = controlButton(
+  "END EXERCISE / AAR",
+  () => {
+    closeFlowMoreMenu();
+    commandBus.dispatch({ type: "sim/end-exercise" });
+  },
+  flowMoreMenu,
+);
+flowEndAarButton.id = "flowEndAar";
+
+const flowRestartButton = controlButton(
+  "RESTART",
+  () => {
+    closeFlowMoreMenu();
+    commandBus.dispatch({ type: "sim/request-restart" });
+  },
+  flowMoreMenu,
+  "danger",
+);
+flowRestartButton.id = "flowRestart";
+
+const moreDivider = document.createElement("hr");
+moreDivider.className = "masthead-more-divider";
+flowMoreMenu.appendChild(moreDivider);
+for (const [href, label] of [
+  ["/surface-gallery.html", "SURFACE FLEET GALLERY"],
+  ["/aircraft-gallery.html", "AIRCRAFT GALLERY"],
+  ["./scenario-editor.html", "SCENARIO EDITOR"],
+  ["/webgpu-lab.html", "WEBGPU LAB"],
+]) {
+  const link = document.createElement("a");
+  link.href = href;
+  link.textContent = label;
+  flowMoreMenu.appendChild(link);
+}
 
 function syncFreeCamButton(): void {
   const active = cameraController.isFreeCam();
@@ -6555,8 +7166,20 @@ flowScenicUiButton = controlButton(
 flowScenicUiButton.id = "flowScenicUi";
 flowScenicUiButton.title = "Hide UI for Scenic View (H)";
 flowScenicUiButton.dataset.active = "false";
+mastheadFlow.appendChild(flowMoreWrap);
 syncScenicButtons();
 syncFreeCamButton();
+
+document.addEventListener("pointerdown", (e) => {
+  const target = e.target as Node | null;
+  if (!flowMoreMenu.hidden && target && !flowMoreWrap.contains(target)) {
+    closeFlowMoreMenu();
+  }
+  if (!lobbyToolsMenu.hidden && target && !lobbyToolsBtn.parentElement?.contains(target)) {
+    lobbyToolsMenu.hidden = true;
+    lobbyToolsBtn.setAttribute("aria-expanded", "false");
+  }
+});
 
 window.addEventListener("keydown", (e) => {
   const tag = (e.target as HTMLElement | null)?.tagName;
@@ -6867,6 +7490,7 @@ cfgLanguage.addEventListener("change", () => {
   langToggleBtn.textContent = userSettings.language === "zh-CN" ? "中文" : "EN";
   refreshEpicRiskCopy();
   updateWebGpuUltraStatus();
+  refreshLobbyLanguage?.();
 });
 (settingsModal.querySelector("#cfgResetBtn") as HTMLButtonElement).addEventListener("click", () => {
   Object.assign(userSettings, DEFAULT_USER_SETTINGS);
@@ -6882,7 +7506,28 @@ cfgLanguage.addEventListener("change", () => {
   syncSettingsUiFromState();
   updateWebGpuUltraStatus();
   langToggleBtn.textContent = "EN";
+  refreshLobbyLanguage?.();
 });
+
+const mastheadUtilsHost = (document.querySelector(".masthead-utils") as HTMLElement | null) ?? mastheadFlow;
+const projectInfoAnchor = mastheadUtilsHost.querySelector(".project-info");
+
+const langToggleBtn = controlButton(
+  userSettings.language === "zh-CN" ? "中文" : "EN",
+  () => {
+    userSettings.language = userSettings.language === "en" ? "zh-CN" : "en";
+    setLanguage(userSettings.language);
+    saveUserSettings(userSettings);
+    langToggleBtn.textContent = userSettings.language === "zh-CN" ? "中文" : "EN";
+    cfgLanguage.value = userSettings.language;
+    refreshEpicRiskCopy();
+    updateWebGpuUltraStatus();
+    refreshLobbyLanguage?.();
+  },
+  mastheadUtilsHost,
+);
+langToggleBtn.id = "langToggleBtn";
+langToggleBtn.setAttribute("aria-label", "Toggle interface language");
 
 const openSettingsBtn = controlButton(
   "⚙",
@@ -6897,7 +7542,7 @@ const openSettingsBtn = controlButton(
       onClose: closeSettingsModal,
     });
   },
-  mastheadFlow,
+  mastheadUtilsHost,
 );
 openSettingsBtn.id = "openSettingsBtn";
 openSettingsBtn.setAttribute("aria-label", "Settings");
@@ -6914,24 +7559,16 @@ const openHelpBtn = controlButton(
       onClose: closeHelpModal,
     });
   },
-  mastheadFlow,
+  mastheadUtilsHost,
 );
 openHelpBtn.id = "openHelpBtn";
 openHelpBtn.setAttribute("aria-label", "Controls and tactical glossary");
 
-const langToggleBtn = controlButton(
-  userSettings.language === "zh-CN" ? "中文" : "EN",
-  () => {
-    userSettings.language = userSettings.language === "en" ? "zh-CN" : "en";
-    setLanguage(userSettings.language);
-    saveUserSettings(userSettings);
-    langToggleBtn.textContent = userSettings.language === "zh-CN" ? "中文" : "EN";
-    cfgLanguage.value = userSettings.language;
-  },
-  mastheadFlow,
-);
-langToggleBtn.id = "langToggleBtn";
-langToggleBtn.setAttribute("aria-label", "Toggle interface language");
+if (projectInfoAnchor) {
+  mastheadUtilsHost.insertBefore(langToggleBtn, projectInfoAnchor);
+  mastheadUtilsHost.insertBefore(openSettingsBtn, projectInfoAnchor);
+  mastheadUtilsHost.insertBefore(openHelpBtn, projectInfoAnchor);
+}
 
 // Primary Combat Group
 const targetButton = controlButton(
@@ -7079,7 +7716,7 @@ commandBus.on("sim/confirm-restart", () => {
 });
 commandBus.on("sim/open-setup", () => {
   running = false;
-  sandbox.style.display = "block";
+  setLobbyActive(true);
   modalManager.open({
     id: "sandbox",
     element: sandbox,
@@ -7087,7 +7724,7 @@ commandBus.on("sim/open-setup", () => {
     initialFocus: () => sandbox.querySelector<HTMLElement>("#sbScenario") ?? sandbox.querySelector<HTMLElement>("#sbStart"),
     onClose: () => {
       modalManager.close("sandbox");
-      sandbox.style.display = "none";
+      setLobbyActive(false);
     },
     closeOnEscape: () => elapsed > 0,
   });
@@ -8189,6 +8826,15 @@ function updateShipWeaponVisuals(dt: number) {
   if (!defender.userData.fireControl.userData.static)
     defender.userData.fireControl.rotation.y =
       Math.sin(elapsed * 0.7) * 0.3 * fireControlHealth;
+  // Spin Soviet Project 1164 Moskva MR-700 Top Steer & MR-800 Top Pair radars proportional to health!
+  if (enemyPlatform && !enemyPlatform.destroyed) {
+    const eSteer = enemyPlatform.model.userData.topSteer as THREE.Object3D | undefined;
+    const ePair = enemyPlatform.model.userData.topPair as THREE.Object3D | undefined;
+    const steerHp = (enemyPlatform.subsystemHealth.get("surface-search") ?? 100) / 100;
+    const pairHp = (enemyPlatform.subsystemHealth.get("air-search") ?? 100) / 100;
+    if (eSteer && steerHp > 0.05) eSteer.rotation.y += dt * 1.15 * steerHp;
+    if (ePair && pairHp > 0.05) ePair.rotation.y -= dt * 0.62 * pairHp;
+  }
   const faceConfig = activeShip.fixedSensorFaces,
     faces = fixedSensorFaceHealth(),
     faceModels = defender.userData.sensorFaceModels as
@@ -9108,6 +9754,12 @@ function updateSurfaceCombat(
     surfaceStrikeAmmo = Math.max(0, surfaceStrikeAmmo - 1);
     surfaceStrikeMissiles.push(missile);
     scene.add(missile.mesh, missile.path);
+    const harpOrigin = request.hardpoint.mount.getWorldPosition(new THREE.Vector3());
+    const harpDir = request.hardpoint.localDirection
+      .clone()
+      .applyQuaternion(request.hardpoint.mount.getWorldQuaternion(new THREE.Quaternion()))
+      .normalize();
+    createVlsLaunchEffect(harpOrigin, harpDir, "harpoon-canister");
     log(
       `${activeShip.name} / ${request.hardpoint.id.toUpperCase()} / ${strike.weapon} SURFACE LAUNCH`,
     );
@@ -10742,6 +11394,7 @@ function updateIncomingMissile(m: Missile, dt: number) {
     createVlsLaunchEffect(
       m.mesh.position,
       reservationDirection(platformLaunch.reservation),
+      "bazalt-canister",
     );
     platformLaunch.reservation.platform.model.userData.platformLaunchEffects =
       Number(
@@ -12544,26 +13197,42 @@ function tick(now: number) {
   updateRegisteredAssetDetailLods(scene, camera.position, assetDetailQuality, isEpicObservatory ? 2.0 : 1.0);
   telemetryBridge.set("assetDetailQuality", assetDetailQuality);
   updateShipLights();
-  defender.userData.smokePuffs?.forEach((puff: THREE.Mesh, index: number) => {
-    const life = (elapsed * 0.22 + index / 9) % 1;
-    puff.position.set(
-      -4 - life * 7,
-      15 + life * 11,
-      Math.sin(index * 2.1 + life * 4) * 0.8,
-    );
-    puff.scale.setScalar(0.55 + life * 2.1);
-    (puff.material as THREE.MeshBasicMaterial).opacity = 0.13 * (1 - life);
-  });
+  const animateFunnelExhaust = (shipObj: THREE.Object3D | null | undefined, speedKt: number) => {
+    const puffs = shipObj?.userData.smokePuffs as THREE.Mesh[] | undefined;
+    const origins = shipObj?.userData.funnelOrigins as THREE.Vector3[] | undefined;
+    if (!puffs?.length || !origins?.length) return;
+    const drift = 2.6 + speedKt * 0.22;
+    puffs.forEach((puff, index) => {
+      const origin = origins[index % origins.length];
+      const life = (elapsed * 0.28 + index / puffs.length) % 1;
+      puff.position.set(
+        origin.x - life * drift,
+        origin.y + life * (3.8 + speedKt * 0.04),
+        origin.z + Math.sin(index * 2.1 + life * 4) * (0.25 + life * 0.65),
+      );
+      if (shipObj) {
+        const invShipQ = shipObj.getWorldQuaternion(new THREE.Quaternion()).invert();
+        puff.quaternion.copy(invShipQ).multiply(camera.quaternion);
+      }
+      puff.scale.setScalar(0.55 + life * 1.9);
+      (puff.material as THREE.MeshBasicMaterial).opacity = 0.085 * (1 - life);
+    });
+  };
+  animateFunnelExhaust(defender, shipSpeedKnots);
+  animateFunnelExhaust(enemyPlatform?.model, enemyPlatform?.speedKnots ?? 0);
   if (defender.userData.flag) {
-    const flagPositions = defender.userData.flag.geometry.attributes
+    const flagMesh = defender.userData.flag as THREE.Mesh;
+    const flagPositions = flagMesh.geometry.attributes
       .position as THREE.BufferAttribute;
+    const halfW = ((flagMesh.geometry as THREE.PlaneGeometry).parameters?.width ?? 2.6) * 0.5;
     for (let i = 0; i < flagPositions.count; i++) {
       const x = flagPositions.getX(i),
         y = flagPositions.getY(i),
-        free = -x / 3.8;
+        // Pin hoist edge (+halfW) strictly to mast gaff (displacement = 0); wave flows toward fly (-halfW)!
+        free = THREE.MathUtils.clamp((halfW - x) / (halfW * 2), 0, 1);
       flagPositions.setZ(
         i,
-        Math.sin(elapsed * 5 + x * 2.8 + y * 0.7) * 0.34 * free,
+        Math.sin(elapsed * 5.2 + x * 2.6 + y * 0.7) * 0.28 * free * free,
       );
     }
     flagPositions.needsUpdate = true;
@@ -12846,8 +13515,18 @@ createActionMap({
       setScenicUiHidden(false);
       return true;
     }
+    if (!flowMoreMenu.hidden) {
+      closeFlowMoreMenu();
+      return true;
+    }
+    if (!lobbyToolsMenu.hidden) {
+      lobbyToolsMenu.hidden = true;
+      lobbyToolsBtn.setAttribute("aria-expanded", "false");
+      return true;
+    }
     if (placementMode) {
       placementMode = false;
+      document.body.classList.remove("lobby-radar-pick");
       pickShip.textContent = "SET SHIP ON RADAR";
       pickPlacement.textContent = "SET CENTER ON RADAR";
       return true;

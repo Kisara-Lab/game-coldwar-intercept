@@ -237,7 +237,7 @@ select {
 #targetMarker,
 #combatFlash,
 #gpuProfilerOverlay {
-  transition: opacity 0.24s ease, visibility 0.24s ease;
+  transition: opacity 0.24s ease;
 }
 
 body.scenic-ui-hidden #hudRoot,
@@ -352,4 +352,44 @@ body.scenic-ui-hidden #scenicRestoreBtn {
   background: rgba(24, 96, 128, 0.45);
   color: #d6f6ff;
   box-shadow: 0 0 12px rgba(72, 200, 255, 0.28);
+}
+
+/* Immersive Opening Mission Lobby State */
+body.lobby-active #hudRoot,
+body.lobby-active #todBar,
+body.lobby-active #gpuProfilerOverlay,
+body.lobby-active #targetMarker,
+body.lobby-active .reticle,
+body.lobby-active .sensor-noise {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+  transition: none !important;
+}
+
+body.lobby-active.lobby-radar-pick #hudRoot {
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: none !important;
+}
+
+body.lobby-active.lobby-radar-pick .masthead,
+body.lobby-active.lobby-radar-pick .hud-rail-left,
+body.lobby-active.lobby-radar-pick .hud-dock,
+body.lobby-active.lobby-radar-pick .hud-center {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
+body.lobby-active.lobby-radar-pick .hud-rail-right {
+  opacity: 1 !important;
+  visibility: visible !important;
+  pointer-events: auto !important;
+}
+
+body.lobby-active.lobby-scenic-peek .sandbox-panel {
+  transform: translateX(calc(-100% - 36px));
+  opacity: 0;
+  pointer-events: none;
 }

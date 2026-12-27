@@ -13,6 +13,7 @@ import {
   SCENARIO_SHIP_LOADOUT_IDS,
   SCENARIO_SHIP_PLATFORM_IDS,
   SCENARIO_THREAT_IDS,
+  SCENARIO_TIME_FLOW_RATES,
   SCENARIO_TIME_OF_DAY_IDS,
   SCENARIO_WEAPON_IDS,
 } from "./reference-catalogs.js";
@@ -102,6 +103,8 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (document.environment.spaceWeatherPresetId !== undefined && (!text(document.environment.spaceWeatherPresetId) || !(document.environment.spaceWeatherPresetId in SPACE_WEATHER_PRESETS))) fail("environment.spaceWeatherPresetId", "Unknown space-weather preset");
     if (document.environment.auroraControlled !== undefined && typeof document.environment.auroraControlled !== "boolean") fail("environment.auroraControlled", "auroraControlled must be boolean");
     if (document.environment.timeOfDay !== undefined && (!text(document.environment.timeOfDay) || !knownTimesOfDay.has(document.environment.timeOfDay))) fail("environment.timeOfDay", `Unknown time-of-day preset ${String(document.environment.timeOfDay)}`);
+    if (document.environment.startHour !== undefined && (!finite(document.environment.startHour) || Number(document.environment.startHour) < 0 || Number(document.environment.startHour) > 24)) fail("environment.startHour", "startHour must be finite and in 0..24");
+    if (document.environment.timeFlowRate !== undefined && !(SCENARIO_TIME_FLOW_RATES as readonly number[]).includes(Number(document.environment.timeFlowRate))) fail("environment.timeFlowRate", `timeFlowRate must be one of ${SCENARIO_TIME_FLOW_RATES.join(", ")}`);
     if (document.environment.coastBackdropId !== undefined && (!text(document.environment.coastBackdropId) || !knownCoastBackdrops.has(document.environment.coastBackdropId))) fail("environment.coastBackdropId", `Unknown coast backdrop ${String(document.environment.coastBackdropId)}`);
   }
 

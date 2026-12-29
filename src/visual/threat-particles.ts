@@ -15,6 +15,7 @@ import {
   vec3,
   vec4,
 } from "three/tsl";
+import { softParticles } from "three/addons/tsl/utils/SoftParticles.js";
 
 export interface ThreatParticleOptions {
   nozzleZ: number;
@@ -140,7 +141,11 @@ function createTslTrailMaterial(options: ThreatParticleOptions) {
   material.positionNode = localPos;
   material.sizeNode = sizeCurve.mul(perspective).mul(uPixelRatio).mul(uIntensity);
   material.colorNode = vec4(col, 1.0);
-  material.opacityNode = alpha;
+  material.opacityNode = softParticles({
+    opacity: alpha,
+    distance: 3.2,
+    contrast: 1.6,
+  });
   material.userData.tslTrailUniforms = { uTime, uIntensity, uSeaMist };
   return material;
 }

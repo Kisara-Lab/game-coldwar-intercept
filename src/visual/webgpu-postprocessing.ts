@@ -18,6 +18,7 @@ import {
   fract,
   int,
   max,
+  metalness,
   min,
   mix,
   mrt,
@@ -27,6 +28,7 @@ import {
   pass,
   perspectiveDepthToViewZ,
   pow,
+  roughness,
   rtt,
   sample,
   screenUV,
@@ -46,6 +48,9 @@ import { temporalReproject } from "three/addons/tsl/display/TemporalReprojectNod
 import { recurrentDenoise } from "three/addons/tsl/display/RecurrentDenoiseNode.js";
 import { bloom } from "three/addons/tsl/display/BloomNode.js";
 import { ssr } from "three/addons/tsl/display/SSRNode.js";
+import { oitPass } from "three/addons/tsl/display/OITPassNode.js";
+import { godrays } from "three/addons/tsl/display/GodraysNode.js";
+import { bilateralBlur } from "three/addons/tsl/display/BilateralBlurNode.js";
 import { traa } from "three/addons/tsl/display/TRAANode.js";
 import { taau } from "three/addons/tsl/display/TAAUNode.js";
 import { fsr1 } from "three/addons/tsl/display/FSR1Node.js";
@@ -60,6 +65,7 @@ export interface NativeWebGpuPostPipeline {
   readonly postProcessing: PostProcessing;
   readonly uSunPosition: any;
   readonly uGodRayStrength: any;
+  readonly uGodRayColor: any;
   readonly uChromaticAberration: any;
   readonly uResolution: any;
   readonly uSunScreenDir: any;
@@ -74,6 +80,11 @@ export interface NativeWebGpuPostPipeline {
   readonly maxTextureDimension2D: number;
   readonly traaEnabled: boolean;
   readonly epicCinematographyEnabled: boolean;
+  readonly oitEnabled: boolean;
+  readonly oitRevealageTexture: THREE.Texture | null;
+  readonly stochasticSsrEnabled: boolean;
+  readonly godrays3dEnabled: boolean;
+  readonly multiBounceSsgiEnabled: boolean;
   readonly ssgiEnabled: boolean;
   readonly ssgiSupported: boolean;
   readonly ssgiScale: number;
@@ -84,6 +95,8 @@ export interface NativeWebGpuPostPipeline {
   readonly froxelEnabled: boolean;
   setUpscaler(mode: UpscalerMode, scale?: number): void;
   setEpicCinematography(enabled: boolean): void;
+  setStochasticSsrEnabled(enabled: boolean): void;
+  setGodrays3dEnabled(enabled: boolean): void;
   refreshResolutionLimits(): void;
   setSsgiEnabled(enabled: boolean): void;
   setHiZTexture(tex: THREE.Texture): void;
@@ -262,6 +275,7 @@ export function createNativeWebGpuPostPipeline(
   initialUpscaler: { mode: UpscalerMode; scale: number },
   initialSsgi: { enabled: boolean; supported: boolean } = { enabled: true, supported: resources.features.ssgiSupported },
   initialEpicCine: boolean = resources.preset === "epic",
+  options?: { godraySun?: THREE.DirectionalLight | null },
 ): NativeWebGpuPostPipeline {
   const isEpic = resources.preset === "epic";
   const params = new URLSearchParams(location.search);
@@ -269,10 +283,15 @@ export function createNativeWebGpuPostPipeline(
     (renderer.backend as unknown as { device?: { limits?: { maxTextureDimension2D?: number } } })
       ?.device?.limits?.maxTextureDimension2D ?? 4096,
   );
+  const godraySun = options?.godraySun ?? null;
+  const oitEnabled = isEpic && params.get("oit") !== "off";
   const ssrFlag = params.get("ssr");
   const ssrEnabled = ssrFlag === "off"
     ? false
     : isEpic || ssrFlag === "on" || params.get("hizConsumers") === "ssr";
+  let stochasticSsrEnabled = isEpic && ssrEnabled && params.get("stochasticSsr") !== "off";
+  let godrays3dEnabled = isEpic && Boolean(godraySun) && params.get("godrays3d") !== "off";
+  const multiBounceSsgiEnabled = isEpic;
   const hizEffectsEnabled = params.get("hizEffects") !== "off";
   const hizDebug = params.get("hizDebug") ?? "off";
   const hizConsumerMode = params.get("hizConsumers") ?? "both";
@@ -298,6 +317,7 @@ export function createNativeWebGpuPostPipeline(
 
   const uSunPosition = uniform(new THREE.Vector2(0.5, 0.82));
   const uGodRayStrength = uniform(0.72);
+  const uGodRayColor = uniform(new THREE.Color(0xffd29a));
   const uChromaticAberration = uniform(0.0);
   const uResolution = uniform(new THREE.Vector2(Math.max(1, innerWidth), Math.max(1, innerHeight)));
   const uSunScreenDir = uniform(new THREE.Vector2(-0.72, 0.48).normalize());
@@ -342,18 +362,53 @@ export function createNativeWebGpuPostPipeline(
   let scaleState = computeSafeScale(activeMode, initialUpscaler.scale);
   let activeScale = scaleState.effectiveScale;
 
-  // 1. Primary scene pass with velocity + normal MRT for TRAA/TAAU/FSR1 and full-scene SSGI raymarching
-  const scenePass = pass(scene, camera);
+  // 1. Primary scene pass (OITPassNode in EPIC for order-independent smoke/dust/mist; standard PassNode in Ultra)
+  const scenePass: any = oitEnabled ? oitPass(scene, camera) : pass(scene, camera);
+  if (oitEnabled) {
+    // Keep sky/cloud BackSide domes out of Weighted Blended OIT so distant clouds never collapse under McGuire-Bavoil z/200^4 weighting.
+    const shouldSkipOit = (obj: any, mat: any) =>
+      Boolean(obj?.userData?.skipOit || mat?.side === THREE.BackSide || mat?.depthTest === false);
+    const origDefault = scenePass._defaultRenderObjectFunction;
+    const origOit = scenePass._oitRenderObjectFunction;
+    scenePass._defaultRenderObjectFunction = (obj: any, sc: any, cam: any, geo: any, mat: any, grp: any, lights: any, clip: any, passId: any) => {
+      if (shouldSkipOit(obj, mat)) {
+        scenePass._renderer.renderObject(obj, sc, cam, geo, mat, grp, lights, clip, passId);
+        return;
+      }
+      origDefault(obj, sc, cam, geo, mat, grp, lights, clip, passId);
+    };
+    scenePass._oitRenderObjectFunction = (obj: any, sc: any, cam: any, geo: any, mat: any, grp: any, lights: any, clip: any, passId: any) => {
+      if (shouldSkipOit(obj, mat)) return;
+      origOit(obj, sc, cam, geo, mat, grp, lights, clip, passId);
+    };
+  }
   scenePass.setMRT(mrt({ output, velocity, normal: normalView }));
   scenePass.setResolutionScale(activeScale);
-  const colorTex = scenePass.getTextureNode("output");
+  const oitCompositeTex = oitEnabled
+    ? rtt(scenePass, null, null, { resolutionScale: activeScale })
+    : null;
+  const colorTex: any = oitCompositeTex ?? scenePass.getTextureNode("output");
   const depthTex = scenePass.getTextureNode("depth");
   const velocityTex = scenePass.getTextureNode("velocity");
   const sceneNormalTex = scenePass.getTextureNode("normal");
+  const oitRevealageTexture: THREE.Texture | null = oitEnabled
+    ? ((scenePass as any)?._oitRenderTarget?.textures?.[1] ?? null)
+    : null;
 
-  // 2. Full-res opaque hull-only pass (Layer 1) for clean GTAO, SSGI temporal denoise guides & Hi-Z depth
+  // 2. Full-res opaque hull-only pass (Layer 1) for clean GTAO, SSGI/SSR denoise guides, metalRough MRT & Hi-Z depth
   const opaquePass = pass(scene, camera);
-  opaquePass.setMRT(mrt({ output, velocity, normal: normalView, diffuseColor }));
+  if (isEpic) {
+    // Reuse slot 0 ("output") for metalRough so total = 4 x RGBA16Float = 32 B/sample (WebGPU core limit).
+    // Channel order matches Three.js RecurrentDenoiseNode: .r = roughness, .g = metalness.
+    opaquePass.setMRT(mrt({
+      output: vec4(roughness, metalness, float(0.0), float(1.0)),
+      velocity,
+      normal: normalView,
+      diffuseColor,
+    }));
+  } else {
+    opaquePass.setMRT(mrt({ output, velocity, normal: normalView, diffuseColor }));
+  }
   const opaqueLayers = new Layers();
   opaqueLayers.set(OPAQUE_HULL_LAYER);
   opaquePass.setLayers(opaqueLayers);
@@ -361,6 +416,8 @@ export function createNativeWebGpuPostPipeline(
   const opaqueVelocityTex = opaquePass.getTextureNode("velocity");
   const opaqueNormalTex = opaquePass.getTextureNode("normal");
   const opaqueDiffuseTex = opaquePass.getTextureNode("diffuseColor");
+  const opaqueMetalRoughTex = isEpic ? opaquePass.getTextureNode("output") : null;
+  const opaqueNormalSample = sample((uvNode: any) => opaqueNormalTex.sample(uvNode).rgb.normalize());
 
   const gtaoPass = ao(
     opaqueDepthTex,
@@ -415,7 +472,6 @@ export function createNativeWebGpuPostPipeline(
     ssgiReproject.maxFrames.value = 16;
     ssgiReproject.flickerSuppression.value = 1.0;
 
-    const opaqueNormalSample = sample((uvNode: any) => opaqueNormalTex.sample(uvNode).rgb.normalize());
     ssgiDenoise = recurrentDenoise(
       (ssgiReproject as any).getTextureNode(),
       camera,
@@ -483,12 +539,12 @@ export function createNativeWebGpuPostPipeline(
     return clamp(factor, 0.58, 1.0);
   })() : float(1.0);
 
-  // 4. Optional SSR (enabled by default in EPIC Observatory for metallic/wet hulls; ?ssr=on for Ultra)
+  // 4. SSR: 1st-gen mirror fallback + 2nd-gen Stochastic GGX SSR with specular temporal denoise (EPIC)
   const ssrNode = ssrEnabled
     ? ssr(
-        scenePass.getTextureNode("output"),
-        opaquePass.getTextureNode("depth"),
-        opaquePass.getTextureNode("normal") as any,
+        colorTex,
+        opaqueDepthTex,
+        opaqueNormalTex as any,
         {
           camera,
           reflectNonMetals: true,
@@ -502,6 +558,76 @@ export function createNativeWebGpuPostPipeline(
     ssrNode.resolutionScale = isEpic ? (epicCineEnabled ? 1.0 : 0.75) : 0.5;
     ssrNode.maxDistance.value = isEpic ? 64 : 48;
     ssrNode.thickness.value = 0.6;
+  }
+
+  let stochasticSsrNode: ReturnType<typeof ssr> | null = null;
+  let ssrReproject: ReturnType<typeof temporalReproject> | null = null;
+  let ssrDenoise: ReturnType<typeof recurrentDenoise> | null = null;
+  if (isEpic && ssrEnabled && opaqueMetalRoughTex) {
+    stochasticSsrNode = ssr(
+      colorTex,
+      opaqueDepthTex,
+      opaqueNormalTex as any,
+      {
+        camera,
+        stochastic: true,
+        roughnessNode: opaqueMetalRoughTex.r,
+        binaryRefine: true,
+      },
+    );
+    stochasticSsrNode.resolutionScale = epicCineEnabled ? 1.0 : 0.75;
+    stochasticSsrNode.maxDistance.value = 68;
+    stochasticSsrNode.thickness.value = 0.65;
+
+    ssrReproject = temporalReproject(
+      stochasticSsrNode.getTextureNode(),
+      opaqueDepthTex,
+      opaqueNormalTex,
+      opaqueVelocityTex,
+      camera,
+      {
+        mode: "specular",
+        hitPointReprojection: true,
+        accumulate: false,
+        normalDecode: (v: any) => v.rgb.normalize(),
+        hitDistance: stochasticSsrNode.getHitDistanceNode(),
+      },
+    );
+    ssrReproject.maxFrames.value = 12;
+    ssrReproject.flickerSuppression.value = 1.0;
+
+    ssrDenoise = recurrentDenoise(
+      (ssrReproject as any).getTextureNode(),
+      camera,
+      {
+        mode: "specular",
+        accumulate: true,
+        depth: opaqueDepthTex,
+        normal: opaqueNormalSample,
+        metalRoughness: opaqueMetalRoughTex,
+        hitDistance: stochasticSsrNode.getHitDistanceNode(),
+        raw: stochasticSsrNode.getTextureNode(),
+      },
+    );
+    ssrDenoise.radius.value = 3.5;
+    ssrDenoise.strength.value = 0.35;
+    ssrDenoise.maxFrames.value = 12;
+    ssrDenoise.flickerSuppression.value = 1.0;
+    ssrReproject.setHistoryTexture(ssrDenoise);
+  }
+
+  // 4b. True 3D shadow-raymarched Godrays (EPIC) using companion unlit shadow-casting directional light
+  const godraysPass = isEpic && godraySun ? godrays(depthTex, camera, godraySun) : null;
+  let godraysBlurH: ReturnType<typeof bilateralBlur> | null = null;
+  let godraysBlurV: ReturnType<typeof bilateralBlur> | null = null;
+  if (godraysPass) {
+    godraysPass.resolutionScale = 0.5;
+    godraysPass.raymarchSteps.value = 56;
+    godraysPass.density.value = 0.28;
+    godraysPass.maxDensity.value = 0.22;
+    godraysPass.distanceAttenuation.value = 2.6;
+    godraysBlurH = bilateralBlur(godraysPass.getTextureNode(), vec2(1, 0), 2.0, 0.08);
+    godraysBlurV = bilateralBlur(godraysBlurH.getTextureNode(), vec2(0, 1), 2.0, 0.08);
   }
 
   // 5. Native 3D Froxel volumetric scattering (zero readback)
@@ -597,7 +723,13 @@ export function createNativeWebGpuPostPipeline(
 
   const postProcessing = new PostProcessing(renderer);
 
-  const buildOutputGraph = (mode: UpscalerMode, useSsgi: boolean, useEpicCine: boolean) => {
+  const buildOutputGraph = (
+    mode: UpscalerMode,
+    useSsgi: boolean,
+    useEpicCine: boolean,
+    useStochasticSsr: boolean,
+    useGodrays3d: boolean,
+  ) => {
     if (hizDebug === "depth") {
       return vec4(
         vec3(float(1.0).sub(hizTexNode.sample(screenUV).level(float(0)).r.div(camera.far)).clamp(0, 1))
@@ -635,12 +767,32 @@ export function createNativeWebGpuPostPipeline(
       const aoFloor = useEpicCine ? 0.78 : 0.70;
       const ssgiAo = mix(float(1.0), clamp(ssgiSample.a, 0.0, 1.0).mul(aoRange).add(aoFloor), isHull);
       const albedo = clamp(opaqueDiffuseTex.sample(screenUV).rgb, 0.0, 1.0);
-      const giBounce = albedo.mul(min(max(ssgiSample.rgb, vec3(0.0)), vec3(2.2))).mul(isHull);
+      const giIrradiance = min(max(ssgiSample.rgb, vec3(0.0)), vec3(2.0));
+      const gi1 = albedo.mul(giIrradiance);
+      // Energy-conserving 2-bounce Neumann GI term on EPIC opaque hulls (rho < 1, zero firefly runaway)
+      const giBounce = (multiBounceSsgiEnabled
+        ? gi1.add(albedo.mul(gi1).mul(0.55))
+        : gi1
+      ).mul(isHull);
       shadedBase = upscaledColor.rgb.mul(ssgiAo).mul(hizShading).add(giBounce);
     } else {
       shadedBase = upscaledColor.rgb.mul(boundedAo).mul(hizShading);
     }
-    if (ssrNode) {
+    if (useStochasticSsr && ssrDenoise && opaqueMetalRoughTex) {
+      const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
+      const ssrTex = (ssrDenoise as any).getTextureNode().sample(screenUV);
+      const mr = opaqueMetalRoughTex.sample(screenUV);
+      const hullRoughness = clamp(mr.r, 0.04, 1.0);
+      const hullMetalness = clamp(mr.g, 0.0, 1.0);
+      const smoothness = float(1.0).sub(hullRoughness);
+      // Physical blend: matte haze-gray steel stays clean; wet decks, glass & polished radomes pop
+      const reflWeight = mix(
+        float(0.05),
+        float(0.42),
+        clamp(hullMetalness.mul(0.78).add(smoothness.mul(smoothness).mul(0.48)), 0.0, 1.0),
+      ).mul(useEpicCine ? 0.88 : 1.0);
+      shadedBase = mix(shadedBase, ssrTex.rgb, clamp(ssrTex.a, 0.0, 1.0).mul(reflWeight).mul(isHullSsr));
+    } else if (ssrNode) {
       const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
       const ssrTex = ssrNode.getTextureNode();
       // Mask hull SSR onto opaque hulls only so ocean keeps pure hybrid planar + Sky-View LUT reflection
@@ -692,27 +844,65 @@ export function createNativeWebGpuPostPipeline(
         base,
       );
 
-      const rayStep = uSunPosition.sub(uv).div(28.0);
-      const rayUv = uv.toVar();
-      const illum = float(0).toVar();
-      const wSum = float(0).toVar();
-      const decay = float(1).toVar();
-      Loop({ start: int(0), end: int(28), type: "int", condition: "<" }, () => {
-        rayUv.addAssign(rayStep);
-        const sCol = colorTex.sample(clamp(rayUv, 0.0, 1.0)).rgb;
-        const lum = dot(sCol, vec3(0.2126, 0.7152, 0.0722));
-        const trans = smoothstep(0.28, 0.78, lum);
-        illum.addAssign(trans.mul(decay));
-        wSum.addAssign(decay);
-        decay.mulAssign(0.945);
-      });
-      const localLum = dot(base, vec3(0.2126, 0.7152, 0.0722));
-      const localTrans = smoothstep(0.28, 0.78, localLum);
-      const shafts = max(float(0), illum.div(max(wSum, 0.001)).sub(localTrans.mul(0.72)));
-      const radialFade = float(1.0).sub(smoothstep(0.12, 0.92, uv.sub(uSunPosition).length()));
-      const horizonFade = smoothstep(0.02, 0.3, uv.y);
-      const rays = min(float(0.13), shafts.mul(uGodRayStrength).mul(0.46).mul(radialFade).mul(horizonFade));
-      let withRays: any = caBase.add(vec3(1.0, 0.76, 0.48).mul(rays));
+      let withRays: any;
+      if (useGodrays3d && godraysBlurV) {
+        // Depth-aware edge-pushed sampling prevents mast/hull light leaking from half-res 3D shadow godrays.
+        const centerDist = mul(
+          perspectiveDepthToViewZ(opaqueDepthTex.sample(uv).r, float(camera.near), float(camera.far)),
+          float(-1),
+        );
+        const texel = vec2(1.0).div(max(uResolution, vec2(1.0)));
+        const rayUvBest = uv.toVar();
+        const bestDiff = float(1e6).toVar();
+        const offsets = [
+          [0, 0],
+          [1.5, 0],
+          [-1.5, 0],
+          [0, 1.5],
+          [0, -1.5],
+        ];
+        for (const [ox, oy] of offsets) {
+          const sUv = clamp(uv.add(vec2(ox, oy).mul(texel)), 0.0, 1.0);
+          const sDist = mul(
+            perspectiveDepthToViewZ(opaqueDepthTex.sample(sUv).r, float(camera.near), float(camera.far)),
+            float(-1),
+          );
+          const diff = sDist.sub(centerDist).abs();
+          const better = diff.lessThan(bestDiff);
+          bestDiff.assign(better.select(diff, bestDiff));
+          rayUvBest.assign(better.select(sUv, rayUvBest));
+        }
+        const rayDensity = clamp(godraysBlurV.getTextureNode().sample(rayUvBest).r, 0.0, 1.0);
+        const isSkyPixel = smoothstep(0.992, 0.9992, opaqueDepthTex.sample(rayUvBest).r);
+        // Sculpted contrast curve + sky attenuation: keeps warm shafts around masts/superstructure without bleaching clouds/sky.
+        const sculptedRay = pow(max(rayDensity.sub(0.08), float(0.0001)).div(0.92), float(1.38));
+        const skyAtten = mix(float(1.0), float(0.30), isSkyPixel);
+        const horizonFade = smoothstep(0.0, 0.16, uv.y);
+        const rays3d = min(float(0.16), sculptedRay.mul(uGodRayStrength).mul(0.38).mul(horizonFade).mul(skyAtten));
+        withRays = caBase.add(uGodRayColor.rgb.mul(vec3(1.0, 0.88, 0.72)).mul(rays3d));
+      } else {
+        const rayStep = uSunPosition.sub(uv).div(28.0);
+        const rayUv = uv.toVar();
+        const illum = float(0).toVar();
+        const wSum = float(0).toVar();
+        const decay = float(1).toVar();
+        Loop({ start: int(0), end: int(28), type: "int", condition: "<" }, () => {
+          rayUv.addAssign(rayStep);
+          const sCol = colorTex.sample(clamp(rayUv, 0.0, 1.0)).rgb;
+          const lum = dot(sCol, vec3(0.2126, 0.7152, 0.0722));
+          const trans = smoothstep(0.28, 0.78, lum);
+          illum.addAssign(trans.mul(decay));
+          wSum.addAssign(decay);
+          decay.mulAssign(0.945);
+        });
+        const localLum = dot(base, vec3(0.2126, 0.7152, 0.0722));
+        const localTrans = smoothstep(0.28, 0.78, localLum);
+        const shafts = max(float(0), illum.div(max(wSum, 0.001)).sub(localTrans.mul(0.72)));
+        const radialFade = float(1.0).sub(smoothstep(0.12, 0.92, uv.sub(uSunPosition).length()));
+        const horizonFade = smoothstep(0.02, 0.3, uv.y);
+        const rays = min(float(0.13), shafts.mul(uGodRayStrength).mul(0.46).mul(radialFade).mul(horizonFade));
+        withRays = caBase.add(vec3(1.0, 0.76, 0.48).mul(rays));
+      }
 
       if (useEpicCine) {
         // Subtle HDR anamorphic horizontal streak glare derived from the thresholded bloom buffer.
@@ -758,12 +948,19 @@ export function createNativeWebGpuPostPipeline(
     })();
   };
 
-  postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled);
+  postProcessing.outputNode = buildOutputGraph(
+    activeMode,
+    ssgiEnabled,
+    epicCineEnabled,
+    stochasticSsrEnabled,
+    godrays3dEnabled,
+  );
 
   return {
     postProcessing,
     uSunPosition,
     uGodRayStrength,
+    uGodRayColor,
     uChromaticAberration,
     uResolution,
     uSunScreenDir,
@@ -798,6 +995,15 @@ export function createNativeWebGpuPostPipeline(
     get epicCinematographyEnabled() {
       return epicCineEnabled;
     },
+    oitEnabled,
+    oitRevealageTexture,
+    get stochasticSsrEnabled() {
+      return stochasticSsrEnabled;
+    },
+    get godrays3dEnabled() {
+      return godrays3dEnabled;
+    },
+    multiBounceSsgiEnabled,
     get ssgiEnabled() {
       return ssgiEnabled;
     },
@@ -825,8 +1031,9 @@ export function createNativeWebGpuPostPipeline(
       scaleState = nextState;
       activeScale = nextState.effectiveScale;
       scenePass.setResolutionScale(activeScale);
+      oitCompositeTex?.setResolutionScale(activeScale);
       syncTaauTuning(activeScale);
-      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled);
+      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled, stochasticSsrEnabled, godrays3dEnabled);
       postProcessing.needsUpdate = true;
     },
     setEpicCinematography(enabled) {
@@ -836,8 +1043,24 @@ export function createNativeWebGpuPostPipeline(
       ssgiScale = resolveSsgiScale();
       if (ssgiPass) ssgiPass.resolutionScale = ssgiScale;
       if (ssgiPacked) ssgiPacked.setResolutionScale(ssgiScale);
-      if (ssrNode) ssrNode.resolutionScale = isEpic ? (epicCineEnabled ? 1.0 : 0.75) : 0.5;
-      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled);
+      const nextSsrScale = isEpic ? (epicCineEnabled ? 1.0 : 0.75) : 0.5;
+      if (ssrNode) ssrNode.resolutionScale = nextSsrScale;
+      if (stochasticSsrNode) stochasticSsrNode.resolutionScale = nextSsrScale;
+      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled, stochasticSsrEnabled, godrays3dEnabled);
+      postProcessing.needsUpdate = true;
+    },
+    setStochasticSsrEnabled(enabled) {
+      const next = isEpic && ssrEnabled && Boolean(stochasticSsrNode) && enabled;
+      if (next === stochasticSsrEnabled) return;
+      stochasticSsrEnabled = next;
+      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled, stochasticSsrEnabled, godrays3dEnabled);
+      postProcessing.needsUpdate = true;
+    },
+    setGodrays3dEnabled(enabled) {
+      const next = isEpic && Boolean(godraysPass) && enabled;
+      if (next === godrays3dEnabled) return;
+      godrays3dEnabled = next;
+      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled, stochasticSsrEnabled, godrays3dEnabled);
       postProcessing.needsUpdate = true;
     },
     refreshResolutionLimits() {
@@ -847,6 +1070,7 @@ export function createNativeWebGpuPostPipeline(
       if (changedScale) {
         activeScale = nextState.effectiveScale;
         scenePass.setResolutionScale(activeScale);
+        oitCompositeTex?.setResolutionScale(activeScale);
         syncTaauTuning(activeScale);
       }
     },
@@ -854,7 +1078,7 @@ export function createNativeWebGpuPostPipeline(
       const next = ssgiSupported && enabled;
       if (next === ssgiEnabled) return;
       ssgiEnabled = next;
-      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled);
+      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled, stochasticSsrEnabled, godrays3dEnabled);
       postProcessing.needsUpdate = true;
     },
     setHiZTexture(tex) {
@@ -881,6 +1105,13 @@ export function createNativeWebGpuPostPipeline(
       await postProcessing.renderAsync();
     },
     dispose() {
+      (godraysBlurV as any)?.dispose?.();
+      (godraysBlurH as any)?.dispose?.();
+      (godraysPass as any)?.dispose?.();
+      (ssrDenoise as any)?.dispose?.();
+      (ssrReproject as any)?.dispose?.();
+      (stochasticSsrNode as any)?.dispose?.();
+      (oitCompositeTex as any)?.dispose?.();
       (ssgiDenoise as any)?.dispose?.();
       (ssgiReproject as any)?.dispose?.();
       (ssgiPacked as any)?.dispose?.();

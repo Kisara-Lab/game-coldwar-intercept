@@ -27,6 +27,7 @@ import {
   vec4,
   vertexIndex,
 } from "three/tsl";
+import { softParticles } from "three/addons/tsl/utils/SoftParticles.js";
 import type { GpuTimestampPassHook } from "./webgpu-profiler";
 
 export type GpuParticleKind = "spray" | "debris" | "chaff" | "flare";
@@ -293,7 +294,11 @@ export function createNativeWebGpuParticleRuntime(
   const finalCol = mix(colA, colB, smoothstep(1.2, 1.8, kindVal));
 
   material.colorNode = vec4(finalCol, 1);
-  material.opacityNode = softDisc.mul(aliveAlpha).mul(0.82);
+  material.opacityNode = softParticles({
+    opacity: softDisc.mul(aliveAlpha).mul(0.82),
+    distance: 2.8,
+    contrast: 1.8,
+  });
 
   const object = new Points(geometry, material);
   object.name = "native-webgpu-storage-particles";

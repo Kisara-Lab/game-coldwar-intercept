@@ -104,7 +104,14 @@ import {
   type ShipNocturnalLightingController,
 } from "./visual/ship-nocturnal-lighting";
 import { initializeNativeWebGpuUltra, type NativeWebGpuUltraResources } from "./visual/webgpu-ultra";
-import { createNativeWebGpuPostPipeline, resolveInitialSsgi, resolveInitialUpscaler, tagOpaqueHullLayers, type NativeWebGpuPostPipeline } from "./visual/webgpu-postprocessing";
+import {
+  createNativeWebGpuPostPipeline,
+  resolveInitialEpicCinematography,
+  resolveInitialSsgi,
+  resolveInitialUpscaler,
+  tagOpaqueHullLayers,
+  type NativeWebGpuPostPipeline,
+} from "./visual/webgpu-postprocessing";
 import { createWebGpuTileShadowController, resolveInitialTileShadow, type WebGpuTileShadowController } from "./visual/webgpu-tile-shadow";
 import { attachShipDamageController, type ShipDamageController, type ShipDamagePreset } from "./visual/ship-damage-system";
 import { createLaunchEffectsManager, type LaunchEffectKind } from "./visual/launch-effects";
@@ -123,9 +130,12 @@ import { TacticalAudioBus } from "./audio/tactical-audio-bus";
 import {
   DEFAULT_USER_SETTINGS,
   loadUserSettings,
+  presetIdToUpscalerSelection,
   saveUserSettings,
+  upscalerSelectionToPresetId,
   type GraphicsTier,
   type UpscalerMode,
+  type UpscalerPresetId,
   type UserSettings,
 } from "./ui/settings";
 import { AlertManager } from "./ui/alerts";
@@ -410,7 +420,15 @@ let webGpuUltraResult: NativeWebGpuUltraResources | null = null;
 let nativePostPipeline: NativeWebGpuPostPipeline | null = null;
 let tileShadowController: WebGpuTileShadowController | null = null;
 let webGpuProfiler: WebGpuProfiler | null = null;
-let activeUpscalerSelection = resolveInitialUpscaler(initialSettings.upscalerMode, initialSettings.upscalerScale);
+let activeUpscalerSelection = resolveInitialUpscaler(
+  initialSettings.upscalerMode,
+  initialSettings.upscalerScale,
+  isEpicObservatory,
+);
+let activeEpicCineEnabled = resolveInitialEpicCinematography(
+  initialSettings.epicCinematography,
+  isEpicObservatory,
+);
 let activeSsgiEnabled = initialSettings.ssgiEnabled;
 let activeTileShadowEnabled = resolveInitialTileShadow(initialSettings.tileShadowEnabled);
 let webGpuFrameInFlight = false;
@@ -461,6 +479,7 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
         enabled: activeSsgiEnabled,
         supported: webGpuUltraResult.features.ssgiSupported,
       },
+      activeEpicCineEnabled,
     );
     const maxArrayLayers = Number(
       (bootedRenderer.webgpuRenderer.backend as unknown as { device?: { limits?: { maxTextureArrayLayers?: number } } })
@@ -477,15 +496,55 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
     webGpuUltraError = error instanceof Error ? error.message : String(error);
   }
 }
+const formatUpscalerResBadge = (): string => {
+  if (!isNativeWebGpu || !nativePostPipeline) return "";
+  const { internalWidth, internalHeight, outputWidth, outputHeight, internalScale, scaleClamped } = nativePostPipeline;
+  const tag = scaleClamped ? `CLAMPED ${internalScale.toFixed(2)}× · ` : `${internalScale.toFixed(2)}× · `;
+  return `${tag}${internalWidth}×${internalHeight} → ${outputWidth}×${outputHeight}`;
+};
+const syncUpscalerControls = () => {
+  const preset = upscalerSelectionToPresetId(
+    activeUpscalerSelection.mode,
+    activeUpscalerSelection.scale,
+    isEpicObservatory,
+  );
+  const cfgUpscalerEl = document.querySelector("#cfgUpscaler") as HTMLSelectElement | null;
+  if (cfgUpscalerEl && cfgUpscalerEl.value !== preset) cfgUpscalerEl.value = preset;
+  const sbEpicSuperResEl = document.querySelector("#sbEpicSuperRes") as HTMLSelectElement | null;
+  if (sbEpicSuperResEl && sbEpicSuperResEl.value !== preset) sbEpicSuperResEl.value = preset;
+  const cfgEpicCineEl = document.querySelector("#cfgEpicCine") as HTMLInputElement | null;
+  if (cfgEpicCineEl && cfgEpicCineEl.checked !== activeEpicCineEnabled) cfgEpicCineEl.checked = activeEpicCineEnabled;
+  const sbEpicCineEl = document.querySelector("#sbEpicCine") as HTMLInputElement | null;
+  if (sbEpicCineEl && sbEpicCineEl.checked !== activeEpicCineEnabled) sbEpicCineEl.checked = activeEpicCineEnabled;
+  const resText = formatUpscalerResBadge();
+  const cfgBadge = document.querySelector("#cfgUpscalerResBadge") as HTMLElement | null;
+  if (cfgBadge) cfgBadge.textContent = resText;
+  const sbResInfo = document.querySelector("#sbEpicResInfo") as HTMLElement | null;
+  if (sbResInfo) sbResInfo.textContent = resText || (isEpicObservatory ? "READY" : "ENABLE EPIC TO ACTIVATE");
+};
 const applyUpscalerMode = (mode: UpscalerMode, scale?: number) => {
-  const nextScale = mode === "traa" ? 1.0 : (scale ?? userSettings.upscalerScale ?? 0.75);
+  const maxScale = isEpicObservatory ? 2.0 : 1.0;
+  const rawScale = mode === "traa" ? 1.0 : (scale ?? userSettings.upscalerScale ?? 0.75);
+  const nextScale = Math.max(0.5, Math.min(maxScale, rawScale));
   userSettings.upscalerMode = mode;
   if (mode !== "traa") userSettings.upscalerScale = nextScale;
   saveUserSettings(userSettings);
   activeUpscalerSelection = { mode, scale: nextScale };
   nativePostPipeline?.setUpscaler(mode, nextScale);
-  const cfgUpscalerEl = document.querySelector("#cfgUpscaler") as HTMLSelectElement | null;
-  if (cfgUpscalerEl && cfgUpscalerEl.value !== mode) cfgUpscalerEl.value = mode;
+  syncUpscalerControls();
+  updateWebGpuUltraStatus();
+};
+const applyUpscalerPreset = (preset: UpscalerPresetId) => {
+  const sel = presetIdToUpscalerSelection(preset);
+  applyUpscalerMode(sel.mode, sel.scale);
+};
+const applyEpicCinematography = (enabled: boolean) => {
+  userSettings.epicCinematography = enabled;
+  saveUserSettings(userSettings);
+  activeEpicCineEnabled = isEpicObservatory && enabled;
+  nativePostPipeline?.setEpicCinematography(activeEpicCineEnabled);
+  syncUpscalerControls();
+  updateWebGpuUltraStatus();
 };
 const applySsgiEnabled = (enabled: boolean) => {
   const supported = webGpuUltraResult?.features.ssgiSupported ?? false;
@@ -3537,6 +3596,23 @@ const sbEpicRiskText = sbEpicRiskBox.querySelector("#sbWebGpuEpicRiskText") as H
 const sbEpicAcceptRiskInput = sbEpicRiskBox.querySelector("#sbWebGpuEpicAcceptRisk") as HTMLInputElement;
 const sbEpicAcceptLabel = sbEpicRiskBox.querySelector("#sbWebGpuEpicAcceptLabel") as HTMLSpanElement;
 
+const sbEpicSuperResBox = document.createElement("div");
+sbEpicSuperResBox.id = "sbEpicSuperResBox";
+sbEpicSuperResBox.className = "lobby-epic-risk-box";
+sbEpicSuperResBox.style.marginTop = "4px";
+sbEpicSuperResBox.style.borderColor = "rgba(255,216,138,0.45)";
+sbEpicSuperResBox.hidden = !(isEpicObservatory || bootedRenderer.epicRiskGatePending);
+sbEpicSuperResBox.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px"><span style="color:#ffd88a;font-size:10px;letter-spacing:0.6px">EPIC 超分 / SUPER-RES</span><span id="sbEpicResInfo" style="color:#b8d7ea;font-size:10px"></span></div><select id="sbEpicSuperRes" style="width:100%;margin-bottom:4px;padding:3px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(255,216,138,0.38);color:#fff2d1;font:10.5px/1.3 'IBM Plex Mono',monospace"><option value="taau-2.0">EPIC 2.0× 核弹超采 (LANCZOS2 + RCAS)</option><option value="taau-1.5">EPIC 1.5× 极限超采 (LANCZOS2 + RCAS)</option><option value="taau-1.25">EPIC 1.25× 平衡超采 (LANCZOS2 + RCAS)</option><option value="traa">TRAA 1.0× 原生抗锯齿</option><option value="taau-0.85">EPIC 0.85× 高质超分 (TAAU-HQ)</option><option value="taau-0.75">TAAU 0.75× 性能超分</option><option value="fsr1">FSR1 0.75× (EASU + RCAS)</option></select><label class="sandbox-toggle" style="margin:0;color:#fff2d1;font-size:10.5px"><input id="sbEpicCine" type="checkbox"> 电影美术增强 (1.0× SSGI/SSR · 32³ LUT · 炫光)</label>`;
+sandbox.insertBefore(sbEpicSuperResBox, sandbox.querySelector("#sbStart"));
+const sbEpicSuperResSelect = sbEpicSuperResBox.querySelector("#sbEpicSuperRes") as HTMLSelectElement;
+const sbEpicCineInput = sbEpicSuperResBox.querySelector("#sbEpicCine") as HTMLInputElement;
+sbEpicSuperResSelect.addEventListener("change", () => {
+  applyUpscalerPreset(sbEpicSuperResSelect.value as UpscalerPresetId);
+});
+sbEpicCineInput.addEventListener("change", () => {
+  applyEpicCinematography(sbEpicCineInput.checked);
+});
+
 let cfgEpicRiskBox: HTMLDivElement | null = null;
 let cfgEpicRiskText: HTMLDivElement | null = null;
 let cfgEpicAcceptRiskInput: HTMLInputElement | null = null;
@@ -3621,7 +3697,11 @@ function updateWebGpuUltraStatus() {
   telemetryBridge.set("webGpuUltraTemporal", nativeActive && nativePostPipeline ? `NATIVE_${nativePostPipeline.upscalerMode.toUpperCase()}_${nativePostPipeline.internalScale.toFixed(2)}X` : "OFF");
   telemetryBridge.set("webGpuUpscaler", nativeActive && nativePostPipeline ? nativePostPipeline.upscalerMode : "off");
   telemetryBridge.set("webGpuUltraInternalScale", nativeActive && nativePostPipeline ? nativePostPipeline.internalScale.toFixed(2) : "1.00");
-  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? (epicActive ? "SSGI_RECURRENT_0.75X_4X16_SSR" : "SSGI_RECURRENT_0.5X") : "GTAO_FALLBACK") : "OFF");
+  telemetryBridge.set("webGpuUltraInternalRes", nativeActive && nativePostPipeline ? `${nativePostPipeline.internalWidth}x${nativePostPipeline.internalHeight}` : "0x0");
+  telemetryBridge.set("webGpuUltraOutputRes", nativeActive && nativePostPipeline ? `${nativePostPipeline.outputWidth}x${nativePostPipeline.outputHeight}` : "0x0");
+  telemetryBridge.set("webGpuUltraScaleClamped", nativeActive && nativePostPipeline ? String(nativePostPipeline.scaleClamped) : "false");
+  telemetryBridge.set("webGpuEpicCine", epicActive && nativePostPipeline?.epicCinematographyEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? (epicActive ? (nativePostPipeline.epicCinematographyEnabled ? "SSGI_RECURRENT_1.0X_4X16_SSR" : "SSGI_RECURRENT_0.75X_4X16_SSR") : "SSGI_RECURRENT_0.5X") : "GTAO_FALLBACK") : "OFF");
   telemetryBridge.set("webGpuUltraTileShadow", tileLabel);
   telemetryBridge.set("webGpuUltraShadowRes", nativeActive && tileShadowController ? tileShadowController.effectiveResolution : "2048x2048");
   telemetryBridge.set("webGpuF16", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.shaderF16Enabled) : "false");
@@ -3661,6 +3741,7 @@ async function configureWebGpuUltra(requested: boolean, epic = false) {
       : "standard";
   if (targetTier === "webgpu-epic" && !userSettings.epicRiskAccepted) {
     sbEpicRiskBox.hidden = false;
+    sbEpicSuperResBox.hidden = false;
     updateWebGpuUltraStatus();
     sbEpicAcceptRiskInput.focus();
     return;
@@ -3679,6 +3760,7 @@ webGpuUltraInput.addEventListener("change", () => {
   if (webGpuUltraInput.checked && webGpuEpicInput.checked) {
     webGpuEpicInput.checked = false;
     sbEpicRiskBox.hidden = true;
+    sbEpicSuperResBox.hidden = true;
   }
   void configureWebGpuUltra(webGpuUltraInput.checked, false);
 });
@@ -3686,6 +3768,7 @@ webGpuEpicInput.addEventListener("change", () => {
   if (webGpuEpicInput.checked) {
     webGpuUltraInput.checked = true;
     sbEpicRiskBox.hidden = false;
+    sbEpicSuperResBox.hidden = false;
     if (!userSettings.epicRiskAccepted) {
       updateWebGpuUltraStatus();
       sbEpicAcceptRiskInput.focus();
@@ -3693,6 +3776,7 @@ webGpuEpicInput.addEventListener("change", () => {
     }
   } else {
     sbEpicRiskBox.hidden = true;
+    sbEpicSuperResBox.hidden = true;
   }
   void configureWebGpuUltra(webGpuEpicInput.checked || webGpuUltraInput.checked, webGpuEpicInput.checked);
 });
@@ -3708,6 +3792,7 @@ sbEpicAcceptRiskInput.addEventListener("change", () => {
   } else if (webGpuEpicInput.checked) {
     webGpuEpicInput.checked = false;
     sbEpicRiskBox.hidden = true;
+    sbEpicSuperResBox.hidden = true;
     if (cfgEpicRiskBox) cfgEpicRiskBox.hidden = true;
     const fallbackTier: GraphicsTier = isNativeWebGpu ? "webgpu-ultra" : (highQualityEnvironmentInput.checked ? "high-quality" : "standard");
     userSettings.graphicsTier = fallbackTier;
@@ -7219,13 +7304,18 @@ settingsModal.innerHTML = `<div class="restart-confirm-card settings-card">
       <div id="cfgEpicRiskText" style="margin-bottom:6px"></div>
       <label class="sandbox-toggle" style="margin:0;color:#fff2d1"><input id="cfgEpicAcceptRisk" type="checkbox"> <span id="cfgEpicAcceptLabel"></span></label>
     </div>
-    <label>ULTRA UPSCALER
+    <label>ULTRA / EPIC UPSCALER <span id="cfgUpscalerResBadge" style="margin-left:6px;color:#6be6ff;font-size:10px"></span>
       <select id="cfgUpscaler">
+        <option value="taau-2.0">EPIC 2.0x NUCLEAR SSAA (LANCZOS2 + RCAS)</option>
+        <option value="taau-1.5">EPIC 1.5x ULTRA SSAA (LANCZOS2 + RCAS)</option>
+        <option value="taau-1.25">EPIC 1.25x BALANCED SSAA (LANCZOS2 + RCAS)</option>
         <option value="traa">TRAA (1.0x NATIVE)</option>
-        <option value="taau">TAAU (0.75x LANCZOS2 + RCAS)</option>
+        <option value="taau-0.85">EPIC 0.85x TAAU QUALITY (LANCZOS2 + RCAS)</option>
+        <option value="taau-0.75">TAAU (0.75x LANCZOS2 + RCAS)</option>
         <option value="fsr1">FSR1 (0.75x EASU + RCAS)</option>
       </select>
     </label>
+    <label class="sandbox-toggle"><input id="cfgEpicCine" type="checkbox"> EPIC CINEMATOGRAPHY (1.0x SSGI/SSR · 32³ LUT · ANAMORPHIC)</label>
     <label class="sandbox-toggle"><input id="cfgSsgi" type="checkbox"> ULTRA SSGI (RECURRENT)</label>
     <label class="sandbox-toggle"><input id="cfgTileShadow" type="checkbox"> TILE SHADOW (4K 2x2)</label>
     <label class="sandbox-toggle"><input id="cfgAurora" type="checkbox"> ${t("settings.aurora")}</label>
@@ -7326,6 +7416,7 @@ cfgEpicAcceptRiskInput = settingsModal.querySelector("#cfgEpicAcceptRisk") as HT
 cfgEpicAcceptLabel = settingsModal.querySelector("#cfgEpicAcceptLabel") as HTMLSpanElement;
 refreshEpicRiskCopy();
 const cfgUpscaler = settingsModal.querySelector("#cfgUpscaler") as HTMLSelectElement;
+const cfgEpicCine = settingsModal.querySelector("#cfgEpicCine") as HTMLInputElement;
 const cfgSsgi = settingsModal.querySelector("#cfgSsgi") as HTMLInputElement;
 const cfgTileShadow = settingsModal.querySelector("#cfgTileShadow") as HTMLInputElement;
 const cfgAurora = settingsModal.querySelector("#cfgAurora") as HTMLInputElement;
@@ -7343,7 +7434,13 @@ function syncSettingsUiFromState() {
   if (cfgEpicAcceptRiskInput) cfgEpicAcceptRiskInput.checked = userSettings.epicRiskAccepted || bootedRenderer.epicRiskAccepted;
   if (cfgEpicRiskBox) cfgEpicRiskBox.hidden = cfgGraphicsTier.value !== "webgpu-epic";
   refreshEpicRiskCopy();
-  cfgUpscaler.value = activeUpscalerSelection.mode;
+  for (const opt of Array.from(cfgUpscaler.options)) {
+    const isEpicOnly = opt.value === "taau-2.0" || opt.value === "taau-1.5" || opt.value === "taau-1.25" || opt.value === "taau-0.85";
+    if (isEpicOnly) opt.disabled = !isEpicObservatory;
+  }
+  cfgEpicCine.checked = activeEpicCineEnabled;
+  cfgEpicCine.disabled = !isEpicObservatory;
+  syncUpscalerControls();
   cfgSsgi.checked = activeSsgiEnabled;
   cfgSsgi.disabled = !isNativeWebGpu || !(webGpuUltraResult?.features.ssgiSupported ?? false);
   cfgTileShadow.checked = activeTileShadowEnabled;
@@ -7400,6 +7497,7 @@ cfgGraphicsTier.addEventListener("change", () => {
   } else if (cfgEpicRiskBox) {
     cfgEpicRiskBox.hidden = true;
     sbEpicRiskBox.hidden = true;
+    sbEpicSuperResBox.hidden = true;
   }
   userSettings.graphicsTier = nextTier;
   saveUserSettings(userSettings);
@@ -7438,6 +7536,7 @@ cfgEpicAcceptRiskInput?.addEventListener("change", () => {
     saveUserSettings(userSettings);
     if (cfgEpicRiskBox) cfgEpicRiskBox.hidden = true;
     sbEpicRiskBox.hidden = true;
+    sbEpicSuperResBox.hidden = true;
     webGpuEpicInput.checked = false;
     webGpuUltraInput.checked = safeTier === "webgpu-ultra";
     updateWebGpuUltraStatus();
@@ -7446,7 +7545,10 @@ cfgEpicAcceptRiskInput?.addEventListener("change", () => {
   }
 });
 cfgUpscaler.addEventListener("change", () => {
-  applyUpscalerMode(cfgUpscaler.value as UpscalerMode);
+  applyUpscalerPreset(cfgUpscaler.value as UpscalerPresetId);
+});
+cfgEpicCine.addEventListener("change", () => {
+  applyEpicCinematography(cfgEpicCine.checked);
 });
 cfgSsgi.addEventListener("change", () => {
   applySsgiEnabled(cfgSsgi.checked);
@@ -12662,7 +12764,11 @@ function tick(now: number) {
   telemetryBridge.set("webGpuUltraTemporal", nativeActive && nativePostPipeline ? `NATIVE_${nativePostPipeline.upscalerMode.toUpperCase()}_${nativePostPipeline.internalScale.toFixed(2)}X` : "OFF");
   telemetryBridge.set("webGpuUpscaler", nativeActive && nativePostPipeline ? nativePostPipeline.upscalerMode : "off");
   telemetryBridge.set("webGpuUltraInternalScale", nativeActive && nativePostPipeline ? nativePostPipeline.internalScale.toFixed(2) : "1.00");
-  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? (epicActive ? "SSGI_RECURRENT_0.75X_4X16_SSR" : "SSGI_RECURRENT_0.5X") : "GTAO_FALLBACK") : "OFF");
+  telemetryBridge.set("webGpuUltraInternalRes", nativeActive && nativePostPipeline ? `${nativePostPipeline.internalWidth}x${nativePostPipeline.internalHeight}` : "0x0");
+  telemetryBridge.set("webGpuUltraOutputRes", nativeActive && nativePostPipeline ? `${nativePostPipeline.outputWidth}x${nativePostPipeline.outputHeight}` : "0x0");
+  telemetryBridge.set("webGpuUltraScaleClamped", nativeActive && nativePostPipeline ? String(nativePostPipeline.scaleClamped) : "false");
+  telemetryBridge.set("webGpuEpicCine", epicActive && nativePostPipeline?.epicCinematographyEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? (epicActive ? (nativePostPipeline.epicCinematographyEnabled ? "SSGI_RECURRENT_1.0X_4X16_SSR" : "SSGI_RECURRENT_0.75X_4X16_SSR") : "SSGI_RECURRENT_0.5X") : "GTAO_FALLBACK") : "OFF");
   telemetryBridge.set("webGpuUltraTileShadow", tileLabel);
   telemetryBridge.set("webGpuUltraShadowRes", nativeActive && tileShadowController ? tileShadowController.effectiveResolution : "2048x2048");
   telemetryBridge.set("webGpuF16", nativeActive && webGpuUltraResult ? String(webGpuUltraResult.features.shaderF16Enabled) : "false");
@@ -13347,6 +13453,18 @@ function tick(now: number) {
             webGpuProfiler.updateHud({
               upscaler: nativePostPipeline!.upscalerMode,
               internalScale: nativePostPipeline!.internalScale,
+              isEpic: isEpicObservatory,
+              activePreset: upscalerSelectionToPresetId(
+                nativePostPipeline!.upscalerMode,
+                nativePostPipeline!.internalScale,
+                isEpicObservatory,
+              ),
+              scaleClamped: nativePostPipeline!.scaleClamped,
+              internalWidth: nativePostPipeline!.internalWidth,
+              internalHeight: nativePostPipeline!.internalHeight,
+              outputWidth: nativePostPipeline!.outputWidth,
+              outputHeight: nativePostPipeline!.outputHeight,
+              epicCineEnabled: nativePostPipeline!.epicCinematographyEnabled,
               ssgiEnabled: nativePostPipeline!.ssgiEnabled,
               ssgiSupported: nativePostPipeline!.ssgiSupported,
               tileShadowEnabled: Boolean(tileShadowController?.enabled),
@@ -13354,7 +13472,9 @@ function tick(now: number) {
               shadowGridLabel: tileShadowController?.tilesLabel ?? "2x2",
               tierLabel: isEpicObservatory ? "WEBGPU EPIC • OBSERVATORY" : "WEBGPU PROFILER",
               froxelLabel: isEpicObservatory ? "160x90x64 (32L)" : "120x68x48",
-              ssgiLabel: isEpicObservatory ? "ON (0.75x 4x16) + SSR" : "ON (RECURRENT 0.5x)",
+              ssgiLabel: isEpicObservatory
+                ? (nativePostPipeline!.epicCinematographyEnabled ? "ON (1.0x 4x16) + SSR" : "ON (0.75x 4x16) + SSR")
+                : "ON (RECURRENT 0.5x)",
               waterReflEnabled: ocean.getPlanarReflectionsEnabled(),
               waterReflMode: ocean.getPlanarReflectionsEnabled()
                 ? (isEpicObservatory ? "PLANAR_0.75X_5TAP_SKY_LUT" : "PLANAR_0.5X_SKY_LUT")
@@ -13366,6 +13486,8 @@ function tick(now: number) {
               bundleGroupActive: Boolean(staticBundleGroup),
               bundleGroupVersion: staticBundleGroup?.version ?? 0,
               onSelectUpscaler: (mode) => applyUpscalerMode(mode),
+              onSelectPreset: (preset) => applyUpscalerPreset(preset),
+              onToggleCine: () => applyEpicCinematography(!nativePostPipeline!.epicCinematographyEnabled),
               onToggleSsgi: () => applySsgiEnabled(!nativePostPipeline!.ssgiEnabled),
               onToggleTileShadow: () => applyTileShadowEnabled(!Boolean(tileShadowController?.enabled)),
               onToggleWaterRefl: () => applyWaterReflEnabled(!ocean.getPlanarReflectionsEnabled()),
@@ -13395,6 +13517,8 @@ addEventListener("resize", () => {
   if (cinematicAtmospherePass) cinematicAtmospherePass.uniforms.resolution.value.set(innerWidth, innerHeight);
   if (nativePostPipeline && webGpuUltraResult) {
     nativePostPipeline.uResolution.value.set(innerWidth, innerHeight);
+    nativePostPipeline.refreshResolutionLimits();
+    syncUpscalerControls();
     void webGpuUltraResult.recreateHiZ(
       Math.max(1, Math.round(innerWidth * displayPixelRatio)),
       Math.max(1, Math.round(innerHeight * displayPixelRatio)),

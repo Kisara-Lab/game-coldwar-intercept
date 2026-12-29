@@ -15,6 +15,7 @@ import {
   exp,
   float,
   floor,
+  fract,
   int,
   max,
   min,
@@ -25,9 +26,11 @@ import {
   output,
   pass,
   perspectiveDepthToViewZ,
+  pow,
   rtt,
   sample,
   screenUV,
+  sin,
   smoothstep,
   texture,
   texture3D,
@@ -61,8 +64,16 @@ export interface NativeWebGpuPostPipeline {
   readonly uResolution: any;
   readonly uSunScreenDir: any;
   readonly upscalerMode: UpscalerMode;
+  readonly requestedScale: number;
   readonly internalScale: number;
+  readonly scaleClamped: boolean;
+  readonly internalWidth: number;
+  readonly internalHeight: number;
+  readonly outputWidth: number;
+  readonly outputHeight: number;
+  readonly maxTextureDimension2D: number;
   readonly traaEnabled: boolean;
+  readonly epicCinematographyEnabled: boolean;
   readonly ssgiEnabled: boolean;
   readonly ssgiSupported: boolean;
   readonly ssgiScale: number;
@@ -72,6 +83,8 @@ export interface NativeWebGpuPostPipeline {
   readonly hizMode: string;
   readonly froxelEnabled: boolean;
   setUpscaler(mode: UpscalerMode, scale?: number): void;
+  setEpicCinematography(enabled: boolean): void;
+  refreshResolutionLimits(): void;
   setSsgiEnabled(enabled: boolean): void;
   setHiZTexture(tex: THREE.Texture): void;
   updateHiZ(passTimer?: GpuTimestampPassHook | null): void;
@@ -113,6 +126,75 @@ function createCinematicLutTexture(size = 16): THREE.DataTexture {
   return tex;
 }
 
+function createObservatoryCineLutTexture(size = 32): THREE.DataTexture {
+  // Perceptual (gamma ~2.2 encoded) 3D LUT domain: preserves hull shadow readability & prevents linear-space crushing.
+  const data = new Uint8Array(size * size * size * 4);
+  for (let blue = 0; blue < size; blue++) {
+    for (let green = 0; green < size; green++) {
+      for (let red = 0; red < size; red++) {
+        let r = red / (size - 1);
+        let g = green / (size - 1);
+        let b = blue / (size - 1);
+
+        // Gentle filmic toe lift so dark warship hulls & lattice masts retain crisp readable steel detail
+        const toeMask = Math.max(0, 1 - Math.max(r, g, b) / 0.25);
+        const toeLift = toeMask * toeMask * 0.012;
+        r += toeLift;
+        g += toeLift;
+        b += toeLift;
+
+        // Clean perceptual S-curve micro-contrast (1.04) pivoted around sRGB midtone 0.48
+        r = (r - 0.48) * 1.04 + 0.48;
+        g = (g - 0.48) * 1.04 + 0.48;
+        b = (b - 0.48) * 1.04 + 0.48;
+
+        // Soft filmic highlight shoulder above 0.80 (keeps wave glints, flares & sky gradients silky)
+        const shoulder = (v: number) => (v > 0.80 ? 0.80 + (1 - Math.exp(-(v - 0.80) * 4.0)) * 0.20 : v);
+        r = shoulder(r);
+        g = shoulder(g);
+        b = shoulder(b);
+
+        const lum = r * 0.2126 + g * 0.7152 + b * 0.0722;
+
+        // North Atlantic sapphire-slate shadow cast (nudges G down to suppress murky green-yellow mud in dark water)
+        const shadowWeight = Math.max(0, Math.min(1, (0.36 - lum) / 0.36));
+        const shadowSmooth = shadowWeight * shadowWeight * (3 - 2 * shadowWeight);
+        r -= shadowSmooth * 0.008;
+        g -= shadowSmooth * 0.008;
+        b += shadowSmooth * 0.014;
+
+        // Clean silver-warm highlight polish only above 0.68
+        const hiWeight = Math.max(0, Math.min(1, (lum - 0.68) / 0.28));
+        const hiSmooth = hiWeight * hiWeight * (3 - 2 * hiWeight);
+        r += hiSmooth * 0.012;
+        g += hiSmooth * 0.006;
+        b -= hiSmooth * 0.006;
+
+        // Mild vibrance (1.05) attenuated in yellow-green hues so ocean stays crisp sapphire-cobalt
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const yellowGreen = Math.max(0, Math.min(1, (Math.min(r, g) - b) * 3.2));
+        const satBase = lum * 0.0 + 1.0 + 0.05 * (1 - (maxC - minC) * 0.5) * (1 - yellowGreen * 0.75);
+        r = lum + (r - lum) * satBase;
+        g = lum + (g - lum) * satBase;
+        b = lum + (b - lum) * satBase;
+
+        const offset = (red + blue * size + green * size * size) * 4;
+        data[offset] = THREE.MathUtils.clamp(r, 0, 1) * 255;
+        data[offset + 1] = THREE.MathUtils.clamp(g, 0, 1) * 255;
+        data[offset + 2] = THREE.MathUtils.clamp(b, 0, 1) * 255;
+        data[offset + 3] = 255;
+      }
+    }
+  }
+  const tex = new THREE.DataTexture(data, size * size, size, THREE.RGBAFormat);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export function tagOpaqueHullLayers(root: THREE.Object3D) {
   root.traverse((obj) => {
     if (obj instanceof THREE.Mesh) {
@@ -127,6 +209,7 @@ export function tagOpaqueHullLayers(root: THREE.Object3D) {
 export function resolveInitialUpscaler(
   settingsMode: UpscalerMode,
   settingsScale: number,
+  isEpic = false,
 ): { mode: UpscalerMode; scale: number } {
   const params = new URLSearchParams(location.search);
   const rawMode = params.get("upscaler");
@@ -136,14 +219,27 @@ export function resolveInitialUpscaler(
       : params.get("traa") === "off"
         ? "fsr1"
         : settingsMode;
+  const maxScale = isEpic ? 2.0 : 1.0;
   const rawScale = Number(params.get("scale"));
   const defaultScale = mode === "traa" ? 1.0 : settingsScale;
   const scale = Number.isFinite(rawScale)
-    ? THREE.MathUtils.clamp(rawScale, 0.5, 1.0)
+    ? THREE.MathUtils.clamp(rawScale, 0.5, maxScale)
     : mode === "traa"
       ? 1.0
-      : THREE.MathUtils.clamp(defaultScale, 0.67, 1.0);
+      : THREE.MathUtils.clamp(defaultScale, 0.5, maxScale);
   return { mode, scale };
+}
+
+export function resolveInitialEpicCinematography(
+  settingsEnabled: boolean,
+  isEpic: boolean,
+): boolean {
+  if (!isEpic) return false;
+  const params = new URLSearchParams(location.search);
+  const flag = params.get("epicCine");
+  if (flag === "off" || flag === "0" || flag === "false") return false;
+  if (flag === "on" || flag === "1" || flag === "true") return true;
+  return settingsEnabled;
 }
 
 export function resolveInitialSsgi(
@@ -165,9 +261,14 @@ export function createNativeWebGpuPostPipeline(
   resources: NativeWebGpuUltraResources,
   initialUpscaler: { mode: UpscalerMode; scale: number },
   initialSsgi: { enabled: boolean; supported: boolean } = { enabled: true, supported: resources.features.ssgiSupported },
+  initialEpicCine: boolean = resources.preset === "epic",
 ): NativeWebGpuPostPipeline {
   const isEpic = resources.preset === "epic";
   const params = new URLSearchParams(location.search);
+  const maxTextureDim = Number(
+    (renderer.backend as unknown as { device?: { limits?: { maxTextureDimension2D?: number } } })
+      ?.device?.limits?.maxTextureDimension2D ?? 4096,
+  );
   const ssrFlag = params.get("ssr");
   const ssrEnabled = ssrFlag === "off"
     ? false
@@ -180,12 +281,16 @@ export function createNativeWebGpuPostPipeline(
   const ultraAtmosphereMode = params.get("ultraAtmosphere") ?? "both";
   const froxelEnabled = ultraAtmosphereMode !== "none" && ultraAtmosphereMode !== "scatter";
 
+  let epicCineEnabled = isEpic && initialEpicCine;
   const rawSsgiScale = Number(params.get("ssgiScale"));
-  const ssgiScale = Number.isFinite(rawSsgiScale)
-    ? THREE.MathUtils.clamp(rawSsgiScale, 0.35, 1.0)
-    : isEpic
-      ? 0.75
-      : 0.5;
+  const hasExplicitSsgiScale = Number.isFinite(rawSsgiScale);
+  const resolveSsgiScale = () =>
+    hasExplicitSsgiScale
+      ? THREE.MathUtils.clamp(rawSsgiScale, 0.35, 1.0)
+      : isEpic
+        ? (epicCineEnabled ? 1.0 : 0.75)
+        : 0.5;
+  let ssgiScale = resolveSsgiScale();
   const rawSsgiGi = Number(params.get("ssgiGi"));
   const ssgiGiIntensity = Number.isFinite(rawSsgiGi) ? THREE.MathUtils.clamp(rawSsgiGi, 0.0, 20.0) : 6.5;
   const ssgiSupported = initialSsgi.supported;
@@ -196,9 +301,46 @@ export function createNativeWebGpuPostPipeline(
   const uChromaticAberration = uniform(0.0);
   const uResolution = uniform(new THREE.Vector2(Math.max(1, innerWidth), Math.max(1, innerHeight)));
   const uSunScreenDir = uniform(new THREE.Vector2(-0.72, 0.48).normalize());
+  const uTaauSharpness = uniform(0.25);
+  const uGrainTime = uniform(0.0);
+
+  const _bufSize = new THREE.Vector2();
+  const computeSafeScale = (mode: UpscalerMode, requested: number) => {
+    renderer.getDrawingBufferSize(_bufSize);
+    const outW = Math.max(1, Math.round(_bufSize.x || innerWidth));
+    const outH = Math.max(1, Math.round(_bufSize.y || innerHeight));
+    if (mode === "traa") {
+      return {
+        requestedScale: 1.0,
+        effectiveScale: 1.0,
+        clamped: false,
+        internalWidth: outW,
+        internalHeight: outH,
+        outputWidth: outW,
+        outputHeight: outH,
+      };
+    }
+    const tierCap = isEpic ? 2.0 : 1.0;
+    const hwCap = Math.floor((maxTextureDim / Math.max(1, outW, outH)) * 100) / 100;
+    const maxAllowedScale = Math.max(0.5, Math.min(tierCap, hwCap));
+    const reqClamped = THREE.MathUtils.clamp(requested, 0.5, tierCap);
+    const effectiveScale = THREE.MathUtils.clamp(reqClamped, 0.5, maxAllowedScale);
+    const internalWidth = Math.max(1, Math.round(outW * effectiveScale));
+    const internalHeight = Math.max(1, Math.round(outH * effectiveScale));
+    return {
+      requestedScale: reqClamped,
+      effectiveScale,
+      clamped: effectiveScale < reqClamped - 0.005,
+      internalWidth,
+      internalHeight,
+      outputWidth: outW,
+      outputHeight: outH,
+    };
+  };
 
   let activeMode: UpscalerMode = initialUpscaler.mode;
-  let activeScale = activeMode === "traa" ? 1.0 : THREE.MathUtils.clamp(initialUpscaler.scale, 0.5, 1.0);
+  let scaleState = computeSafeScale(activeMode, initialUpscaler.scale);
+  let activeScale = scaleState.effectiveScale;
 
   // 1. Primary scene pass with velocity + normal MRT for TRAA/TAAU/FSR1 and full-scene SSGI raymarching
   const scenePass = pass(scene, camera);
@@ -357,7 +499,7 @@ export function createNativeWebGpuPostPipeline(
       )
     : null;
   if (ssrNode) {
-    ssrNode.resolutionScale = isEpic ? 0.75 : 0.5;
+    ssrNode.resolutionScale = isEpic ? (epicCineEnabled ? 1.0 : 0.75) : 0.5;
     ssrNode.maxDistance.value = isEpic ? 64 : 48;
     ssrNode.thickness.value = 0.6;
   }
@@ -392,7 +534,7 @@ export function createNativeWebGpuPostPipeline(
     return vec4(accRgb, float(1.0).sub(exp(accOpt.negate())));
   })() : vec4(0, 0, 0, 0);
 
-  // 6. 16^3 Cinematic LUT
+  // 6. 16^3 baseline LUT + 32^3 EPIC Observatory Cinematic LUT
   const lutTexture = createCinematicLutTexture(16);
   const lutTexNode = texture(lutTexture);
   const lutSize = 16;
@@ -407,15 +549,55 @@ export function createNativeWebGpuPostPipeline(
     return mix(lutTexNode.sample(vec2(x0, y)).rgb, lutTexNode.sample(vec2(x1, y)).rgb, blue.sub(slice0));
   };
 
+  const cineLutTexture = isEpic ? createObservatoryCineLutTexture(32) : null;
+  const cineLutTexNode = cineLutTexture ? texture(cineLutTexture) : null;
+  const cineLutSize = 32;
+  const sampleLut32 = (col: any) => {
+    if (!cineLutTexNode) return sampleLut(col);
+    // Perceptual HDR-preserving lookup: grade LDR in gamma ~2.2 space, preserve HDR excess above 1.0 for ACES.
+    const hdrExcess: any = max(col.sub(1.0), vec3(0.0));
+    const ldr: any = clamp(col, 0.0, 1.0);
+    const c: any = pow(max(ldr, vec3(1e-5)), vec3(1.0 / 2.2));
+    const blue: any = c.b.mul(cineLutSize - 1);
+    const slice0: any = floor(blue);
+    const slice1: any = min(float(cineLutSize - 1), slice0.add(1));
+    const x0: any = slice0.mul(cineLutSize).add(c.r.mul(cineLutSize - 1)).add(0.5).div(cineLutSize * cineLutSize);
+    const x1: any = slice1.mul(cineLutSize).add(c.r.mul(cineLutSize - 1)).add(0.5).div(cineLutSize * cineLutSize);
+    const y: any = c.g.mul(cineLutSize - 1).add(0.5).div(cineLutSize);
+    const gradedEnc: any = mix(cineLutTexNode.sample(vec2(x0, y)).rgb, cineLutTexNode.sample(vec2(x1, y)).rgb, blue.sub(slice0));
+    const gradedLin: any = pow(max(gradedEnc, vec3(1e-5)), vec3(2.2));
+    return gradedLin.add(hdrExcess.mul(0.92));
+  };
+
   // Pre-build the 3 upscaler outputs cleanly so switching is instant and deterministic.
   const traaColorNode = traa(colorTex, depthTex, velocityTex, camera);
   const taauBaseNode = taau(colorTex, depthTex, velocityTex, camera);
-  const taauColorNode = sharpen(taauBaseNode.getTextureNode(), 0.25, true);
+  const taauColorNode = sharpen(taauBaseNode.getTextureNode(), uTaauSharpness, true);
   const fsr1ColorNode = (fsr1(colorTex, 0.22, false) as any).getTextureNode();
+
+  const syncTaauTuning = (effectiveScale: number) => {
+    if (effectiveScale <= 0.78) {
+      uTaauSharpness.value = 0.20;
+      taauBaseNode.currentFrameWeight = 0.025;
+    } else if (effectiveScale <= 0.92) {
+      uTaauSharpness.value = 0.26;
+      taauBaseNode.currentFrameWeight = 0.035;
+    } else if (effectiveScale <= 1.32) {
+      uTaauSharpness.value = 0.48;
+      taauBaseNode.currentFrameWeight = 0.08;
+    } else if (effectiveScale <= 1.65) {
+      uTaauSharpness.value = 0.64;
+      taauBaseNode.currentFrameWeight = 0.11;
+    } else {
+      uTaauSharpness.value = 0.82;
+      taauBaseNode.currentFrameWeight = 0.14;
+    }
+  };
+  syncTaauTuning(activeScale);
 
   const postProcessing = new PostProcessing(renderer);
 
-  const buildOutputGraph = (mode: UpscalerMode, useSsgi: boolean) => {
+  const buildOutputGraph = (mode: UpscalerMode, useSsgi: boolean, useEpicCine: boolean) => {
     if (hizDebug === "depth") {
       return vec4(
         vec3(float(1.0).sub(hizTexNode.sample(screenUV).level(float(0)).r.div(camera.far)).clamp(0, 1))
@@ -449,7 +631,9 @@ export function createNativeWebGpuPostPipeline(
     if (useSsgi && ssgiDenoise) {
       const isHull = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
       const ssgiSample = (ssgiDenoise as any).getTextureNode().sample(screenUV);
-      const ssgiAo = mix(float(1.0), clamp(ssgiSample.a, 0.0, 1.0).mul(0.30).add(0.70), isHull);
+      const aoRange = useEpicCine ? 0.22 : 0.30;
+      const aoFloor = useEpicCine ? 0.78 : 0.70;
+      const ssgiAo = mix(float(1.0), clamp(ssgiSample.a, 0.0, 1.0).mul(aoRange).add(aoFloor), isHull);
       const albedo = clamp(opaqueDiffuseTex.sample(screenUV).rgb, 0.0, 1.0);
       const giBounce = albedo.mul(min(max(ssgiSample.rgb, vec3(0.0)), vec3(2.2))).mul(isHull);
       shadedBase = upscaledColor.rgb.mul(ssgiAo).mul(hizShading).add(giBounce);
@@ -460,18 +644,36 @@ export function createNativeWebGpuPostPipeline(
       const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
       const ssrTex = ssrNode.getTextureNode();
       // Mask hull SSR onto opaque hulls only so ocean keeps pure hybrid planar + Sky-View LUT reflection
-      shadedBase = mix(shadedBase, ssrTex.rgb, ssrTex.a.mul(isEpic ? 0.28 : 0.42).mul(isHullSsr));
+      const ssrWeight = isEpic ? (useEpicCine ? 0.16 : 0.28) : 0.42;
+      shadedBase = mix(shadedBase, ssrTex.rgb, ssrTex.a.mul(ssrWeight).mul(isHullSsr));
     }
     const atmosphericColor = froxelEnabled
       ? shadedBase.mul(float(1.0).sub(froxelNode.a.mul(0.32))).add(froxelNode.rgb.mul(0.75))
       : shadedBase;
 
-    const bloomNode = bloom(vec4(atmosphericColor, 1.0), 0.48, 0.42, 1.08);
+    const bloomNode = useEpicCine
+      ? bloom(vec4(atmosphericColor, 1.0), 0.36, 0.48, 1.15)
+      : bloom(vec4(atmosphericColor, 1.0), 0.48, 0.42, 1.08);
     const bloomedColor = atmosphericColor.add(bloomNode.rgb);
 
     return Fn(() => {
       const uv = screenUV;
-      const base = bloomedColor;
+      let base: any = bloomedColor;
+
+      if (useEpicCine) {
+        // Subtle halo-free local micro-contrast (clarity) derived from 4-tap diagonal neighborhood on upscaled input
+        const upscaledTexNode: any = typeof upscaledColor.getTextureNode === "function" ? upscaledColor.getTextureNode() : upscaledColor;
+        const invRes = vec2(1.5).div(max(uResolution, vec2(1.0)));
+        const c0 = upscaledTexNode.sample(clamp(uv.add(vec2(invRes.x, invRes.y)), 0.0, 1.0)).rgb;
+        const c1 = upscaledTexNode.sample(clamp(uv.add(vec2(invRes.x.negate(), invRes.y)), 0.0, 1.0)).rgb;
+        const c2 = upscaledTexNode.sample(clamp(uv.add(vec2(invRes.x, invRes.y.negate())), 0.0, 1.0)).rgb;
+        const c3 = upscaledTexNode.sample(clamp(uv.add(vec2(invRes.x.negate(), invRes.y.negate())), 0.0, 1.0)).rgb;
+        const localAvg = c0.add(c1).add(c2).add(c3).mul(0.25);
+        const detail = clamp(upscaledTexNode.rgb.sub(localAvg), vec3(-0.06), vec3(0.06));
+        const midLum = dot(upscaledTexNode.rgb, vec3(0.2126, 0.7152, 0.0722));
+        const clarityMask = smoothstep(0.03, 0.14, midLum).mul(smoothstep(0.95, 0.45, midLum));
+        base = base.add(detail.mul(clarityMask).mul(0.22));
+      }
 
       const deltaUv = uv.sub(0.5);
       const dist = deltaUv.length();
@@ -510,15 +712,53 @@ export function createNativeWebGpuPostPipeline(
       const radialFade = float(1.0).sub(smoothstep(0.12, 0.92, uv.sub(uSunPosition).length()));
       const horizonFade = smoothstep(0.02, 0.3, uv.y);
       const rays = min(float(0.13), shafts.mul(uGodRayStrength).mul(0.46).mul(radialFade).mul(horizonFade));
-      const withRays = caBase.add(vec3(1.0, 0.76, 0.48).mul(rays));
+      let withRays: any = caBase.add(vec3(1.0, 0.76, 0.48).mul(rays));
 
-      const graded = sampleLut(withRays);
+      if (useEpicCine) {
+        // Subtle HDR anamorphic horizontal streak glare derived from the thresholded bloom buffer.
+        const bloomTexNode = (bloomNode as any).getTextureNode();
+        const invX = float(1.0).div(max(uResolution.x, float(1.0)));
+        const streakAcc = vec3(0.0).toVar();
+        const taps: Array<[number, number]> = [
+          [3, 0.34],
+          [8, 0.24],
+          [16, 0.14],
+        ];
+        for (const [offsetPx, weight] of taps) {
+          const dx = invX.mul(offsetPx);
+          const sL = bloomTexNode.sample(clamp(uv.add(vec2(dx.negate(), 0.0)), 0.0, 1.0)).rgb;
+          const sR = bloomTexNode.sample(clamp(uv.add(vec2(dx, 0.0)), 0.0, 1.0)).rgb;
+          const lumL = dot(sL, vec3(0.2126, 0.7152, 0.0722));
+          const lumR = dot(sR, vec3(0.2126, 0.7152, 0.0722));
+          const gateL = smoothstep(0.32, 0.80, lumL);
+          const gateR = smoothstep(0.32, 0.80, lumR);
+          streakAcc.addAssign(sL.mul(gateL).add(sR.mul(gateR)).mul(weight));
+        }
+        const tintedStreak = mix(streakAcc, streakAcc.mul(vec3(0.74, 0.90, 1.18)), 0.45);
+        withRays = withRays.add(clamp(tintedStreak, vec3(0.0), vec3(0.11)));
+      }
+
+      const graded = useEpicCine ? sampleLut32(withRays) : sampleLut(withRays);
       const vignette = smoothstep(0.92, 0.28, uv.sub(0.5).length());
-      return vec4(graded.mul(mix(float(0.86), float(1.0), vignette)), 1.0);
+      const vigFloor = useEpicCine ? float(0.93) : float(0.86);
+      const vignetted = graded.mul(mix(vigFloor, float(1.0), vignette));
+
+      if (useEpicCine) {
+        // Interleaved-gradient anti-banding micro-grain (stronger in dark sky/ocean gradients).
+        const px = uv.mul(max(uResolution, vec2(1.0)));
+        const ig = fract(float(52.9829189).mul(fract(dot(px.add(vec2(uGrainTime.mul(13.37), uGrainTime.mul(7.13))), vec2(0.06711056, 0.00583715)))));
+        const alt = fract(sin(dot(px.add(uGrainTime), vec2(12.9898, 78.233))).mul(43758.5453));
+        const noise = mix(ig, alt, 0.35).sub(0.5);
+        const outLum = dot(vignetted, vec3(0.2126, 0.7152, 0.0722));
+        const grainAmt = smoothstep(0.68, 0.06, outLum).mul(0.011);
+        return vec4(clamp(vignetted.add(vec3(noise.mul(grainAmt))), vec3(0.0), vec3(1.0)), 1.0);
+      }
+
+      return vec4(vignetted, 1.0);
     })();
   };
 
-  postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled);
+  postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled);
 
   return {
     postProcessing,
@@ -530,38 +770,91 @@ export function createNativeWebGpuPostPipeline(
     get upscalerMode() {
       return activeMode;
     },
+    get requestedScale() {
+      return scaleState.requestedScale;
+    },
     get internalScale() {
       return activeScale;
     },
+    get scaleClamped() {
+      return scaleState.clamped;
+    },
+    get internalWidth() {
+      return scaleState.internalWidth;
+    },
+    get internalHeight() {
+      return scaleState.internalHeight;
+    },
+    get outputWidth() {
+      return scaleState.outputWidth;
+    },
+    get outputHeight() {
+      return scaleState.outputHeight;
+    },
+    maxTextureDimension2D: maxTextureDim,
     get traaEnabled() {
       return activeMode === "traa";
+    },
+    get epicCinematographyEnabled() {
+      return epicCineEnabled;
     },
     get ssgiEnabled() {
       return ssgiEnabled;
     },
     ssgiSupported,
-    ssgiScale,
+    get ssgiScale() {
+      return ssgiScale;
+    },
     ssrEnabled,
     hizEffectsEnabled,
     hizConsumersCount: (hizUseAo ? 1 : 0) + (hizUseContact ? 1 : 0) + (ssrEnabled ? 1 : 0),
     hizMode: hizDebug,
     froxelEnabled,
     setUpscaler(mode, scale) {
-      const nextScale = mode === "traa"
-        ? 1.0
-        : THREE.MathUtils.clamp(scale ?? 0.75, 0.5, 1.0);
-      if (mode === activeMode && Math.abs(nextScale - activeScale) < 0.001) return;
+      const nextState = computeSafeScale(mode, scale ?? (mode === "traa" ? 1.0 : 0.75));
+      if (
+        mode === activeMode &&
+        Math.abs(nextState.effectiveScale - activeScale) < 0.001 &&
+        nextState.clamped === scaleState.clamped &&
+        nextState.internalWidth === scaleState.internalWidth &&
+        nextState.internalHeight === scaleState.internalHeight
+      ) {
+        return;
+      }
       activeMode = mode;
-      activeScale = nextScale;
+      scaleState = nextState;
+      activeScale = nextState.effectiveScale;
       scenePass.setResolutionScale(activeScale);
-      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled);
+      syncTaauTuning(activeScale);
+      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled);
       postProcessing.needsUpdate = true;
+    },
+    setEpicCinematography(enabled) {
+      const next = isEpic && enabled;
+      if (next === epicCineEnabled) return;
+      epicCineEnabled = next;
+      ssgiScale = resolveSsgiScale();
+      if (ssgiPass) ssgiPass.resolutionScale = ssgiScale;
+      if (ssgiPacked) ssgiPacked.setResolutionScale(ssgiScale);
+      if (ssrNode) ssrNode.resolutionScale = isEpic ? (epicCineEnabled ? 1.0 : 0.75) : 0.5;
+      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled);
+      postProcessing.needsUpdate = true;
+    },
+    refreshResolutionLimits() {
+      const nextState = computeSafeScale(activeMode, scaleState.requestedScale);
+      const changedScale = Math.abs(nextState.effectiveScale - activeScale) >= 0.001;
+      scaleState = nextState;
+      if (changedScale) {
+        activeScale = nextState.effectiveScale;
+        scenePass.setResolutionScale(activeScale);
+        syncTaauTuning(activeScale);
+      }
     },
     setSsgiEnabled(enabled) {
       const next = ssgiSupported && enabled;
       if (next === ssgiEnabled) return;
       ssgiEnabled = next;
-      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled);
+      postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled);
       postProcessing.needsUpdate = true;
     },
     setHiZTexture(tex) {
@@ -582,6 +875,9 @@ export function createNativeWebGpuPostPipeline(
       camera = nextCamera;
     },
     async renderAsync() {
+      if (epicCineEnabled) {
+        uGrainTime.value = (uGrainTime.value + 0.37) % 100.0;
+      }
       await postProcessing.renderAsync();
     },
     dispose() {
@@ -590,6 +886,7 @@ export function createNativeWebGpuPostPipeline(
       (ssgiPacked as any)?.dispose?.();
       (ssgiPass as any)?.dispose?.();
       (gtaoPass as any)?.dispose?.();
+      cineLutTexture?.dispose();
       lutTexture.dispose();
       postProcessing.dispose();
     },

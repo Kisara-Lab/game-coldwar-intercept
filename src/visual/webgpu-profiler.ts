@@ -1,5 +1,5 @@
 import { GPUTimer, type WebGPURenderer } from "three/webgpu";
-import type { UpscalerMode } from "../ui/settings";
+import type { UpscalerMode, UpscalerPresetId } from "../ui/settings";
 import type { WebGpuComputeFeatures } from "./webgpu-features";
 
 export interface GpuTimestampPassHook {
@@ -34,6 +34,14 @@ export interface WebGpuProfiler {
   updateHud(meta: {
     upscaler: UpscalerMode;
     internalScale: number;
+    isEpic?: boolean;
+    activePreset?: UpscalerPresetId;
+    scaleClamped?: boolean;
+    internalWidth?: number;
+    internalHeight?: number;
+    outputWidth?: number;
+    outputHeight?: number;
+    epicCineEnabled?: boolean;
     ssgiEnabled: boolean;
     ssgiSupported: boolean;
     tileShadowEnabled: boolean;
@@ -51,6 +59,8 @@ export interface WebGpuProfiler {
     bundleGroupActive: boolean;
     bundleGroupVersion: number;
     onSelectUpscaler: (mode: UpscalerMode) => void;
+    onSelectPreset?: (preset: UpscalerPresetId) => void;
+    onToggleCine?: () => void;
     onToggleSsgi?: () => void;
     onToggleTileShadow?: () => void;
     onToggleWaterRefl?: () => void;
@@ -167,11 +177,18 @@ export function createWebGpuProfiler(
   let overlayTitleEl: HTMLElement | null = null;
   let overlayStatsEl: HTMLElement | null = null;
   let overlayButtons: Record<UpscalerMode, HTMLButtonElement> | null = null;
+  let overlayEpicButtons: Record<string, HTMLButtonElement> | null = null;
+  let overlayUpscalerContainer: HTMLElement | null = null;
+  let overlayEpicPresetContainer: HTMLElement | null = null;
+  let overlayCineRow: HTMLElement | null = null;
+  let overlayCineBtn: HTMLButtonElement | null = null;
   let overlaySsgiBtn: HTMLButtonElement | null = null;
   let overlayShadowBtn: HTMLButtonElement | null = null;
   let overlayWaterReflBtn: HTMLButtonElement | null = null;
   let overlayVisible = new URLSearchParams(location.search).get("gpuStats") === "on";
   let currentUpscalerHandler: ((mode: UpscalerMode) => void) | null = null;
+  let currentPresetHandler: ((preset: UpscalerPresetId) => void) | null = null;
+  let currentCineHandler: (() => void) | null = null;
   let currentSsgiHandler: (() => void) | null = null;
   let currentShadowHandler: (() => void) | null = null;
   let currentWaterReflHandler: (() => void) | null = null;
@@ -206,6 +223,17 @@ export function createWebGpuProfiler(
         <button type="button" data-upscaler="taau" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">TAAU 0.75x</button>
         <button type="button" data-upscaler="fsr1" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">FSR1 0.75x</button>
       </div>
+      <div id="gpuProfEpicPresets" hidden style="display:flex;gap:3px;margin-bottom:6px">
+        <button type="button" data-preset="taau-2.0" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(255,216,138,0.35);background:#1a1508;color:#ffe6b3">2.0x</button>
+        <button type="button" data-preset="taau-1.5" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(255,216,138,0.35);background:#1a1508;color:#ffe6b3">1.5x</button>
+        <button type="button" data-preset="taau-1.25" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(255,216,138,0.35);background:#1a1508;color:#ffe6b3">1.25x</button>
+        <button type="button" data-preset="traa" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">1.0x</button>
+        <button type="button" data-preset="taau-0.85" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">0.85x</button>
+        <button type="button" data-preset="fsr1" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">FSR1</button>
+      </div>
+      <div id="gpuProfCineRow" hidden style="display:flex;gap:4px;margin-bottom:6px">
+        <button type="button" id="gpuProfCineBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(255,216,138,0.45);background:#33260b;color:#ffe6b3">CINE: ON (32³+1.0x)</button>
+      </div>
       <div id="gpuProfQualityToggles" style="display:flex;gap:4px;margin-bottom:6px">
         <button type="button" id="gpuProfSsgiBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">SSGI: ON</button>
         <button type="button" id="gpuProfShadowBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">TILE SHADOW: 4K</button>
@@ -222,6 +250,18 @@ export function createWebGpuProfiler(
       overlayVisible = false;
       if (overlay) overlay.hidden = true;
     };
+    overlayUpscalerContainer = overlay.querySelector("#gpuProfUpscalers") as HTMLElement;
+    overlayEpicPresetContainer = overlay.querySelector("#gpuProfEpicPresets") as HTMLElement;
+    overlayCineRow = overlay.querySelector("#gpuProfCineRow") as HTMLElement;
+    overlayCineBtn = overlay.querySelector("#gpuProfCineBtn") as HTMLButtonElement;
+    overlayCineBtn.onclick = () => currentCineHandler?.();
+    const epicPresetIds: UpscalerPresetId[] = ["taau-2.0", "taau-1.5", "taau-1.25", "traa", "taau-0.85", "fsr1"];
+    overlayEpicButtons = {};
+    for (const preset of epicPresetIds) {
+      const btn = overlay.querySelector(`[data-preset="${preset}"]`) as HTMLButtonElement;
+      btn.onclick = () => currentPresetHandler?.(preset);
+      overlayEpicButtons[preset] = btn;
+    }
     const btnTraa = overlay.querySelector('[data-upscaler="traa"]') as HTMLButtonElement;
     const btnTaau = overlay.querySelector('[data-upscaler="taau"]') as HTMLButtonElement;
     const btnFsr1 = overlay.querySelector('[data-upscaler="fsr1"]') as HTMLButtonElement;
@@ -299,12 +339,40 @@ export function createWebGpuProfiler(
     },
     updateHud(meta) {
       currentUpscalerHandler = meta.onSelectUpscaler;
+      currentPresetHandler = meta.onSelectPreset ?? null;
+      currentCineHandler = meta.onToggleCine ?? null;
       currentSsgiHandler = meta.onToggleSsgi ?? null;
       currentShadowHandler = meta.onToggleTileShadow ?? null;
       currentWaterReflHandler = meta.onToggleWaterRefl ?? null;
       if (!overlayVisible) return;
       ensureOverlay();
       if (overlay) overlay.hidden = false;
+      const isEpicMode = Boolean(meta.isEpic);
+      if (overlayUpscalerContainer) overlayUpscalerContainer.style.display = isEpicMode ? "none" : "flex";
+      if (overlayEpicPresetContainer) {
+        overlayEpicPresetContainer.hidden = !isEpicMode;
+        overlayEpicPresetContainer.style.display = isEpicMode ? "flex" : "none";
+      }
+      if (overlayCineRow) {
+        overlayCineRow.hidden = !isEpicMode;
+        overlayCineRow.style.display = isEpicMode ? "flex" : "none";
+      }
+      if (isEpicMode && overlayEpicButtons) {
+        for (const [preset, btn] of Object.entries(overlayEpicButtons)) {
+          const active = meta.activePreset === preset;
+          const isSsaa = preset === "taau-2.0" || preset === "taau-1.5" || preset === "taau-1.25";
+          btn.style.background = active ? (isSsaa ? "#5c4212" : "#1a567a") : (isSsaa ? "#1a1508" : "#0c2235");
+          btn.style.borderColor = active ? (isSsaa ? "#ffd88a" : "#6be6ff") : (isSsaa ? "rgba(255,216,138,0.32)" : "rgba(94,218,255,0.28)");
+          btn.style.color = active ? "#ffffff" : (isSsaa ? "#ffe6b3" : "#9cc0d6");
+        }
+      }
+      if (isEpicMode && overlayCineBtn) {
+        const cineOn = Boolean(meta.epicCineEnabled);
+        overlayCineBtn.textContent = cineOn ? "CINE: ON (32³+1.0x)" : "CINE: OFF (16³+0.75x)";
+        overlayCineBtn.style.background = cineOn ? "#5c4212" : "#0c2235";
+        overlayCineBtn.style.borderColor = cineOn ? "#ffd88a" : "rgba(94,218,255,0.28)";
+        overlayCineBtn.style.color = cineOn ? "#fff6dc" : "#9cc0d6";
+      }
       if (overlayButtons) {
         (["traa", "taau", "fsr1"] as UpscalerMode[]).forEach((mode) => {
           const active = meta.upscaler === mode;
@@ -344,10 +412,18 @@ export function createWebGpuProfiler(
       if (overlayStatsEl) {
         const particlesTotal = snapshot.particlesPhysicsMs + snapshot.particlesCompactMs;
         const grid = meta.shadowGridLabel ?? "2x2";
+        const resLine = meta.internalWidth && meta.outputWidth
+          ? `RES     : ${meta.internalWidth}x${meta.internalHeight} -> ${meta.outputWidth}x${meta.outputHeight}${meta.scaleClamped ? " (CLAMPED!)" : ""}`
+          : null;
+        const cineLine = isEpicMode
+          ? `CINE    : ${meta.epicCineEnabled ? "ON (32³ LUT + ANAMORPHIC + 1.0x SSGI/SSR)" : "OFF (16³ LUT + 0.75x SSGI/SSR)"}`
+          : null;
         overlayStatsEl.textContent = [
           `TIER    : ${meta.tierLabel ?? "WEBGPU ULTRA"}`,
           `ADAPTER : ${meta.adapterName || "WebGPU"}`,
           `FPS     : ${snapshot.fps.toFixed(1)} | SCALE: ${meta.internalScale.toFixed(2)}x (${meta.upscaler.toUpperCase()})`,
+          ...(resLine ? [resLine] : []),
+          ...(cineLine ? [cineLine] : []),
           `FRAME   : ${snapshot.frameMs.toFixed(2)} ms  (GPUTimer)`,
           `FROXEL  : ${snapshot.froxelMs.toFixed(3)} ms  (${meta.froxelLabel ?? "120x68x48"})`,
           `HI-Z    : ${snapshot.hizMs.toFixed(3)} ms  (rg32float)`,

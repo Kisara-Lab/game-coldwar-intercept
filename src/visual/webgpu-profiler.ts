@@ -183,7 +183,8 @@ export function createWebGpuProfiler(
             if (pair === LABEL_PAIR.froxel) snapshot.froxelMs = ema(snapshot.froxelMs, ms);
             else if (pair === LABEL_PAIR.hiz) snapshot.hizMs = ema(snapshot.hizMs, ms);
             else if (pair === LABEL_PAIR.particlesCompact) snapshot.particlesCompactMs = ema(snapshot.particlesCompactMs, ms);
-            else if (pair === 3) snapshot.ndlssSrMs = ema(snapshot.ndlssSrMs, ms);
+            else if (pair === LABEL_PAIR.ndlssSr) snapshot.ndlssSrMs = ema(snapshot.ndlssSrMs, ms);
+            else if (pair === LABEL_PAIR.ndlssFg) snapshot.ndlssFgMs = ema(snapshot.ndlssFgMs, ms);
           }
         }
         snapshot.sampleCount++;

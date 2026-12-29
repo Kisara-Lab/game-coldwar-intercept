@@ -1,10 +1,10 @@
 {
-  "version": 2,
+  "version": 3,
   "magic": "NDS2",
-  "arch": "dwsep-unet-se-eg-uniform",
-  "paramCount": 7836,
-  "bytes": 15704,
-  "trainSteps": 800,
+  "arch": "half-dwsep-unet-se-eg-guide-f16",
+  "paramCount": 2692,
+  "bytes": 5416,
+  "trainSteps": 1500,
   "batchSize": 16,
   "patchSize": 48,
   "edgeWeight": 0.35,
@@ -25,16 +25,16 @@
     "10_f14a_chase"
   ],
   "metrics": {
-    "valRawPsnrDb": 33.174,
-    "valRcasPsnrDb": 32.767,
-    "valV2PsnrDb": 33.165,
-    "gainVsRawDb": -0.009,
-    "gainVsRcasDb": 0.398,
-    "valRawEdgeMae": 0.006,
-    "valRcasEdgeMae": 0.007,
-    "valV2EdgeMae": 0.006,
-    "highRawPsnrDb": 23.947,
-    "highToEpicPsnrDb": 23.956,
-    "highGainDb": 0.009
+    "valRawPsnrDb": 33.153,
+    "valRcasPsnrDb": 32.739,
+    "valV2PsnrDb": 33.184,
+    "gainVsRawDb": 0.031,
+    "gainVsRcasDb": 0.445,
+    "valRawEdgeMae": 0.00598,
+    "valRcasEdgeMae": 0.00696,
+    "valV2EdgeMae": 0.00594,
+    "highRawPsnrDb": 23.802,
+    "highToEpicPsnrDb": 23.805,
+    "highGainDb": 0.003
   }
 }

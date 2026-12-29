@@ -24,7 +24,7 @@ const VOLUME_HEIGHT = 32;
 const VOLUME_DEPTH = 64;
 
 export interface NativeWebGpuUltraResources {
-  readonly preset: "ultra" | "epic";
+  readonly preset: "high" | "ultra" | "epic";
   readonly detailSize: number;
   readonly volumeDimensions: readonly [number, number, number];
   readonly particleBudget: number;
@@ -120,20 +120,22 @@ export async function initializeNativeWebGpuUltra(
   height: number,
   camera: PerspectiveCamera,
   adapterInfo?: { subgroupMinSize?: number; subgroupMaxSize?: number } | null,
-  options?: { preset?: "ultra" | "epic"; forceOverride?: boolean },
+  options?: { preset?: "high" | "ultra" | "epic"; forceOverride?: boolean },
 ): Promise<NativeWebGpuUltraResources> {
   const backend = renderer.backend as unknown as { device: any; get: (resource: any) => { texture: any } };
   const device = backend.device;
   if (!device) throw new Error("Native WebGPU Ultra requires an initialized WebGPU device");
   const features = resolveWebGpuComputeFeatures(device, adapterInfo);
-  const preset: "ultra" | "epic" = options?.preset === "epic" ? "epic" : "ultra";
+  const preset: "high" | "ultra" | "epic" =
+    options?.preset === "epic" ? "epic" : options?.preset === "high" ? "high" : "ultra";
   const isEpic = preset === "epic";
+  const isHighBase = preset === "high";
   const maxDim2D = Number(device?.limits?.maxTextureDimension2D ?? 8192);
-  const detailSize = isEpic && (maxDim2D >= 256 || options?.forceOverride) ? 256 : DETAIL_SIZE;
+  const detailSize = isEpic && (maxDim2D >= 256 || options?.forceOverride) ? 256 : isHighBase ? 64 : DETAIL_SIZE;
   const volW = isEpic ? 128 : VOLUME_WIDTH;
-  const volH = isEpic ? 48 : VOLUME_HEIGHT;
+  const volH = isEpic ? 48 : isHighBase ? 24 : VOLUME_HEIGHT;
   const volD = isEpic ? 128 : VOLUME_DEPTH;
-  const particleBudget = isEpic ? 262144 : 131072;
+  const particleBudget = isEpic ? 262144 : isHighBase ? 32768 : 131072;
 
   const detailTexture = new StorageTexture(detailSize, detailSize);
   detailTexture.format = RGBAFormat;
@@ -207,10 +209,10 @@ export async function initializeNativeWebGpuUltra(
     }),
     createWebGpuFroxelVolume(
       renderer,
-      isEpic ? 160 : 120,
-      isEpic ? 90 : 68,
-      isEpic ? 64 : 48,
-      { enableF16: features.shaderF16Enabled, maxLights: isEpic ? 32 : 24 },
+      isEpic ? 160 : isHighBase ? 64 : 120,
+      isEpic ? 90 : isHighBase ? 36 : 68,
+      isEpic ? 64 : isHighBase ? 24 : 48,
+      { enableF16: features.shaderF16Enabled, maxLights: isEpic ? 32 : isHighBase ? 12 : 24 },
     ),
     createWebGpuHiZRuntime(renderer, Math.max(1, width), Math.max(1, height), camera.near, camera.far, {
       enableSubgroups: features.subgroupsEnabled,

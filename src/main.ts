@@ -305,6 +305,8 @@ const bootedRenderer = await bootstrapRenderer(initialCanvas, initialSettings.gr
 });
 const isNativeWebGpu = bootedRenderer.mode === "webgpu";
 const isEpicObservatory = isNativeWebGpu && bootedRenderer.activeTier === "webgpu-epic";
+const isHighWebGpu = isNativeWebGpu && bootedRenderer.activeTier === "high-quality";
+const isFgSupportedTier = isEpicObservatory || isHighWebGpu;
 setActiveShipModelQuality(graphicsTierToShipQuality(bootedRenderer.activeTier));
 const canvas = bootedRenderer.canvas;
 const renderer: any = bootedRenderer.renderer;
@@ -434,7 +436,7 @@ let activeUpscalerSelection = resolveInitialUpscaler(
   isEpicObservatory,
 );
 let activeCdiNdlssDrsEnabled = resolveInitialCdiNdlssDrs(initialSettings.ndlssDrsEnabled);
-let activeCdiNdlssFgEnabled = resolveInitialCdiNdlssFg(initialSettings.ndlssFgEnabled, isEpicObservatory);
+let activeCdiNdlssFgEnabled = resolveInitialCdiNdlssFg(initialSettings.ndlssFgEnabled, isFgSupportedTier);
 let fgStepIsReal = true;
 let activeEpicCineEnabled = resolveInitialEpicCinematography(
   initialSettings.epicCinematography,
@@ -457,7 +459,7 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
       Math.max(1, Math.round(innerHeight * displayPixelRatio)),
       camera,
       bootedRenderer.adapterInfo,
-      { preset: isEpicObservatory ? "epic" : "ultra", forceOverride: bootedRenderer.epicRiskAccepted },
+      { preset: isEpicObservatory ? "epic" : isHighWebGpu ? "high" : "ultra", forceOverride: bootedRenderer.epicRiskAccepted },
     );
     webGpuProfiler = createWebGpuProfiler(bootedRenderer.webgpuRenderer, webGpuUltraResult.features);
     highQualityEnvironment.setUltraDetail(webGpuUltraResult.detailTexture, webGpuUltraResult.volumeTexture);
@@ -507,7 +509,7 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
       outH,
       { enableF16: webGpuUltraResult.features.shaderF16Enabled },
     );
-    if (isEpicObservatory) {
+    if (isFgSupportedTier) {
       cdiNdlssFgRuntime = await createWebGpuCdiNdlssFgRuntime(
         bootedRenderer.webgpuRenderer,
         outW,
@@ -537,15 +539,17 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
       (bootedRenderer.webgpuRenderer.backend as unknown as { device?: { limits?: { maxTextureArrayLayers?: number } } })
         ?.device?.limits?.maxTextureArrayLayers ?? 256,
     );
-    tileShadowController = createWebGpuTileShadowController(sun, scene, activeTileShadowEnabled, {
-      grid: isEpicObservatory ? 4 : 2,
-      maxTextureArrayLayers: maxArrayLayers,
-      forceOverride: bootedRenderer.epicRiskAccepted,
-    });
+    tileShadowController = !isHighWebGpu
+      ? createWebGpuTileShadowController(sun, scene, activeTileShadowEnabled, {
+          grid: isEpicObservatory ? 4 : 2,
+          maxTextureArrayLayers: maxArrayLayers,
+          forceOverride: bootedRenderer.epicRiskAccepted,
+        })
+      : null;
     if (nativePostPipeline) {
       const b = nativePostPipeline.cdiNdlssBudget;
       ocean.setPlanarReflectionBudget(b.planarScale, b.planarInterval);
-      tileShadowController.setUpdateInterval(b.shadowInterval);
+      tileShadowController?.setUpdateInterval(b.shadowInterval);
     }
   } catch (error) {
     console.error("Failed to initialize native WebGPU Ultra compute resources:", error);
@@ -622,7 +626,7 @@ const applyUpscalerPreset = (preset: UpscalerPresetId) => {
 const applyCdiNdlssFgEnabled = (enabled: boolean) => {
   userSettings.ndlssFgEnabled = enabled;
   saveUserSettings(userSettings);
-  activeCdiNdlssFgEnabled = isEpicObservatory && enabled;
+  activeCdiNdlssFgEnabled = isFgSupportedTier && enabled;
   fgStepIsReal = true;
   nativePostPipeline?.setCdiNdlssFgEnabled(activeCdiNdlssFgEnabled);
   syncUpscalerControls();
@@ -3755,7 +3759,7 @@ sbEpicSuperResBox.id = "sbEpicSuperResBox";
 sbEpicSuperResBox.className = "lobby-epic-risk-box";
 sbEpicSuperResBox.style.marginTop = "4px";
 sbEpicSuperResBox.style.borderColor = "rgba(255,216,138,0.45)";
-sbEpicSuperResBox.hidden = !(isEpicObservatory || bootedRenderer.epicRiskGatePending);
+sbEpicSuperResBox.hidden = !(isEpicObservatory || isHighWebGpu || bootedRenderer.epicRiskGatePending);
 sbEpicSuperResBox.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px"><span style="color:#ffd88a;font-size:10px;letter-spacing:0.6px">EPIC 超分 / SUPER-RES</span><span id="sbEpicResInfo" style="color:#b8d7ea;font-size:10px"></span></div><select id="sbEpicSuperRes" style="width:100%;margin-bottom:4px;padding:3px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(255,216,138,0.38);color:#fff2d1;font:10.5px/1.3 'IBM Plex Mono',monospace"><option value="taau-2.0">EPIC 2.0× 核弹超采 (LANCZOS2 + RCAS)</option><option value="taau-1.5">EPIC 1.5× 极限超采 (LANCZOS2 + RCAS)</option><option value="taau-1.25">EPIC 1.25× 平衡超采 (LANCZOS2 + RCAS)</option><option value="traa">TRAA 1.0× 原生抗锯齿</option><option value="taau-0.85">EPIC 0.85× 高质超分 (TAAU-HQ)</option><option value="taau-0.75">TAAU 0.75× 性能超分</option><option value="fsr1">FSR1 0.75× (EASU + RCAS)</option><option value="cdi-ndlss-auto">CDI-nDLSS AUTO (智能 DRS)</option><option value="cdi-ndlss-quality">CDI-nDLSS QUALITY (0.72× AI-SR)</option><option value="cdi-ndlss-balanced">CDI-nDLSS BALANCED (0.62× AI-SR)</option><option value="cdi-ndlss-performance">CDI-nDLSS PERFORMANCE (0.54× AI-SR)</option><option value="cdi-ndlss-ultra-performance">CDI-nDLSS ULTRA PERF (0.45× MAX FPS)</option></select><label class="sandbox-toggle" style="margin:0 0 3px;color:#fff2d1;font-size:10.5px"><input id="sbEpicCine" type="checkbox"> 电影美术增强 (1.0× SSGI/SSR · 32³ LUT · 炫光)</label><label class="sandbox-toggle" style="margin:0;color:#8fe8ff;font-size:10.5px"><input id="sbCdiNdlssFg" type="checkbox"> CDI-nDLSS FG 2× 双向光流插帧 (EXPERIMENT)</label>`;
 sandbox.insertBefore(sbEpicSuperResBox, sandbox.querySelector("#sbStart"));
 const sbEpicSuperResSelect = sbEpicSuperResBox.querySelector("#sbEpicSuperRes") as HTMLSelectElement;
@@ -3843,6 +3847,7 @@ function updateWebGpuUltraStatus() {
     : "OFF";
   telemetryBridge.set("graphicsTier", bootedRenderer.activeTier);
   telemetryBridge.set("webGpuEpicObservatory", epicActive ? "active" : "off");
+  telemetryBridge.set("webGpuHighBase", nativeActive && isHighWebGpu ? "active" : "off");
   telemetryBridge.set("webGpuEpicRiskAccepted", String(userSettings.epicRiskAccepted || bootedRenderer.epicRiskAccepted));
   telemetryBridge.set("webGpuEpicRiskGate", bootedRenderer.epicRiskGatePending ? "pending" : "clear");
   telemetryBridge.set("webGpuEpicWarnings", bootedRenderer.epicCapabilityWarnings.join(",") || "none");
@@ -3870,7 +3875,7 @@ function updateWebGpuUltraStatus() {
   telemetryBridge.set("webGpuCdiNdlssWeights", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssSrWeightsSource : "none");
   telemetryBridge.set("webGpuCdiNdlssTier", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssBudget.tier : "OFF");
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
-  telemetryBridge.set("webGpuCdiNdlssFg", epicActive && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFgCuts", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgCuts) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgRealFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgRealFrames) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgGenFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgGenFrames) : "0");
@@ -12936,6 +12941,7 @@ function tick(now: number) {
     : "OFF";
   telemetryBridge.set("graphicsTier", bootedRenderer.activeTier);
   telemetryBridge.set("webGpuEpicObservatory", epicActive ? "active" : "off");
+  telemetryBridge.set("webGpuHighBase", nativeActive && isHighWebGpu ? "active" : "off");
   telemetryBridge.set("webGpuEpicRiskAccepted", String(userSettings.epicRiskAccepted || bootedRenderer.epicRiskAccepted));
   telemetryBridge.set("webGpuEpicRiskGate", bootedRenderer.epicRiskGatePending ? "pending" : "clear");
   telemetryBridge.set("webGpuEpicWarnings", bootedRenderer.epicCapabilityWarnings.join(",") || "none");
@@ -12963,7 +12969,7 @@ function tick(now: number) {
   telemetryBridge.set("webGpuCdiNdlssWeights", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssSrWeightsSource : "none");
   telemetryBridge.set("webGpuCdiNdlssTier", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssBudget.tier : "OFF");
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
-  telemetryBridge.set("webGpuCdiNdlssFg", epicActive && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFgCuts", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgCuts) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgRealFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgRealFrames) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgGenFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgGenFrames) : "0");
@@ -13003,7 +13009,7 @@ function tick(now: number) {
   telemetryBridge.set("webGpuCdiNdlssWeights", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssSrWeightsSource : "none");
   telemetryBridge.set("webGpuCdiNdlssTier", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssBudget.tier : "OFF");
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
-  telemetryBridge.set("webGpuCdiNdlssFg", epicActive && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFgCuts", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgCuts) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgRealFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgRealFrames) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgGenFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgGenFrames) : "0");

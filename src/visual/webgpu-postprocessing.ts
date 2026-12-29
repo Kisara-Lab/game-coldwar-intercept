@@ -387,8 +387,8 @@ export function resolveInitialCdiNdlssDrs(settingsEnabled: boolean): boolean {
   return settingsEnabled;
 }
 
-export function resolveInitialCdiNdlssFg(settingsEnabled: boolean, isEpic: boolean): boolean {
-  if (!isEpic) return false;
+export function resolveInitialCdiNdlssFg(settingsEnabled: boolean, allowFg: boolean): boolean {
+  if (!allowFg) return false;
   const params = new URLSearchParams(location.search);
   const flag = (params.get("ndlssFg") ?? params.get("cdiNdlssFg"));
   if (flag === "off" || flag === "0" || flag === "false") return false;
@@ -437,6 +437,8 @@ export function createNativeWebGpuPostPipeline(
   },
 ): NativeWebGpuPostPipeline {
   const isEpic = resources.preset === "epic";
+  const isHighBase = resources.preset === "high";
+  const fgSupported = isEpic || isHighBase;
   const params = new URLSearchParams(location.search);
   const maxTextureDim = Number(
     (renderer.backend as unknown as { device?: { limits?: { maxTextureDimension2D?: number } } })
@@ -446,22 +448,22 @@ export function createNativeWebGpuPostPipeline(
   const cdiNdlssSr = options?.cdiNdlssSr ?? null;
   const cdiNdlssFg = options?.cdiNdlssFg ?? null;
   let cdiNdlssDrsEnabled = Boolean(options?.initialCdiNdlssDrs);
-  let cdiNdlssFgEnabled = isEpic && Boolean(cdiNdlssFg) && Boolean(options?.initialCdiNdlssFg);
+  let cdiNdlssFgEnabled = fgSupported && Boolean(cdiNdlssFg) && Boolean(options?.initialCdiNdlssFg);
   const oitEnabled = isEpic && params.get("oit") !== "off";
   const ssrFlag = params.get("ssr");
   const ssrEnabled = ssrFlag === "off"
     ? false
-    : isEpic || ssrFlag === "on" || params.get("hizConsumers") === "ssr";
+    : isEpic || isHighBase || ssrFlag === "on" || params.get("hizConsumers") === "ssr";
   let stochasticSsrEnabled = isEpic && ssrEnabled && params.get("stochasticSsr") !== "off";
   let godrays3dEnabled = isEpic && Boolean(godraySun) && params.get("godrays3d") !== "off";
   const multiBounceSsgiEnabled = isEpic;
-  const hizEffectsEnabled = params.get("hizEffects") !== "off";
+  const hizEffectsEnabled = !isHighBase && params.get("hizEffects") !== "off";
   const hizDebug = params.get("hizDebug") ?? "off";
   const hizConsumerMode = params.get("hizConsumers") ?? "both";
   const hizUseAo = hizEffectsEnabled && hizConsumerMode !== "contact";
   const hizUseContact = hizEffectsEnabled && hizConsumerMode !== "ao";
   const ultraAtmosphereMode = params.get("ultraAtmosphere") ?? "both";
-  const froxelEnabled = ultraAtmosphereMode !== "none" && ultraAtmosphereMode !== "scatter";
+  const froxelEnabled = !isHighBase && ultraAtmosphereMode !== "none" && ultraAtmosphereMode !== "scatter";
 
   let epicCineEnabled = isEpic && initialEpicCine;
   const rawSsgiScale = Number(params.get("ssgiScale"));
@@ -471,7 +473,9 @@ export function createNativeWebGpuPostPipeline(
       ? THREE.MathUtils.clamp(rawSsgiScale, 0.35, 1.0)
       : isEpic
         ? (epicCineEnabled ? 1.0 : 0.75)
-        : 0.5;
+        : isHighBase
+          ? 0.35
+          : 0.5;
   let ssgiScale = resolveSsgiScale();
   const rawSsgiGi = Number(params.get("ssgiGi"));
   const ssgiGiIntensity = Number.isFinite(rawSsgiGi) ? THREE.MathUtils.clamp(rawSsgiGi, 0.0, 20.0) : 6.5;
@@ -561,7 +565,7 @@ export function createNativeWebGpuPostPipeline(
 
   // 2. Full-res opaque hull-only pass (Layer 1) for clean GTAO, SSGI/SSR denoise guides, metalRough MRT & Hi-Z depth
   const opaquePass = pass(scene, camera);
-  if (isEpic) {
+  if (isEpic || isHighBase) {
     // Reuse slot 0 ("output") for metalRough so total = 4 x RGBA16Float = 32 B/sample (WebGPU core limit).
     // Channel order matches Three.js RecurrentDenoiseNode: .r = roughness, .g = metalness.
     opaquePass.setMRT(mrt({
@@ -594,7 +598,7 @@ export function createNativeWebGpuPostPipeline(
   const opaqueVelocityTex = opaquePass.getTextureNode("velocity");
   const opaqueNormalTex = opaquePass.getTextureNode("normal");
   const opaqueDiffuseTex = opaquePass.getTextureNode("diffuseColor");
-  const opaqueMetalRoughTex = isEpic ? opaquePass.getTextureNode("output") : null;
+  const opaqueMetalRoughTex = (isEpic || isHighBase) ? opaquePass.getTextureNode("output") : null;
   const safeNormalizeNormal = (v: any) => {
     const n = v.rgb;
     const len = n.length();
@@ -619,7 +623,7 @@ export function createNativeWebGpuPostPipeline(
   let ssgiPacked: ReturnType<typeof rtt> | null = null;
   let ssgiReproject: ReturnType<typeof temporalReproject> | null = null;
   let ssgiDenoise: ReturnType<typeof recurrentDenoise> | null = null;
-  if (ssgiSupported) {
+  if (ssgiSupported && !isHighBase) {
     ssgiPass = ssgi(colorTex, depthTex, sceneNormalTex, camera);
     ssgiPass.resolutionScale = ssgiScale;
     ssgiPass.sliceCount.value = isEpic ? 4 : 2;
@@ -740,8 +744,8 @@ export function createNativeWebGpuPostPipeline(
       )
     : null;
   if (ssrNode) {
-    ssrNode.resolutionScale = isEpic ? (epicCineEnabled ? 1.0 : 0.75) : 0.5;
-    ssrNode.maxDistance.value = isEpic ? 64 : 48;
+    ssrNode.resolutionScale = isEpic ? (epicCineEnabled ? 1.0 : 0.75) : isHighBase ? 0.35 : 0.5;
+    ssrNode.maxDistance.value = isEpic ? 64 : isHighBase ? 36 : 48;
     ssrNode.thickness.value = 0.6;
   }
 
@@ -1363,7 +1367,7 @@ export function createNativeWebGpuPostPipeline(
       cdiNdlssDrsEnabled = enabled;
     },
     setCdiNdlssFgEnabled(enabled) {
-      const next = isEpic && Boolean(cdiNdlssFg) && enabled;
+      const next = fgSupported && Boolean(cdiNdlssFg) && enabled;
       if (next === cdiNdlssFgEnabled) return;
       cdiNdlssFgEnabled = next;
       postProcessing.outputColorTransform = !((activeMode === "cdi-ndlss" && Boolean(cdiNdlssSr)) || (cdiNdlssFgEnabled && Boolean(cdiNdlssFg)));

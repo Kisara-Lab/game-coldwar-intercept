@@ -73,7 +73,16 @@ export async function bootstrapRenderer(
   const epicCapabilityWarnings: string[] = [];
   const displayPixelRatio = Math.min(devicePixelRatio, 2);
 
-  if (isWebGpuTier(effectiveTargetTier)) {
+  const params = new URLSearchParams(location.search);
+  const webgl2Forced =
+    params.get("webgl2") === "1" ||
+    params.get("webgpuHigh") === "off" ||
+    params.get("webgpuUltra") === "off";
+  const wantsHighWebGpu =
+    effectiveTargetTier === "high-quality" && !webgl2Forced;
+  const tryWebGpu = isWebGpuTier(effectiveTargetTier) || wantsHighWebGpu;
+
+  if (tryWebGpu) {
     const gpu = (navigator as Navigator & { gpu?: any }).gpu;
     if (!gpu) {
       const webglRenderer = createWebGlRenderer(initialCanvas, displayPixelRatio);
@@ -85,8 +94,8 @@ export async function bootstrapRenderer(
         renderer: webglRenderer,
         requestedTier,
         activeTier: "high-quality",
-        ultraStatus: "unsupported",
-        ultraError: "WebGPU is unavailable in this browser",
+        ultraStatus: wantsHighWebGpu ? "idle" : "unsupported",
+        ultraError: wantsHighWebGpu ? "" : "WebGPU is unavailable in this browser",
         adapterName: "",
         adapterInfo: null,
         epicRiskAccepted,
@@ -98,7 +107,7 @@ export async function bootstrapRenderer(
     let adapter: any = null;
     try {
       adapter = await gpu.requestAdapter({ powerPreference: "high-performance" });
-      if (!adapter) adapter = await gpu.requestAdapter();
+      if (!adapter && !wantsHighWebGpu) adapter = await gpu.requestAdapter();
       if (!adapter && wantsEpic && epicRiskAccepted) {
         adapter = await gpu.requestAdapter({ forceFallbackAdapter: true });
       }
@@ -113,8 +122,8 @@ export async function bootstrapRenderer(
         renderer: webglRenderer,
         requestedTier,
         activeTier: "high-quality",
-        ultraStatus: "failed",
-        ultraError: `WebGPU adapter request failed: ${message}`,
+        ultraStatus: wantsHighWebGpu ? "idle" : "failed",
+        ultraError: wantsHighWebGpu ? "" : `WebGPU adapter request failed: ${message}`,
         adapterName: "",
         adapterInfo: null,
         epicRiskAccepted,
@@ -133,8 +142,8 @@ export async function bootstrapRenderer(
         renderer: webglRenderer,
         requestedTier,
         activeTier: "high-quality",
-        ultraStatus: "unsupported",
-        ultraError: "No WebGPU adapter was found",
+        ultraStatus: wantsHighWebGpu ? "idle" : "unsupported",
+        ultraError: wantsHighWebGpu ? "" : "No WebGPU adapter was found",
         adapterName: "",
         adapterInfo: null,
         epicRiskAccepted,
@@ -145,6 +154,7 @@ export async function bootstrapRenderer(
 
     let adapterName = "";
     let adapterInfo: { subgroupMinSize?: number; subgroupMaxSize?: number } | null = null;
+    let isFallbackAdapter = false;
     try {
       const info = (adapter as unknown as {
         info?: {
@@ -158,9 +168,31 @@ export async function bootstrapRenderer(
       }).info;
       adapterName = info?.description || [info?.vendor, info?.architecture].filter(Boolean).join(" ") || "WebGPU Adapter";
       adapterInfo = info ? { subgroupMinSize: info.subgroupMinSize, subgroupMaxSize: info.subgroupMaxSize } : null;
+      isFallbackAdapter =
+        Boolean(info?.isFallbackAdapter || (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter) ||
+        /swiftshader|llvmpipe|warp|software/i.test(adapterName);
+      if (wantsHighWebGpu && isFallbackAdapter) {
+        // Keep High Quality on WebGL2 when only a software WebGPU adapter is present (e.g. SwiftShader CI).
+        const webglRenderer = createWebGlRenderer(initialCanvas, displayPixelRatio);
+        return {
+          mode: "webgl2",
+          canvas: initialCanvas,
+          webglRenderer,
+          webgpuRenderer: null,
+          renderer: webglRenderer,
+          requestedTier,
+          activeTier: "high-quality",
+          ultraStatus: "idle",
+          ultraError: "",
+          adapterName,
+          adapterInfo,
+          epicRiskAccepted,
+          epicRiskGatePending: false,
+          epicCapabilityWarnings: [],
+        };
+      }
       if (wantsEpic) {
-        const isFallback = Boolean(info?.isFallbackAdapter || (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter);
-        if (isFallback || /swiftshader|llvmpipe|warp|software/i.test(adapterName)) {
+        if (isFallbackAdapter) {
           epicCapabilityWarnings.push("FALLBACK_SOFTWARE_ADAPTER");
         }
         const features = adapter.features as { has?: (name: string) => boolean } | undefined;
@@ -227,7 +259,9 @@ export async function bootstrapRenderer(
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      console.warn("Native WebGPU Ultra initialization failed, falling back to WebGL2 High Quality:", error);
+      if (!wantsHighWebGpu) {
+        console.warn("Native WebGPU Ultra initialization failed, falling back to WebGL2 High Quality:", error);
+      }
       try { webgpuRenderer?.dispose(); } catch { /* ignore */ }
       const freshCanvas = replaceCanvasInPlace(initialCanvas);
       const webglRenderer = createWebGlRenderer(freshCanvas, displayPixelRatio);
@@ -239,8 +273,8 @@ export async function bootstrapRenderer(
         renderer: webglRenderer,
         requestedTier,
         activeTier: "high-quality",
-        ultraStatus: "failed",
-        ultraError: message,
+        ultraStatus: wantsHighWebGpu ? "idle" : "failed",
+        ultraError: wantsHighWebGpu ? "" : message,
         adapterName,
         adapterInfo,
         epicRiskAccepted,

@@ -418,6 +418,7 @@ let webGpuUltraError = bootedRenderer.ultraError;
 let webGpuUltraAdapter = bootedRenderer.adapterName;
 let webGpuUltraResult: NativeWebGpuUltraResources | null = null;
 let nativePostPipeline: NativeWebGpuPostPipeline | null = null;
+let godraySun: THREE.DirectionalLight | null = null;
 let tileShadowController: WebGpuTileShadowController | null = null;
 let webGpuProfiler: WebGpuProfiler | null = null;
 let activeUpscalerSelection = resolveInitialUpscaler(
@@ -469,6 +470,24 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
       initialSettings.ssgiEnabled,
       webGpuUltraResult.features.ssgiSupported,
     );
+    if (isEpicObservatory) {
+      // Unlit companion directional light providing a standard 2D shadow map for GodraysNode (coexists with 4x4 TileShadowNode).
+      godraySun = new THREE.DirectionalLight(0xffffff, 0.0001);
+      godraySun.name = "epic-godray-shadow-sun";
+      godraySun.castShadow = true;
+      godraySun.shadow.mapSize.set(2048, 2048);
+      godraySun.shadow.camera.left = -110;
+      godraySun.shadow.camera.right = 110;
+      godraySun.shadow.camera.top = 110;
+      godraySun.shadow.camera.bottom = -110;
+      godraySun.shadow.camera.near = 10;
+      godraySun.shadow.camera.far = 900;
+      godraySun.shadow.bias = -0.00025;
+      godraySun.shadow.normalBias = 0.025;
+      godraySun.shadow.camera.updateProjectionMatrix();
+      scene.add(godraySun);
+      scene.add(godraySun.target);
+    }
     nativePostPipeline = createNativeWebGpuPostPipeline(
       bootedRenderer.webgpuRenderer,
       scene,
@@ -480,6 +499,7 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
         supported: webGpuUltraResult.features.ssgiSupported,
       },
       activeEpicCineEnabled,
+      { godraySun },
     );
     const maxArrayLayers = Number(
       (bootedRenderer.webgpuRenderer.backend as unknown as { device?: { limits?: { maxTextureArrayLayers?: number } } })
@@ -544,6 +564,14 @@ const applyEpicCinematography = (enabled: boolean) => {
   activeEpicCineEnabled = isEpicObservatory && enabled;
   nativePostPipeline?.setEpicCinematography(activeEpicCineEnabled);
   syncUpscalerControls();
+  updateWebGpuUltraStatus();
+};
+const applyGodrays3dEnabled = (enabled: boolean) => {
+  nativePostPipeline?.setGodrays3dEnabled(enabled);
+  updateWebGpuUltraStatus();
+};
+const applyStochasticSsrEnabled = (enabled: boolean) => {
+  nativePostPipeline?.setStochasticSsrEnabled(enabled);
   updateWebGpuUltraStatus();
 };
 const applySsgiEnabled = (enabled: boolean) => {
@@ -3701,6 +3729,11 @@ function updateWebGpuUltraStatus() {
   telemetryBridge.set("webGpuUltraOutputRes", nativeActive && nativePostPipeline ? `${nativePostPipeline.outputWidth}x${nativePostPipeline.outputHeight}` : "0x0");
   telemetryBridge.set("webGpuUltraScaleClamped", nativeActive && nativePostPipeline ? String(nativePostPipeline.scaleClamped) : "false");
   telemetryBridge.set("webGpuEpicCine", epicActive && nativePostPipeline?.epicCinematographyEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuEpicGodrays3d", epicActive && nativePostPipeline?.godrays3dEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuEpicSsrMode", nativeActive && nativePostPipeline ? (nativePostPipeline.stochasticSsrEnabled ? "STOCHASTIC_GGX_DENOISED" : nativePostPipeline.ssrEnabled ? "MIRROR_SSR" : "OFF") : "OFF");
+  telemetryBridge.set("webGpuEpicOit", epicActive && nativePostPipeline?.oitEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuSoftParticles", nativeActive ? "on" : "off");
+  telemetryBridge.set("webGpuMultiBounceSsgi", epicActive && nativePostPipeline?.multiBounceSsgiEnabled ? "on" : "off");
   telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? (epicActive ? (nativePostPipeline.epicCinematographyEnabled ? "SSGI_RECURRENT_1.0X_4X16_SSR" : "SSGI_RECURRENT_0.75X_4X16_SSR") : "SSGI_RECURRENT_0.5X") : "GTAO_FALLBACK") : "OFF");
   telemetryBridge.set("webGpuUltraTileShadow", tileLabel);
   telemetryBridge.set("webGpuUltraShadowRes", nativeActive && tileShadowController ? tileShadowController.effectiveResolution : "2048x2048");
@@ -12768,6 +12801,11 @@ function tick(now: number) {
   telemetryBridge.set("webGpuUltraOutputRes", nativeActive && nativePostPipeline ? `${nativePostPipeline.outputWidth}x${nativePostPipeline.outputHeight}` : "0x0");
   telemetryBridge.set("webGpuUltraScaleClamped", nativeActive && nativePostPipeline ? String(nativePostPipeline.scaleClamped) : "false");
   telemetryBridge.set("webGpuEpicCine", epicActive && nativePostPipeline?.epicCinematographyEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuEpicGodrays3d", epicActive && nativePostPipeline?.godrays3dEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuEpicSsrMode", nativeActive && nativePostPipeline ? (nativePostPipeline.stochasticSsrEnabled ? "STOCHASTIC_GGX_DENOISED" : nativePostPipeline.ssrEnabled ? "MIRROR_SSR" : "OFF") : "OFF");
+  telemetryBridge.set("webGpuEpicOit", epicActive && nativePostPipeline?.oitEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuSoftParticles", nativeActive ? "on" : "off");
+  telemetryBridge.set("webGpuMultiBounceSsgi", epicActive && nativePostPipeline?.multiBounceSsgiEnabled ? "on" : "off");
   telemetryBridge.set("webGpuUltraSsgi", nativeActive && nativePostPipeline ? (nativePostPipeline.ssgiEnabled ? (epicActive ? (nativePostPipeline.epicCinematographyEnabled ? "SSGI_RECURRENT_1.0X_4X16_SSR" : "SSGI_RECURRENT_0.75X_4X16_SSR") : "SSGI_RECURRENT_0.5X") : "GTAO_FALLBACK") : "OFF");
   telemetryBridge.set("webGpuUltraTileShadow", tileLabel);
   telemetryBridge.set("webGpuUltraShadowRes", nativeActive && tileShadowController ? tileShadowController.effectiveResolution : "2048x2048");
@@ -13280,7 +13318,21 @@ function tick(now: number) {
   const sunVisible = sunScreen.z > -1 && sunScreen.z < 1 &&
     sunScreen.x > -1.25 && sunScreen.x < 1.25 && sunScreen.y > -1.25 && sunScreen.y < 1.25;
   const godRayBase = activeLightingPreset.shadowCaster === "moon" ? 0.28 : 0.72;
-  const godRayStrength = highQualityEnvironmentEnabled && !auroraRuntime.active && sunVisible ? godRayBase : 0;
+  const sunElev = activeLightingPreset.sunDirection.y;
+  const is3dGodrays = Boolean(nativePostPipeline?.godrays3dEnabled);
+  const godrayElevStrength = sunElev <= 0.02 || activeLightingPreset.shadowCaster === "moon"
+    ? 0
+    : sunElev < 0.36
+      ? THREE.MathUtils.lerp(0.38, 0.58, THREE.MathUtils.smoothstep(sunElev, 0.02, 0.16)) *
+        (1.0 - THREE.MathUtils.smoothstep(sunElev, 0.22, 0.36) * 0.48)
+      : THREE.MathUtils.lerp(0.30, 0.12, THREE.MathUtils.smoothstep(sunElev, 0.36, 0.78));
+  const godRayStrength = !highQualityEnvironmentEnabled || auroraRuntime.active
+    ? 0
+    : is3dGodrays
+      ? godrayElevStrength
+      : sunVisible
+        ? godRayBase
+        : 0;
   const followedMissile = cameraController.mode.kind === "missile-chase" &&
     (interceptors.some((item) => item.mesh.visible) || missiles.some((item) => item.mesh.visible));
   if (cinematicAtmospherePass) {
@@ -13291,6 +13343,7 @@ function tick(now: number) {
   if (nativePostPipeline) {
     nativePostPipeline.uSunPosition.value.set(sunScreenX, sunScreenY);
     nativePostPipeline.uGodRayStrength.value = godRayStrength;
+    nativePostPipeline.uGodRayColor.value.copy(sun.color);
     nativePostPipeline.uChromaticAberration.value = followedMissile ? 0.72 : 0;
   }
   telemetryBridge.set("environmentSunScreen", `${sunScreen.x.toFixed(3)},${sunScreen.y.toFixed(3)},${sunScreen.z.toFixed(3)}`);
@@ -13432,6 +13485,11 @@ function tick(now: number) {
   if (isNativeWebGpu && nativePostPipeline) {
     tagOpaqueHullLayers(scene);
     tileShadowController?.update(activeLightingPreset.sunDirection, defender.position);
+    if (godraySun) {
+      godraySun.position.copy(sun.position);
+      godraySun.target.position.copy(sun.target.position);
+      godraySun.target.updateMatrixWorld();
+    }
     if (!webGpuFrameInFlight) {
       webGpuFrameInFlight = true;
       nativePostPipeline.setCamera(camera);
@@ -13465,6 +13523,10 @@ function tick(now: number) {
               outputWidth: nativePostPipeline!.outputWidth,
               outputHeight: nativePostPipeline!.outputHeight,
               epicCineEnabled: nativePostPipeline!.epicCinematographyEnabled,
+              godrays3dEnabled: nativePostPipeline!.godrays3dEnabled,
+              stochasticSsrEnabled: nativePostPipeline!.stochasticSsrEnabled,
+              oitEnabled: nativePostPipeline!.oitEnabled,
+              multiBounceSsgiEnabled: nativePostPipeline!.multiBounceSsgiEnabled,
               ssgiEnabled: nativePostPipeline!.ssgiEnabled,
               ssgiSupported: nativePostPipeline!.ssgiSupported,
               tileShadowEnabled: Boolean(tileShadowController?.enabled),
@@ -13473,7 +13535,7 @@ function tick(now: number) {
               tierLabel: isEpicObservatory ? "WEBGPU EPIC • OBSERVATORY" : "WEBGPU PROFILER",
               froxelLabel: isEpicObservatory ? "160x90x64 (32L)" : "120x68x48",
               ssgiLabel: isEpicObservatory
-                ? (nativePostPipeline!.epicCinematographyEnabled ? "ON (1.0x 4x16) + SSR" : "ON (0.75x 4x16) + SSR")
+                ? (nativePostPipeline!.epicCinematographyEnabled ? "ON (1.0x 4x16) + 2B-GI" : "ON (0.75x 4x16) + 2B-GI")
                 : "ON (RECURRENT 0.5x)",
               waterReflEnabled: ocean.getPlanarReflectionsEnabled(),
               waterReflMode: ocean.getPlanarReflectionsEnabled()
@@ -13488,6 +13550,8 @@ function tick(now: number) {
               onSelectUpscaler: (mode) => applyUpscalerMode(mode),
               onSelectPreset: (preset) => applyUpscalerPreset(preset),
               onToggleCine: () => applyEpicCinematography(!nativePostPipeline!.epicCinematographyEnabled),
+              onToggleGodrays3d: () => applyGodrays3dEnabled(!nativePostPipeline!.godrays3dEnabled),
+              onToggleSsrMode: () => applyStochasticSsrEnabled(!nativePostPipeline!.stochasticSsrEnabled),
               onToggleSsgi: () => applySsgiEnabled(!nativePostPipeline!.ssgiEnabled),
               onToggleTileShadow: () => applyTileShadowEnabled(!Boolean(tileShadowController?.enabled)),
               onToggleWaterRefl: () => applyWaterReflEnabled(!ocean.getPlanarReflectionsEnabled()),

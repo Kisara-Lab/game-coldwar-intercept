@@ -19,6 +19,8 @@ export interface WebGpuTileShadowController {
   readonly tilesLabel: "4x4" | "2x2" | "1x1";
   readonly frustumSize: number;
   setEnabled(enabled: boolean): void;
+  setUpdateInterval(interval: number): void;
+  forceRefresh(): void;
   update(sunDirection: THREE.Vector3, focusPosition: THREE.Vector3): void;
   dispose(): void;
 }
@@ -71,27 +73,12 @@ export function createWebGpuTileShadowController(
     debug,
   });
 
-  // Workaround for three@0.188.0: WebGPUBackend.finishRender() calls currentPass.executeBundles()
-  // on BundleGroups even during layered ArrayCamera shadow passes where currentPass is null.
-  const tileNodeAny = tileShadowNode as unknown as {
-    updateShadow: (frame: { scene: THREE.Scene }) => void;
-  };
-  const originalUpdateShadow = tileNodeAny.updateShadow.bind(tileShadowNode);
-  tileNodeAny.updateShadow = (frame) => {
-    const hiddenBundles: THREE.Object3D[] = [];
-    frame.scene.traverse((obj) => {
-      if ((obj as unknown as { isBundleGroup?: boolean }).isBundleGroup && obj.visible) {
-        obj.visible = false;
-        hiddenBundles.push(obj);
-      }
-    });
-    try {
-      originalUpdateShadow(frame);
-    } finally {
-      for (const obj of hiddenBundles) obj.visible = true;
-    }
-  };
-
+  let updateInterval = 1;
+  let shadowFrameCounter = 0;
+  let forceShadowRefresh = true;
+  let lastSeenFrameId = -1;
+  const _renderedSunDir = new THREE.Vector3();
+  const _renderedFocus = new THREE.Vector3();
   const _dir = new THREE.Vector3();
   const _worldUp = new THREE.Vector3(0, 1, 0);
   const _fallbackUp = new THREE.Vector3(0, 0, 1);
@@ -100,6 +87,61 @@ export function createWebGpuTileShadowController(
   const _snappedFocus = new THREE.Vector3();
   const _lastFocus = new THREE.Vector3();
   const _lastSunDir = new THREE.Vector3(0, 1, 0);
+
+  let cachedBundles: THREE.Object3D[] = [];
+  let cachedBundleChildCount = -1;
+  let cachedBundleScene: THREE.Scene | null = null;
+
+  // Workaround for three@0.188.0: WebGPUBackend.finishRender() calls currentPass.executeBundles()
+  // on BundleGroups even during layered ArrayCamera shadow passes where currentPass is null.
+  // Also guarantees strictly at-most-once shadow redraw per display frameId across
+  // scenePass / opaquePass / ReflectorNode, plus CDI-nDLSS interval throttling.
+  const tileNodeAny = tileShadowNode as unknown as {
+    updateShadow: (frame: { scene: THREE.Scene; frameId?: number }) => void;
+  };
+  const originalUpdateShadow = tileNodeAny.updateShadow.bind(tileShadowNode);
+  tileNodeAny.updateShadow = (frame) => {
+    const frameId = typeof frame?.frameId === "number" ? frame.frameId : -1;
+    if (frameId >= 0 && frameId === lastSeenFrameId) {
+      return;
+    }
+    if (frameId >= 0) {
+      lastSeenFrameId = frameId;
+    }
+    if (!forceShadowRefresh && updateInterval > 1 && (shadowFrameCounter % updateInterval) !== 0) {
+      shadowFrameCounter++;
+      return;
+    }
+    forceShadowRefresh = false;
+    _renderedSunDir.copy(_dir);
+    _renderedFocus.copy(_lastFocus);
+    shadowFrameCounter++;
+
+    if (cachedBundleScene !== frame.scene || cachedBundleChildCount !== frame.scene.children.length) {
+      cachedBundleScene = frame.scene;
+      cachedBundleChildCount = frame.scene.children.length;
+      cachedBundles = [];
+      for (let i = 0; i < frame.scene.children.length; i++) {
+        const child = frame.scene.children[i];
+        if ((child as unknown as { isBundleGroup?: boolean }).isBundleGroup) {
+          cachedBundles.push(child);
+        }
+      }
+    }
+    const hiddenBundles: THREE.Object3D[] = [];
+    for (let i = 0; i < cachedBundles.length; i++) {
+      const obj = cachedBundles[i];
+      if (obj.visible) {
+        obj.visible = false;
+        hiddenBundles.push(obj);
+      }
+    }
+    try {
+      originalUpdateShadow(frame);
+    } finally {
+      for (let i = 0; i < hiddenBundles.length; i++) hiddenBundles[i].visible = true;
+    }
+  };
 
   let enabled = false;
   let initialized = false;
@@ -185,6 +227,9 @@ export function createWebGpuTileShadowController(
 
     sun.target.updateMatrixWorld();
     sun.updateMatrixWorld();
+    if (_dir.distanceToSquared(_renderedSunDir) > 1e-6 || focusPosition.distanceToSquared(_renderedFocus) > 9.0) {
+      forceShadowRefresh = true;
+    }
   };
 
   return {
@@ -202,8 +247,19 @@ export function createWebGpuTileShadowController(
     },
     setEnabled(nextEnabled: boolean) {
       if (nextEnabled === enabled && initialized) return;
+      forceShadowRefresh = true;
       applyLightConfig(nextEnabled, true);
       update(_lastSunDir, _lastFocus);
+    },
+    setUpdateInterval(interval: number) {
+      const next = Math.max(1, Math.round(interval));
+      if (next !== updateInterval) {
+        updateInterval = next;
+        forceShadowRefresh = true;
+      }
+    },
+    forceRefresh() {
+      forceShadowRefresh = true;
     },
     update,
     dispose() {

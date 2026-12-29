@@ -15,6 +15,7 @@ import {
 } from "./hull-and-textures";
 import { buildTiconderogaSuperstructureAndMasts } from "./superstructure-masts";
 import { buildTiconderogaWeaponsAndFittings } from "./weapons-and-fittings";
+import { optimizeShipStaticGeometry } from "../ship-static-batcher";
 
 export function buildTiconderoga(options?: { quality?: ShipModelQuality }): THREE.Group {
   const profile = getShipDetailProfile(options?.quality);
@@ -222,6 +223,7 @@ export function buildTiconderoga(options?: { quality?: ShipModelQuality }): THRE
     ],
   });
 
+  optimizeShipStaticGeometry(ship);
   return ship;
 }
 

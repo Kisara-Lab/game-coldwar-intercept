@@ -11,6 +11,7 @@ import {
 } from "./hull-and-textures";
 import { buildMoskvaSuperstructureAndMasts } from "./superstructure-masts";
 import { buildMoskvaWeaponsAndFittings } from "./weapons-and-fittings";
+import { optimizeShipStaticGeometry } from "../ship-static-batcher";
 
 export function createMoskvaModel(options?: { quality?: ShipModelQuality }): THREE.Group {
   const profile = getShipDetailProfile(options?.quality);
@@ -183,5 +184,6 @@ export function createMoskvaModel(options?: { quality?: ShipModelQuality }): THR
     ],
   });
 
+  optimizeShipStaticGeometry(ship);
   return ship;
 }

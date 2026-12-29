@@ -15,6 +15,8 @@ export interface GpuProfilerSnapshot {
   particlesCompactMs: number;
   froxelMs: number;
   hizMs: number;
+  ndlssSrMs: number;
+  ndlssFgMs: number;
   fps: number;
   sampleCount: number;
 }
@@ -24,7 +26,7 @@ export interface WebGpuProfiler {
   readonly renderTimer: GPUTimer | null;
   readonly particlesTimer: GPUTimer | null;
   readonly snapshot: GpuProfilerSnapshot;
-  createPassTimer(label: "froxel" | "hiz" | "particlesCompact"): GpuTimestampPassHook | null;
+  createPassTimer(label: "froxel" | "hiz" | "particlesCompact" | "ndlssSr" | "ndlssFg"): GpuTimestampPassHook | null;
   recordRenderMs(ms: number): void;
   recordParticlesPhysicsMs(ms: number): void;
   recordFpsTick(nowMs: number): void;
@@ -46,6 +48,12 @@ export interface WebGpuProfiler {
     stochasticSsrEnabled?: boolean;
     oitEnabled?: boolean;
     multiBounceSsgiEnabled?: boolean;
+    cdiNdlssSrWeights?: string;
+    cdiNdlssDrsEnabled?: boolean;
+    cdiNdlssFgEnabled?: boolean;
+    cdiNdlssFgRealFrames?: number;
+    cdiNdlssFgGenFrames?: number;
+    cdiNdlssFgCuts?: number;
     ssgiEnabled: boolean;
     ssgiSupported: boolean;
     tileShadowEnabled: boolean;
@@ -67,6 +75,7 @@ export interface WebGpuProfiler {
     onToggleCine?: () => void;
     onToggleGodrays3d?: () => void;
     onToggleSsrMode?: () => void;
+    onToggleCdiNdlssFg?: () => void;
     onToggleSsgi?: () => void;
     onToggleTileShadow?: () => void;
     onToggleWaterRefl?: () => void;
@@ -75,13 +84,15 @@ export interface WebGpuProfiler {
 }
 
 const SLOTS = 3; // Ring buffer slots for zero-stall async timestamp readback
-const QUERY_PAIRS_PER_SLOT = 4; // froxel, hiz, particlesCompact, spare
+const QUERY_PAIRS_PER_SLOT = 5; // froxel, hiz, particlesCompact, ndlssSr, ndlssFg
 const QUERIES_PER_SLOT = QUERY_PAIRS_PER_SLOT * 2;
 const RESOLVE_STRIDE_BYTES = 256; // WebGPU spec requires resolveQuerySet destinationOffset aligned to 256 bytes
-const LABEL_PAIR: Record<"froxel" | "hiz" | "particlesCompact", number> = {
+const LABEL_PAIR: Record<"froxel" | "hiz" | "particlesCompact" | "ndlssSr" | "ndlssFg", number> = {
   froxel: 0,
   hiz: 1,
   particlesCompact: 2,
+  ndlssSr: 3,
+  ndlssFg: 4,
 };
 
 function ema(prev: number, next: number, alpha = 0.16): number {
@@ -144,6 +155,8 @@ export function createWebGpuProfiler(
     particlesCompactMs: 0,
     froxelMs: 0,
     hizMs: 0,
+    ndlssSrMs: 0,
+    ndlssFgMs: 0,
     fps: 0,
     sampleCount: 0,
   };
@@ -168,6 +181,7 @@ export function createWebGpuProfiler(
             if (pair === LABEL_PAIR.froxel) snapshot.froxelMs = ema(snapshot.froxelMs, ms);
             else if (pair === LABEL_PAIR.hiz) snapshot.hizMs = ema(snapshot.hizMs, ms);
             else if (pair === LABEL_PAIR.particlesCompact) snapshot.particlesCompactMs = ema(snapshot.particlesCompactMs, ms);
+            else if (pair === 3) snapshot.ndlssSrMs = ema(snapshot.ndlssSrMs, ms);
           }
         }
         snapshot.sampleCount++;
@@ -182,7 +196,7 @@ export function createWebGpuProfiler(
   let overlay: HTMLElement | null = null;
   let overlayTitleEl: HTMLElement | null = null;
   let overlayStatsEl: HTMLElement | null = null;
-  let overlayButtons: Record<UpscalerMode, HTMLButtonElement> | null = null;
+  let overlayButtons: Record<"traa" | "taau" | "fsr1", HTMLButtonElement> | null = null;
   let overlayEpicButtons: Record<string, HTMLButtonElement> | null = null;
   let overlayUpscalerContainer: HTMLElement | null = null;
   let overlayEpicPresetContainer: HTMLElement | null = null;
@@ -191,6 +205,7 @@ export function createWebGpuProfiler(
   let overlayEpicPhysicsRow: HTMLElement | null = null;
   let overlayGodraysBtn: HTMLButtonElement | null = null;
   let overlaySsrModeBtn: HTMLButtonElement | null = null;
+  let overlayCdiNdlssFgBtn: HTMLButtonElement | null = null;
   let overlaySsgiBtn: HTMLButtonElement | null = null;
   let overlayShadowBtn: HTMLButtonElement | null = null;
   let overlayWaterReflBtn: HTMLButtonElement | null = null;
@@ -200,6 +215,7 @@ export function createWebGpuProfiler(
   let currentCineHandler: (() => void) | null = null;
   let currentGodraysHandler: (() => void) | null = null;
   let currentSsrModeHandler: (() => void) | null = null;
+  let currentCdiNdlssFgHandler: (() => void) | null = null;
   let currentSsgiHandler: (() => void) | null = null;
   let currentShadowHandler: (() => void) | null = null;
   let currentWaterReflHandler: (() => void) | null = null;
@@ -239,11 +255,13 @@ export function createWebGpuProfiler(
         <button type="button" data-preset="taau-1.5" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(255,216,138,0.35);background:#1a1508;color:#ffe6b3">1.5x</button>
         <button type="button" data-preset="taau-1.25" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(255,216,138,0.35);background:#1a1508;color:#ffe6b3">1.25x</button>
         <button type="button" data-preset="traa" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">1.0x</button>
+        <button type="button" data-preset="cdi-ndlss-balanced" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(110,255,196,0.4);background:#092620;color:#aef7dc">nDLSS</button>
         <button type="button" data-preset="taau-0.85" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">0.85x</button>
         <button type="button" data-preset="fsr1" style="flex:1;padding:3px 2px;font:inherit;cursor:pointer;border:1px solid rgba(94,218,255,0.3);background:#0c2235;color:#cde8f7">FSR1</button>
       </div>
       <div id="gpuProfCineRow" hidden style="display:flex;gap:4px;margin-bottom:6px">
         <button type="button" id="gpuProfCineBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(255,216,138,0.45);background:#33260b;color:#ffe6b3">CINE: ON (32³+1.0x)</button>
+        <button type="button" id="gpuProfNdlssFgBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(110,255,196,0.35);background:#0c2235;color:#9cc0d6">nFG 2x: OFF</button>
       </div>
       <div id="gpuProfEpicPhysicsRow" hidden style="display:flex;gap:4px;margin-bottom:6px">
         <button type="button" id="gpuProfGodraysBtn" style="flex:1;padding:3px 4px;font:inherit;cursor:pointer;border:1px solid rgba(255,216,138,0.4);background:#33260b;color:#ffe6b3">GODRAYS 3D: ON</button>
@@ -270,12 +288,14 @@ export function createWebGpuProfiler(
     overlayCineRow = overlay.querySelector("#gpuProfCineRow") as HTMLElement;
     overlayCineBtn = overlay.querySelector("#gpuProfCineBtn") as HTMLButtonElement;
     overlayCineBtn.onclick = () => currentCineHandler?.();
+    overlayCdiNdlssFgBtn = overlay.querySelector("#gpuProfNdlssFgBtn") as HTMLButtonElement;
+    overlayCdiNdlssFgBtn.onclick = () => currentCdiNdlssFgHandler?.();
     overlayEpicPhysicsRow = overlay.querySelector("#gpuProfEpicPhysicsRow") as HTMLElement;
     overlayGodraysBtn = overlay.querySelector("#gpuProfGodraysBtn") as HTMLButtonElement;
     overlaySsrModeBtn = overlay.querySelector("#gpuProfSsrModeBtn") as HTMLButtonElement;
     overlayGodraysBtn.onclick = () => currentGodraysHandler?.();
     overlaySsrModeBtn.onclick = () => currentSsrModeHandler?.();
-    const epicPresetIds: UpscalerPresetId[] = ["taau-2.0", "taau-1.5", "taau-1.25", "traa", "taau-0.85", "fsr1"];
+    const epicPresetIds: UpscalerPresetId[] = ["taau-2.0", "taau-1.5", "taau-1.25", "traa", "cdi-ndlss-balanced", "taau-0.85", "fsr1"];
     overlayEpicButtons = {};
     for (const preset of epicPresetIds) {
       const btn = overlay.querySelector(`[data-preset="${preset}"]`) as HTMLButtonElement;
@@ -286,7 +306,7 @@ export function createWebGpuProfiler(
     const btnTaau = overlay.querySelector('[data-upscaler="taau"]') as HTMLButtonElement;
     const btnFsr1 = overlay.querySelector('[data-upscaler="fsr1"]') as HTMLButtonElement;
     overlayButtons = { traa: btnTraa, taau: btnTaau, fsr1: btnFsr1 };
-    (["traa", "taau", "fsr1"] as UpscalerMode[]).forEach((mode) => {
+    (["traa", "taau", "fsr1"] as const).forEach((mode) => {
       overlayButtons![mode].onclick = () => currentUpscalerHandler?.(mode);
     });
     overlaySsgiBtn = overlay.querySelector("#gpuProfSsgiBtn") as HTMLButtonElement;
@@ -363,6 +383,7 @@ export function createWebGpuProfiler(
       currentCineHandler = meta.onToggleCine ?? null;
       currentGodraysHandler = meta.onToggleGodrays3d ?? null;
       currentSsrModeHandler = meta.onToggleSsrMode ?? null;
+      currentCdiNdlssFgHandler = meta.onToggleCdiNdlssFg ?? null;
       currentSsgiHandler = meta.onToggleSsgi ?? null;
       currentShadowHandler = meta.onToggleTileShadow ?? null;
       currentWaterReflHandler = meta.onToggleWaterRefl ?? null;
@@ -399,12 +420,22 @@ export function createWebGpuProfiler(
       }
       if (isEpicMode && overlayEpicButtons) {
         for (const [preset, btn] of Object.entries(overlayEpicButtons)) {
-          const active = meta.activePreset === preset;
+          const isDlssBtn = preset === "cdi-ndlss-balanced";
+          const active = isDlssBtn
+            ? meta.upscaler === "cdi-ndlss"
+            : meta.activePreset === preset;
           const isSsaa = preset === "taau-2.0" || preset === "taau-1.5" || preset === "taau-1.25";
-          btn.style.background = active ? (isSsaa ? "#5c4212" : "#1a567a") : (isSsaa ? "#1a1508" : "#0c2235");
-          btn.style.borderColor = active ? (isSsaa ? "#ffd88a" : "#6be6ff") : (isSsaa ? "rgba(255,216,138,0.32)" : "rgba(94,218,255,0.28)");
-          btn.style.color = active ? "#ffffff" : (isSsaa ? "#ffe6b3" : "#9cc0d6");
+          btn.style.background = active ? (isDlssBtn ? "#115e46" : isSsaa ? "#5c4212" : "#1a567a") : (isDlssBtn ? "#092620" : isSsaa ? "#1a1508" : "#0c2235");
+          btn.style.borderColor = active ? (isDlssBtn ? "#6effc4" : isSsaa ? "#ffd88a" : "#6be6ff") : (isDlssBtn ? "rgba(110,255,196,0.4)" : isSsaa ? "rgba(255,216,138,0.32)" : "rgba(94,218,255,0.28)");
+          btn.style.color = active ? "#ffffff" : (isDlssBtn ? "#aef7dc" : isSsaa ? "#ffe6b3" : "#9cc0d6");
         }
+      }
+      if (isEpicMode && overlayCdiNdlssFgBtn) {
+        const fgOn = Boolean(meta.cdiNdlssFgEnabled);
+        overlayCdiNdlssFgBtn.textContent = fgOn ? "nFG 2x: ON" : "nFG 2x: OFF";
+        overlayCdiNdlssFgBtn.style.background = fgOn ? "#115e46" : "#0c2235";
+        overlayCdiNdlssFgBtn.style.borderColor = fgOn ? "#6effc4" : "rgba(110,255,196,0.35)";
+        overlayCdiNdlssFgBtn.style.color = fgOn ? "#eafff5" : "#9cc0d6";
       }
       if (isEpicMode && overlayCineBtn) {
         const cineOn = Boolean(meta.epicCineEnabled);
@@ -414,7 +445,7 @@ export function createWebGpuProfiler(
         overlayCineBtn.style.color = cineOn ? "#fff6dc" : "#9cc0d6";
       }
       if (overlayButtons) {
-        (["traa", "taau", "fsr1"] as UpscalerMode[]).forEach((mode) => {
+        (["traa", "taau", "fsr1"] as const).forEach((mode) => {
           const active = meta.upscaler === mode;
           overlayButtons![mode].style.background = active ? "#1a567a" : "#0c2235";
           overlayButtons![mode].style.borderColor = active ? "#6be6ff" : "rgba(94,218,255,0.28)";
@@ -456,18 +487,27 @@ export function createWebGpuProfiler(
           ? `RES     : ${meta.internalWidth}x${meta.internalHeight} -> ${meta.outputWidth}x${meta.outputHeight}${meta.scaleClamped ? " (CLAMPED!)" : ""}`
           : null;
         const cineLine = isEpicMode
-          ? `CINE    : ${meta.epicCineEnabled ? "ON (32³ LUT + ANAMORPHIC + 1.0x SSGI/SSR)" : "OFF (16³ LUT + 0.75x SSGI/SSR)"}`
+          ? meta.upscaler === "cdi-ndlss"
+            ? `CINE    : ${meta.epicCineEnabled ? "ON (32³ LUT + ANAMORPHIC · nDLSS BUDGET)" : "OFF (16³ LUT · nDLSS BUDGET)"}`
+            : `CINE    : ${meta.epicCineEnabled ? "ON (32³ LUT + ANAMORPHIC + 1.0x SSGI/SSR)" : "OFF (16³ LUT + 0.75x SSGI/SSR)"}`
           : null;
         const physicsLine = isEpicMode
           ? `OPTICS  : RAY=${meta.godrays3dEnabled ? "3D_SHADOW" : "2D_RADIAL"} | SSR=${meta.stochasticSsrEnabled ? "GGX_DENOISED" : "MIRROR"} | OIT=${meta.oitEnabled ? "ON" : "OFF"}`
           : null;
+        const dlssLine = meta.upscaler === "cdi-ndlss" || meta.cdiNdlssFgEnabled
+          ? `nDLSS   : SR=${meta.upscaler === "cdi-ndlss" ? (meta.cdiNdlssSrWeights ?? "ON") : "OFF"}${meta.cdiNdlssDrsEnabled ? " [DRS]" : ""} | FG=${meta.cdiNdlssFgEnabled ? `2X (${meta.cdiNdlssFgRealFrames ?? 0}R/${meta.cdiNdlssFgGenFrames ?? 0}G c=${meta.cdiNdlssFgCuts ?? 0})` : "OFF"}`
+          : null;
+        const fpsLabel = meta.cdiNdlssFgEnabled
+          ? `${(snapshot.fps * 0.5).toFixed(1)} -> ${snapshot.fps.toFixed(1)} (2X)`
+          : snapshot.fps.toFixed(1);
         overlayStatsEl.textContent = [
           `TIER    : ${meta.tierLabel ?? "WEBGPU ULTRA"}`,
           `ADAPTER : ${meta.adapterName || "WebGPU"}`,
-          `FPS     : ${snapshot.fps.toFixed(1)} | SCALE: ${meta.internalScale.toFixed(2)}x (${meta.upscaler.toUpperCase()})`,
+          `FPS     : ${fpsLabel} | SCALE: ${meta.internalScale.toFixed(2)}x (${meta.upscaler.toUpperCase()})`,
           ...(resLine ? [resLine] : []),
           ...(cineLine ? [cineLine] : []),
           ...(physicsLine ? [physicsLine] : []),
+          ...(dlssLine ? [dlssLine] : []),
           `FRAME   : ${snapshot.frameMs.toFixed(2)} ms  (GPUTimer)`,
           `FROXEL  : ${snapshot.froxelMs.toFixed(3)} ms  (${meta.froxelLabel ?? "120x68x48"})`,
           `HI-Z    : ${snapshot.hizMs.toFixed(3)} ms  (rg32float)`,

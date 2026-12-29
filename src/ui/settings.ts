@@ -1,5 +1,5 @@
 export type GraphicsTier = "standard" | "high-quality" | "webgpu-ultra" | "webgpu-epic";
-export type UpscalerMode = "traa" | "taau" | "fsr1";
+export type UpscalerMode = "traa" | "taau" | "fsr1" | "cdi-ndlss";
 export type UpscalerPresetId =
   | "taau-2.0"
   | "taau-1.5"
@@ -7,7 +7,12 @@ export type UpscalerPresetId =
   | "traa"
   | "taau-0.85"
   | "taau-0.75"
-  | "fsr1";
+  | "fsr1"
+  | "cdi-ndlss-auto"
+  | "cdi-ndlss-quality"
+  | "cdi-ndlss-balanced"
+  | "cdi-ndlss-performance"
+  | "cdi-ndlss-ultra-performance";
 export type UiLanguage = "en" | "zh-CN";
 export type FailureRateSettingPreset = "off" | "low" | "realistic" | "high" | "custom";
 
@@ -15,6 +20,8 @@ export interface UserSettings {
   graphicsTier: GraphicsTier;
   upscalerMode: UpscalerMode;
   upscalerScale: number;
+  ndlssDrsEnabled: boolean;
+  ndlssFgEnabled: boolean;
   epicCinematography: boolean;
   ssgiEnabled: boolean;
   tileShadowEnabled: boolean;
@@ -37,6 +44,8 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   graphicsTier: "standard",
   upscalerMode: "traa",
   upscalerScale: 0.75,
+  ndlssDrsEnabled: false,
+  ndlssFgEnabled: false,
   epicCinematography: true,
   ssgiEnabled: true,
   tileShadowEnabled: true,
@@ -56,23 +65,34 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
 export function presetIdToUpscalerSelection(preset: UpscalerPresetId): {
   mode: UpscalerMode;
   scale: number;
+  drs?: boolean;
 } {
   switch (preset) {
+    case "cdi-ndlss-auto":
+      return { mode: "cdi-ndlss", scale: 0.68, drs: true };
+    case "cdi-ndlss-quality":
+      return { mode: "cdi-ndlss", scale: 0.72, drs: false };
+    case "cdi-ndlss-balanced":
+      return { mode: "cdi-ndlss", scale: 0.62, drs: false };
+    case "cdi-ndlss-performance":
+      return { mode: "cdi-ndlss", scale: 0.54, drs: false };
+    case "cdi-ndlss-ultra-performance":
+      return { mode: "cdi-ndlss", scale: 0.45, drs: false };
     case "taau-2.0":
-      return { mode: "taau", scale: 2.0 };
+      return { mode: "taau", scale: 2.0, drs: false };
     case "taau-1.5":
-      return { mode: "taau", scale: 1.5 };
+      return { mode: "taau", scale: 1.5, drs: false };
     case "taau-1.25":
-      return { mode: "taau", scale: 1.25 };
+      return { mode: "taau", scale: 1.25, drs: false };
     case "taau-0.85":
-      return { mode: "taau", scale: 0.85 };
+      return { mode: "taau", scale: 0.85, drs: false };
     case "taau-0.75":
-      return { mode: "taau", scale: 0.75 };
+      return { mode: "taau", scale: 0.75, drs: false };
     case "fsr1":
-      return { mode: "fsr1", scale: 0.75 };
+      return { mode: "fsr1", scale: 0.75, drs: false };
     case "traa":
     default:
-      return { mode: "traa", scale: 1.0 };
+      return { mode: "traa", scale: 1.0, drs: false };
   }
 }
 
@@ -80,7 +100,15 @@ export function upscalerSelectionToPresetId(
   mode: UpscalerMode,
   scale: number,
   isEpic: boolean,
+  drsEnabled = false,
 ): UpscalerPresetId {
+  if (mode === "cdi-ndlss") {
+    if (drsEnabled) return "cdi-ndlss-auto";
+    if (scale >= 0.67) return "cdi-ndlss-quality";
+    if (scale >= 0.58) return "cdi-ndlss-balanced";
+    if (scale >= 0.49) return "cdi-ndlss-performance";
+    return "cdi-ndlss-ultra-performance";
+  }
   if (mode === "fsr1") return "fsr1";
   if (mode === "traa") return "traa";
   if (isEpic) {
@@ -117,16 +145,23 @@ export function loadUserSettings(): UserSettings {
         ? parsed.failureRatePreset
         : "off";
     const customPct = Number(parsed.failureRateCustomPercent);
+    const rawLegacy = parsed as Partial<UserSettings> & { navalDrsEnabled?: boolean; navalFgEnabled?: boolean };
     const upscalerMode: UpscalerMode =
-      parsed.upscalerMode === "taau" || parsed.upscalerMode === "fsr1"
+      parsed.upscalerMode === "taau" ||
+      parsed.upscalerMode === "fsr1" ||
+      parsed.upscalerMode === "cdi-ndlss"
         ? parsed.upscalerMode
-        : "traa";
+        : (parsed.upscalerMode as string) === "naval-sr"
+          ? "cdi-ndlss"
+          : "traa";
     const rawScale = Number(parsed.upscalerScale);
-    const upscalerScale = Number.isFinite(rawScale) ? Math.max(0.5, Math.min(2.0, rawScale)) : 0.75;
+    const upscalerScale = Number.isFinite(rawScale) ? Math.max(0.45, Math.min(2.0, rawScale)) : 0.75;
     return {
       graphicsTier: tier,
       upscalerMode,
       upscalerScale,
+      ndlssDrsEnabled: Boolean(rawLegacy.ndlssDrsEnabled ?? rawLegacy.navalDrsEnabled),
+      ndlssFgEnabled: Boolean(rawLegacy.ndlssFgEnabled ?? rawLegacy.navalFgEnabled),
       epicCinematography:
         typeof parsed.epicCinematography === "boolean"
           ? parsed.epicCinematography

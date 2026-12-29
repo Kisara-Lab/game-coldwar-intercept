@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "architecture": {
+    "cIn": 6,
+    "cHid": 16,
+    "cOut": 3,
+    "kernel": 3,
+    "layers": 3,
+    "residualScale": 0.18
+  },
+  "paramCount": 3635,
+  "bytes": 7286,
+  "scenes": [
+    "dawn",
+    "noon",
+    "golden",
+    "golden_closeup",
+    "midnight"
+  ],
+  "trainPatches": 240,
+  "valPatches": 60,
+  "metrics": {
+    "valRawPsnrDb": 17.852,
+    "valRcasPsnrDb": 18.709,
+    "valNavalSrPsnrDb": 19.437,
+    "gainVsRawDb": 1.585,
+    "gainVsRcasDb": 0.728,
+    "valRawEdgeMae": 0.19023,
+    "valRcasEdgeMae": 0.16844,
+    "valNavalSrEdgeMae": 0.15756
+  },
+  "trainedAt": "2026-12-29T17:08:14.516Z"
+}

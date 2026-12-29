@@ -50,6 +50,9 @@ export interface OceanSurface {
   setDynamicSkyViewLut(texture: THREE.Texture | null): void;
   setPlanarReflectionsEnabled(enabled: boolean): void;
   getPlanarReflectionsEnabled(): boolean;
+  setPlanarReflectionBudget(resolutionScale: number, updateInterval: number): void;
+  forcePlanarReflectionRefresh(): void;
+  setPlanarExcludedObjects(objects: readonly THREE.Object3D[]): void;
   setAuroraMode(enabled: boolean, intensity?: number): void;
   setLightingEnvironment(preset: LightingEnvironmentPreset): void;
   setVesselWake(position: THREE.Vector3, heading: number, speedRatio: number): void;
@@ -99,6 +102,13 @@ class WebGpuTslOcean implements OceanSurface {
   private readonly skyViewLutNode: any;
   private readonly planarReflector: any;
   private planarReflectionsEnabled = true;
+  private planarScale: number;
+  private planarScaleDirty = false;
+  private planarUpdateInterval = 1;
+  private planarFrameCounter = 0;
+  private planarForceRefresh = true;
+  private planarExcludedObjects: readonly THREE.Object3D[] = [];
+  private readonly planarHiddenScratch: THREE.Object3D[] = [];
   private currentTime = 0;
 
   constructor(epic = false) {
@@ -114,11 +124,48 @@ class WebGpuTslOcean implements OceanSurface {
     this.cloudVolTexNode = texture3D(this.neutralCloudVolume);
     this.cloudDetailTexNode = texture(this.neutralCloudDetail);
     this.skyViewLutNode = texture(this.neutralSkyLut);
-    this.planarReflector = reflector({ resolutionScale: epic ? 0.75 : 0.5, bounces: false });
+    this.planarScale = epic ? 0.75 : 0.5;
+    this.planarReflector = reflector({ resolutionScale: this.planarScale, bounces: false });
     const origUpdateBefore = this.planarReflector.reflector.updateBefore.bind(this.planarReflector.reflector);
     this.planarReflector.reflector.updateBefore = (frame: any) => {
       if (!this.planarReflectionsEnabled) return;
-      return origUpdateBefore(frame);
+      if (this.planarScaleDirty) {
+        this.planarScaleDirty = false;
+        this.planarReflector.reflector.resolutionScale = this.planarScale;
+        const target = this.planarReflector.reflector.getRenderTarget?.() ?? this.planarReflector.reflector.target;
+        if (target && frame?.renderer && typeof this.planarReflector.reflector._updateResolution === "function") {
+          this.planarReflector.reflector._updateResolution(target, frame.renderer);
+        }
+        this.planarForceRefresh = true;
+      }
+      if (!this.planarForceRefresh && this.planarUpdateInterval > 1 && (this.planarFrameCounter % this.planarUpdateInterval) !== 0) {
+        this.planarFrameCounter++;
+        return;
+      }
+      this.planarForceRefresh = false;
+      this.planarFrameCounter++;
+      // Temporarily hide excluded objects (volumetric cloud spheres, micro-details) during planar reflection pass
+      const hidden = this.planarHiddenScratch;
+      hidden.length = 0;
+      for (let i = 0; i < this.planarExcludedObjects.length; i++) {
+        const obj = this.planarExcludedObjects[i];
+        if (obj.visible) {
+          obj.visible = false;
+          hidden.push(obj);
+        }
+      }
+      // Disable shadow map auto-updates inside the planar reflection pass so it reuses
+      // the frame's shadow maps instead of rebuilding 16-tile shadows + godray shadow again!
+      const shadowMap = frame?.renderer?.shadowMap;
+      const prevShadowAuto = shadowMap ? shadowMap.autoUpdate : true;
+      if (shadowMap) shadowMap.autoUpdate = false;
+      try {
+        return origUpdateBefore(frame);
+      } finally {
+        if (shadowMap) shadowMap.autoUpdate = prevShadowAuto;
+        for (let i = 0; i < hidden.length; i++) hidden[i].visible = true;
+        hidden.length = 0;
+      }
     };
 
     const hash21: (p: any) => any = (p: any) => fract(sin(dot(p, vec2(127.1, 311.7))).mul(43758.5453));
@@ -469,10 +516,32 @@ class WebGpuTslOcean implements OceanSurface {
   setPlanarReflectionsEnabled(enabled: boolean) {
     this.planarReflectionsEnabled = Boolean(enabled);
     this.uPlanarReflMix.value = this.planarReflectionsEnabled ? 1 : 0;
+    if (this.planarReflectionsEnabled) this.planarForceRefresh = true;
   }
 
   getPlanarReflectionsEnabled(): boolean {
     return this.planarReflectionsEnabled;
+  }
+
+  setPlanarReflectionBudget(resolutionScale: number, updateInterval: number) {
+    const clampedScale = THREE.MathUtils.clamp(resolutionScale, 0.25, 1.0);
+    if (Math.abs(clampedScale - this.planarScale) > 0.005) {
+      this.planarScale = clampedScale;
+      this.planarScaleDirty = true;
+    }
+    const nextInterval = Math.max(1, Math.round(updateInterval));
+    if (nextInterval !== this.planarUpdateInterval) {
+      this.planarUpdateInterval = nextInterval;
+      this.planarForceRefresh = true;
+    }
+  }
+
+  forcePlanarReflectionRefresh() {
+    this.planarForceRefresh = true;
+  }
+
+  setPlanarExcludedObjects(objects: readonly THREE.Object3D[]) {
+    this.planarExcludedObjects = objects;
   }
 
   setAuroraMode(enabled: boolean, intensity = 1) {
@@ -634,6 +703,9 @@ class WebglOcean implements OceanSurface {
   setDynamicSkyViewLut(_texture: THREE.Texture | null) {}
   setPlanarReflectionsEnabled(_enabled: boolean) {}
   getPlanarReflectionsEnabled(): boolean { return false; }
+  setPlanarReflectionBudget(_resolutionScale: number, _updateInterval: number) {}
+  forcePlanarReflectionRefresh() {}
+  setPlanarExcludedObjects(_objects: readonly THREE.Object3D[]) {}
   setAuroraMode(enabled: boolean, intensity = 1) {
     this.highQualityMaterial.uniforms.auroraMix.value = enabled
       ? THREE.MathUtils.clamp(intensity * 0.24, 0.035, 0.3)

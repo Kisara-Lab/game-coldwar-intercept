@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { buildCantedDeckhouseGeometry, buildStrutBatch } from "../shared-cad-math";
 import type { ModelWeaponHardpoint } from "../../model-primitives";
 import type { ShipDetailProfile } from "../../ship-detail-config";
@@ -27,8 +28,16 @@ function buildMk41Well(
   const frameGeo = new THREE.BoxGeometry(0.65, 0.09, 0.65);
   const wellGeo = new THREE.BoxGeometry(0.5, 0.04, 0.5);
   const wellMat = new THREE.MeshBasicMaterial({ color: 0x10171b });
-  const panelGeo = new THREE.BoxGeometry(0.52, 0.05, 0.52);
-  const ribGeo = new THREE.BoxGeometry(0.45, 0.02, 0.05);
+  const panelPart = new THREE.BoxGeometry(0.52, 0.05, 0.52).toNonIndexed();
+  panelPart.translate(0.26, 0, 0);
+  const lidParts: THREE.BufferGeometry[] = [panelPart];
+  if (profile.latticeDetailLevel >= 2) {
+    const ribPart = new THREE.BoxGeometry(0.45, 0.02, 0.05).toNonIndexed();
+    ribPart.translate(0.26, 0.03, 0);
+    lidParts.push(ribPart);
+  }
+  const lidMergedGeo = mergeGeometries(lidParts, false) ?? panelPart;
+  lidParts.forEach((p) => { if (p !== lidMergedGeo) p.dispose(); });
   const hingeGeo = new THREE.CylinderGeometry(0.034, 0.034, 0.48, Math.max(6, Math.round(profile.microSegments * 0.6)));
   for (let row = 0; row < rows; row++) {
     for (let column = 0; column < columns; column++) {
@@ -44,22 +53,19 @@ function buildMk41Well(
       const frame = new THREE.Mesh(frameGeo, mats.superMat);
       const well = new THREE.Mesh(wellGeo, wellMat);
       const lid = new THREE.Group();
-      const panel = new THREE.Mesh(panelGeo, mats.superMat);
+      frame.userData._noShadow = true;
+      well.userData._noShadow = true;
+      lid.userData._noShadow = true;
+      const panel = new THREE.Mesh(lidMergedGeo, mats.superMat);
       const hinge = new THREE.Mesh(hingeGeo, mats.darkMat);
       const origin = new THREE.Object3D();
       frame.position.set(x, 0.2, z);
       well.position.set(x, 0.25, z);
       lid.position.set(x - 0.26, 0.3, z);
-      panel.position.x = 0.26;
       hinge.rotation.x = Math.PI * 0.5;
       hinge.position.z = -0.26;
       origin.position.set(x, 0.38, z);
       lid.add(panel, hinge);
-      if (profile.latticeDetailLevel >= 2) {
-        const rib = new THREE.Mesh(ribGeo, mats.darkMat);
-        rib.position.set(0.26, 0.03, 0);
-        lid.add(rib);
-      }
       g.add(frame, well, lid, origin);
       cells.push({ lid, origin, index: physicalIndex });
       damageCells.push({ lid, localPos: new THREE.Vector3(x, 0.28, z), index: physicalIndex });

@@ -14,6 +14,7 @@ import {
 } from "./hull-and-textures";
 import { buildLongBeachSuperstructureAndMasts } from "./superstructure-masts";
 import { buildLongBeachWeaponsAndFittings } from "./weapons-and-fittings";
+import { optimizeShipStaticGeometry } from "../ship-static-batcher";
 
 export function buildLongBeach(color = 0x6c7983, scale = 1, options?: { quality?: ShipModelQuality }): THREE.Group {
   const profile = getShipDetailProfile(options?.quality);
@@ -190,5 +191,6 @@ export function buildLongBeach(color = 0x6c7983, scale = 1, options?: { quality?
     ],
   });
 
+  optimizeShipStaticGeometry(g);
   return g;
 }

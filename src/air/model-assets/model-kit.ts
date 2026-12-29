@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { applySurfaceDetail } from "../../visual/material-textures.js";
 import { registerAssetDetailLod } from "../../visual/asset-detail-lod.js";
+import { optimizeAircraftStaticGeometry } from "../../models/ships/ship-static-batcher.js";
 
 // Air assets are intentionally enlarged for tactical readability, but every
 // aircraft uses the same 2 m/unit display scale so their relative sizes stay
@@ -557,8 +558,19 @@ export function finishAircraftModel(
   group.userData.damageSmoke = damageSmoke;
   group.userData.damageFire = damageFire;
   group.userData.crashSplash = crashSplash;
+  const fxSkip = new Set<THREE.Object3D>([...exhausts, ...contrails, damageSmoke, damageFire, crashSplash]);
+  for (const fx of fxSkip) fx.userData._noShadow = true;
+  optimizeAircraftStaticGeometry(group);
   group.traverse((object) => {
-    if (object instanceof THREE.Mesh) object.castShadow = true;
+    if (!(object instanceof THREE.Mesh)) return;
+    const mat = Array.isArray(object.material) ? object.material[0] : object.material;
+    const isFx =
+      Boolean(object.userData?._noShadow) ||
+      !mat ||
+      Boolean(mat.transparent) ||
+      mat.depthWrite === false ||
+      (mat as THREE.MeshBasicMaterial).isMeshBasicMaterial === true;
+    object.castShadow = !isFx;
   });
   return group;
 }

@@ -23,6 +23,7 @@ import { FleetDamageVisuals } from "./damage-visuals.js";
 import { FleetLaunchObservability } from "./launch-observability.js";
 import type { NavalForceRuntime, NavalForceScenario, SurfaceStrikeAssignment } from "./types.js";
 import type { PropagationSpatialZone, SpaceWeatherSnapshot } from "../space-weather/types.js";
+import { applyShipShadowFlags } from "../models/ships/ship-static-batcher.js";
 import type { TrackFusionEvent } from "../tracks/conflict-fusion.js";
 import { CecRuntime } from "../cec/runtime.js";
 import { createCecMeasurement } from "../cec/measurement-runtime.js";
@@ -128,12 +129,7 @@ export class FleetSceneIntegration {
       ship.applyDamage = (damage, hitPoint) => this.damageControl.applyImpact(ship, damage, hitPoint, this.currentTime);
       ship.model.userData.fleetShipId = ship.id;
       ship.model.userData.fleetRole = this.force.formationRoles.get(ship.id);
-      ship.model.traverse((object) => {
-        if (object instanceof THREE.Mesh) {
-          object.castShadow = true;
-          object.receiveShadow = true;
-        }
-      });
+      applyShipShadowFlags(ship.model);
       options.registerModel?.(ship.model);
       options.scene.add(ship.model);
     }

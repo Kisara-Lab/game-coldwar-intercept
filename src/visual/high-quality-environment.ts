@@ -38,6 +38,7 @@ import type { LightingEnvironmentPreset } from "./environment-presets";
 
 export interface HighQualityEnvironment {
   readonly object: THREE.Group;
+  readonly cloudObjects: readonly THREE.Object3D[];
   readonly cloudCount: number;
   readonly fogVolumeCount: number;
   setEnabled(enabled: boolean): void;
@@ -306,21 +307,23 @@ function buildTslCloudMaterial(
     );
     return volumeNode.sample(uv);
   };
+  // Fast WebGPU volumetric density: pure precomputed 3D volume texture + 2D detail lookup
+  // (eliminates 32 real-time hash31 calls per raymarch step while keeping volumetric silhouettes).
   const evalDensity = (p: any) => {
-    const base = fbm3(p.mul(2.25).add(vec3(uTime.mul(0.012), uSeed, uTime.mul(0.006))));
-    const procedural = noise3(p.mul(6.2).sub(vec3(uTime.mul(0.018), uSeed.mul(0.3), 0)));
-    const edgeWarp = base.sub(0.5).mul(0.24).add(procedural.sub(0.5).mul(0.16));
-    const radial = p.mul(vec3(0.82, 1.55, 0.82)).length().add(edgeWarp);
+    const vol = sampleVolume(p);
     const detailUv = p.xz.mul(1.7).add(vec2(uSeed.mul(0.017), uTime.mul(0.002)));
     const gpuDetail = detailNode.sample(detailUv).r;
-    const vol = sampleVolume(p);
-    const irregularEdge = float(1.0).sub(smoothstep(float(0.54).add(procedural.mul(0.09)).add(gpuDetail.mul(0.035)), float(0.88).add(base.mul(0.055)), radial));
-    const detail = mix(procedural, gpuDetail, uUltraMix.mul(0.45));
-    const proceduralDensity = max(float(0), base.mul(0.74).add(detail.mul(0.26)).sub(0.445).mul(3.55));
-    const volumeCoverage = smoothstep(0.035, 0.42, vol.r.sub(vol.g.mul(0.16)));
-    const macroMod = mix(float(1.0), float(0.74).add(volumeCoverage.mul(0.42)), uUltraMix);
-    const erosion = mix(float(1.0), smoothstep(0.16, 0.78, procedural.mul(0.78).add(gpuDetail.mul(0.22))), uUltraMix.mul(0.16));
-    return proceduralDensity.mul(macroMod).mul(irregularEdge).mul(erosion);
+    const edgeWarp = vol.r.sub(0.5).mul(0.26).add(gpuDetail.sub(0.5).mul(0.14));
+    const radial = p.mul(vec3(0.82, 1.55, 0.82)).length().add(edgeWarp);
+    const irregularEdge = float(1.0).sub(
+      smoothstep(float(0.5).add(gpuDetail.mul(0.1)), float(0.88).add(vol.r.mul(0.06)), radial),
+    );
+    const volumeDensity = max(
+      float(0.0),
+      vol.r.sub(vol.g.mul(0.22)).add(gpuDetail.mul(0.18)).sub(0.32).mul(2.85),
+    ).mul(irregularEdge);
+    const fallbackSoft = max(float(0.0), float(0.82).sub(p.mul(vec3(0.82, 1.55, 0.82)).length()).mul(1.6));
+    return { density: mix(fallbackSoft, volumeDensity, uUltraMix), vol };
   };
 
   const evalCloud = Fn(() => {
@@ -336,7 +339,7 @@ function buildTslCloudMaterial(
     const tf = max(t0, t1);
     const nearT = max(max(max(tn.x, tn.y), tn.z), float(0));
     const farT = min(min(tf.x, tf.y), tf.z);
-    const cloudSteps = epic ? 40 : 24;
+    const cloudSteps = epic ? 24 : 16;
     const stepSize = max(farT.sub(nearT), 0.0001).div(float(cloudSteps));
     const stableJitter = fract(dot(screenCoordinate.xy, vec2(0.06711056, 0.00583715)));
     const trans = float(1.0).toVar();
@@ -346,11 +349,13 @@ function buildTslCloudMaterial(
     If(farT.greaterThan(nearT), () => {
       Loop({ start: int(0), end: int(cloudSteps), type: "int", condition: "<" }, ({ i }) => {
         const q = uCameraLocal.add(ray.mul(nearT.add(float(i).add(stableJitter).mul(stepSize))));
-        const d = evalDensity(q);
+        const sampled = evalDensity(q);
+        const d = sampled.density;
         If(d.greaterThan(0.005), () => {
-          const lightD = evalDensity(q.add(sunN.mul(0.075)));
-          const computedLight = exp(lightD.negate().mul(4.8));
-          const volumeLight = sampleVolume(q).b;
+          const lightTap = sampleVolume(q.add(sunN.mul(0.075)));
+          const lightD = max(float(0.0), lightTap.r.sub(0.28).mul(2.4));
+          const computedLight = exp(lightD.negate().mul(4.2));
+          const volumeLight = sampled.vol.b;
           const light = mix(float(0.2), float(0.94), mix(computedLight, volumeLight, uUltraMix.mul(0.72)));
           const powder = float(1.0).sub(exp(d.negate().mul(2.8))).mul(exp(lightD.negate().mul(0.8)));
           const forwardSilver = pow(max(dot(ray, sunN.negate()), 0), 7.0).mul(float(1.0).sub(trans));
@@ -556,6 +561,7 @@ export function createHighQualityEnvironment(options?: { nativeWebGpu?: boolean;
 
   return {
     object,
+    cloudObjects: cloudVolumes,
     cloudCount,
     fogVolumeCount,
     setEnabled: (enabled) => { object.visible = enabled; },

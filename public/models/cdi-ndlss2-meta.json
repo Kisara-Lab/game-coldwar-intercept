@@ -1,0 +1,40 @@
+{
+  "version": 2,
+  "magic": "NDS2",
+  "arch": "dwsep-unet-se-eg-uniform",
+  "paramCount": 7836,
+  "bytes": 15704,
+  "trainSteps": 800,
+  "batchSize": 16,
+  "patchSize": 48,
+  "edgeWeight": 0.35,
+  "trainDomains": [
+    "01_dawn_wide",
+    "02_noon_fleet",
+    "04_blue_hour",
+    "05_midnight",
+    "06_ship_vls_deck",
+    "07_ship_super_close",
+    "08_combat_smoke",
+    "09_twilight_horizon",
+    "11_noon_air",
+    "12_overcast_dawn"
+  ],
+  "valDomains": [
+    "03_golden_masts",
+    "10_f14a_chase"
+  ],
+  "metrics": {
+    "valRawPsnrDb": 33.174,
+    "valRcasPsnrDb": 32.767,
+    "valV2PsnrDb": 33.165,
+    "gainVsRawDb": -0.009,
+    "gainVsRcasDb": 0.398,
+    "valRawEdgeMae": 0.006,
+    "valRcasEdgeMae": 0.007,
+    "valV2EdgeMae": 0.006,
+    "highRawPsnrDb": 23.947,
+    "highToEpicPsnrDb": 23.956,
+    "highGainDb": 0.009
+  }
+}

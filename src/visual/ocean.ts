@@ -53,6 +53,7 @@ export interface OceanSurface {
   setPlanarReflectionBudget(resolutionScale: number, updateInterval: number): void;
   forcePlanarReflectionRefresh(): void;
   setPlanarExcludedObjects(objects: readonly THREE.Object3D[]): void;
+  setPlanarExclusionCollector(collector: ((out: THREE.Object3D[]) => void) | null): void;
   setAuroraMode(enabled: boolean, intensity?: number): void;
   setLightingEnvironment(preset: LightingEnvironmentPreset): void;
   setVesselWake(position: THREE.Vector3, heading: number, speedRatio: number): void;
@@ -108,6 +109,8 @@ class WebGpuTslOcean implements OceanSurface {
   private planarFrameCounter = 0;
   private planarForceRefresh = true;
   private planarExcludedObjects: readonly THREE.Object3D[] = [];
+  private planarExclusionCollector: ((out: THREE.Object3D[]) => void) | null = null;
+  private readonly planarDynamicScratch: THREE.Object3D[] = [];
   private readonly planarHiddenScratch: THREE.Object3D[] = [];
   private currentTime = 0;
 
@@ -153,6 +156,19 @@ class WebGpuTslOcean implements OceanSurface {
           obj.visible = false;
           hidden.push(obj);
         }
+      }
+      if (this.planarExclusionCollector) {
+        const dyn = this.planarDynamicScratch;
+        dyn.length = 0;
+        this.planarExclusionCollector(dyn);
+        for (let i = 0; i < dyn.length; i++) {
+          const obj = dyn[i];
+          if (obj.visible) {
+            obj.visible = false;
+            hidden.push(obj);
+          }
+        }
+        dyn.length = 0;
       }
       // Disable shadow map auto-updates inside the planar reflection pass so it reuses
       // the frame's shadow maps instead of rebuilding 16-tile shadows + godray shadow again!
@@ -544,6 +560,10 @@ class WebGpuTslOcean implements OceanSurface {
     this.planarExcludedObjects = objects;
   }
 
+  setPlanarExclusionCollector(collector: ((out: THREE.Object3D[]) => void) | null) {
+    this.planarExclusionCollector = collector;
+  }
+
   setAuroraMode(enabled: boolean, intensity = 1) {
     this.uAuroraMix.value = enabled ? THREE.MathUtils.clamp(intensity * 0.24, 0.035, 0.3) : 0;
   }
@@ -706,6 +726,7 @@ class WebglOcean implements OceanSurface {
   setPlanarReflectionBudget(_resolutionScale: number, _updateInterval: number) {}
   forcePlanarReflectionRefresh() {}
   setPlanarExcludedObjects(_objects: readonly THREE.Object3D[]) {}
+  setPlanarExclusionCollector(_collector: ((out: THREE.Object3D[]) => void) | null) {}
   setAuroraMode(enabled: boolean, intensity = 1) {
     this.highQualityMaterial.uniforms.auroraMix.value = enabled
       ? THREE.MathUtils.clamp(intensity * 0.24, 0.035, 0.3)

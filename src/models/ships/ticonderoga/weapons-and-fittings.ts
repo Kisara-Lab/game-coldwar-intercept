@@ -7,7 +7,7 @@ import type { VlsDamageCellRef } from "../../naval-detail-kit";
 import type { VlsCell } from "../../us-navy-equipment";
 import { longitudinal, type TiconderogaMaterials } from "./hull-and-textures";
 
-/** Flush sunken 61-cell Mk 41 VLS deck well (preserves all vlsCells lid/origin references). */
+/** Flush sunken 61-cell Mk 41 VLS deck well (instanced lids + merged static frames/wells/hinges). */
 function buildMk41Well(
   rows: number,
   columns: number,
@@ -23,11 +23,21 @@ function buildMk41Well(
   const depth = (columns - 1) * spacing + 1.0;
   const coaming = new THREE.Mesh(new THREE.BoxGeometry(width + 0.58, 0.28, depth + 0.58), mats.darkMat);
   coaming.position.y = 0.06;
+  coaming.userData._noShadow = true;
   g.add(coaming);
 
-  const frameGeo = new THREE.BoxGeometry(0.65, 0.09, 0.65);
-  const wellGeo = new THREE.BoxGeometry(0.5, 0.04, 0.5);
+  const frameBase = new THREE.BoxGeometry(0.65, 0.09, 0.65).toNonIndexed();
+  const wellBase = new THREE.BoxGeometry(0.5, 0.04, 0.5).toNonIndexed();
   const wellMat = new THREE.MeshBasicMaterial({ color: 0x10171b });
+  const craneBase = new THREE.BoxGeometry(0.66, 0.1, 0.66).toNonIndexed();
+  const hingeBase = new THREE.CylinderGeometry(
+    0.034,
+    0.034,
+    0.48,
+    Math.max(6, Math.round(profile.microSegments * 0.6)),
+  ).toNonIndexed();
+  hingeBase.rotateX(Math.PI * 0.5);
+
   const panelPart = new THREE.BoxGeometry(0.52, 0.05, 0.52).toNonIndexed();
   panelPart.translate(0.26, 0, 0);
   const lidParts: THREE.BufferGeometry[] = [panelPart];
@@ -38,41 +48,142 @@ function buildMk41Well(
   }
   const lidMergedGeo = mergeGeometries(lidParts, false) ?? panelPart;
   lidParts.forEach((p) => { if (p !== lidMergedGeo) p.dispose(); });
-  const hingeGeo = new THREE.CylinderGeometry(0.034, 0.034, 0.48, Math.max(6, Math.round(profile.microSegments * 0.6)));
+
+  const frameGeos: THREE.BufferGeometry[] = [];
+  const wellGeos: THREE.BufferGeometry[] = [];
+  const hingeGeos: THREE.BufferGeometry[] = [];
+  const craneGeos: THREE.BufferGeometry[] = [];
+  const lidNodes: THREE.Object3D[] = [];
+  const lidBasePos: THREE.Vector3[] = [];
+
   for (let row = 0; row < rows; row++) {
     for (let column = 0; column < columns; column++) {
       const physicalIndex = row * columns + column;
       const x = (row - (rows - 1) / 2) * spacing;
       const z = (column - (columns - 1) / 2) * spacing;
       if (omitted.includes(physicalIndex)) {
-        const crane = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.1, 0.66), mats.steelMat);
-        crane.position.set(x, 0.24, z);
-        g.add(crane);
+        const cg = craneBase.clone();
+        cg.translate(x, 0.24, z);
+        craneGeos.push(cg);
         continue;
       }
-      const frame = new THREE.Mesh(frameGeo, mats.superMat);
-      const well = new THREE.Mesh(wellGeo, wellMat);
+      const fg = frameBase.clone();
+      fg.translate(x, 0.2, z);
+      frameGeos.push(fg);
+
+      const wg = wellBase.clone();
+      wg.translate(x, 0.25, z);
+      wellGeos.push(wg);
+
+      const hg = hingeBase.clone();
+      hg.translate(x - 0.26, 0.3, z - 0.26);
+      hingeGeos.push(hg);
+
+      // Lightweight empty Group proxies preserve VlsCell & VlsDamageCellRef contracts with zero draw calls
       const lid = new THREE.Group();
-      frame.userData._noShadow = true;
-      well.userData._noShadow = true;
       lid.userData._noShadow = true;
-      const panel = new THREE.Mesh(lidMergedGeo, mats.superMat);
-      const hinge = new THREE.Mesh(hingeGeo, mats.darkMat);
-      const origin = new THREE.Object3D();
-      frame.position.set(x, 0.2, z);
-      well.position.set(x, 0.25, z);
       lid.position.set(x - 0.26, 0.3, z);
-      hinge.rotation.x = Math.PI * 0.5;
-      hinge.position.z = -0.26;
+      const origin = new THREE.Object3D();
       origin.position.set(x, 0.38, z);
-      lid.add(panel, hinge);
-      g.add(frame, well, lid, origin);
+      g.add(lid, origin);
+      lidNodes.push(lid);
+      lidBasePos.push(new THREE.Vector3(x - 0.26, 0.3, z));
       cells.push({ lid, origin, index: physicalIndex });
       damageCells.push({ lid, localPos: new THREE.Vector3(x, 0.28, z), index: physicalIndex });
     }
   }
+
+  frameBase.dispose();
+  wellBase.dispose();
+  craneBase.dispose();
+  hingeBase.dispose();
+
+  const addMerged = (geos: THREE.BufferGeometry[], mat: THREE.Material, name: string) => {
+    if (geos.length === 0) return;
+    const merged = mergeGeometries(geos, false);
+    geos.forEach((geo) => geo.dispose());
+    if (!merged) return;
+    const mesh = new THREE.Mesh(merged, mat);
+    mesh.name = name;
+    mesh.userData._noShadow = true;
+    mesh.castShadow = false;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    g.add(mesh);
+  };
+  addMerged(frameGeos, mats.superMat, "mk41_frames");
+  addMerged(wellGeos, wellMat, "mk41_wells");
+  addMerged(hingeGeos, mats.darkMat, "mk41_hinges");
+  addMerged(craneGeos, mats.steelMat, "mk41_cranes");
+
+  const lidInstanced = new THREE.InstancedMesh(lidMergedGeo, mats.superMat, Math.max(1, lidNodes.length));
+  lidInstanced.name = "mk41_lids_instanced";
+  lidInstanced.count = lidNodes.length;
+  lidInstanced.frustumCulled = false;
+  lidInstanced.castShadow = false;
+  lidInstanced.userData._noShadow = true;
+  lidInstanced.userData.noBatch = true;
+  g.add(lidInstanced);
+
+  const tmpPos = new THREE.Vector3();
+  const tmpQuat = new THREE.Quaternion();
+  const tmpScale = new THREE.Vector3();
+  const tmpMat = new THREE.Matrix4();
+  const cachedState = new Float32Array(lidNodes.length * 7); // px,py,pz,rx,ry,rz,vis
+  cachedState.fill(Number.NaN);
+
+  const syncInstancedLids = () => {
+    let dirty = false;
+    for (let i = 0; i < lidNodes.length; i++) {
+      const lid = lidNodes[i];
+      const o = i * 7;
+      const px = lid.position.x;
+      const py = lid.position.y;
+      const pz = lid.position.z;
+      const rx = lid.rotation.x;
+      const ry = lid.rotation.y;
+      const rz = lid.rotation.z;
+      const vis = lid.visible ? 1 : 0;
+      if (
+        cachedState[o] === px &&
+        cachedState[o + 1] === py &&
+        cachedState[o + 2] === pz &&
+        cachedState[o + 3] === rx &&
+        cachedState[o + 4] === ry &&
+        cachedState[o + 5] === rz &&
+        cachedState[o + 6] === vis
+      ) {
+        continue;
+      }
+      cachedState[o] = px;
+      cachedState[o + 1] = py;
+      cachedState[o + 2] = pz;
+      cachedState[o + 3] = rx;
+      cachedState[o + 4] = ry;
+      cachedState[o + 5] = rz;
+      cachedState[o + 6] = vis;
+      tmpPos.set(px, py, pz);
+      tmpQuat.setFromEuler(lid.rotation);
+      if (vis) tmpScale.set(1, 1, 1);
+      else tmpScale.set(0, 0, 0);
+      tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+      lidInstanced.setMatrixAt(i, tmpMat);
+      dirty = true;
+    }
+    if (dirty) {
+      lidInstanced.instanceMatrix.needsUpdate = true;
+    }
+  };
+  syncInstancedLids();
+
+  for (const lid of lidNodes) {
+    lid.userData.vlsWellSync = syncInstancedLids;
+  }
+
   g.userData.cells = cells;
   g.userData.damageCells = damageCells;
+  g.userData.syncInstancedLids = syncInstancedLids;
+  g.userData.lidBasePos = lidBasePos;
   return g;
 }
 

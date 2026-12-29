@@ -595,7 +595,12 @@ export function createNativeWebGpuPostPipeline(
   const opaqueNormalTex = opaquePass.getTextureNode("normal");
   const opaqueDiffuseTex = opaquePass.getTextureNode("diffuseColor");
   const opaqueMetalRoughTex = isEpic ? opaquePass.getTextureNode("output") : null;
-  const opaqueNormalSample = sample((uvNode: any) => opaqueNormalTex.sample(uvNode).rgb.normalize());
+  const safeNormalizeNormal = (v: any) => {
+    const n = v.rgb;
+    const len = n.length();
+    return len.greaterThan(1e-4).select(n.div(max(len, float(1e-4))), vec3(0.0, 0.0, 1.0));
+  };
+  const opaqueNormalSample: any = sample((uvNode: any) => safeNormalizeNormal(opaqueNormalTex.sample(uvNode)));
 
   const gtaoPass = ao(
     opaqueDepthTex,
@@ -643,8 +648,8 @@ export function createNativeWebGpuPostPipeline(
       {
         mode: "diffuse",
         accumulate: false,
-        // normalView MRT stores signed view-space normals (not [0,1]-packed), so normalize directly.
-        normalDecode: (v: any) => v.rgb.normalize(),
+        // normalView MRT stores signed view-space normals (not [0,1]-packed); guard zero-cleared sky/ocean texels against NaN.
+        normalDecode: (v: any) => safeNormalizeNormal(v),
       },
     );
     ssgiReproject.maxFrames.value = 16;
@@ -691,7 +696,8 @@ export function createNativeWebGpuPostPipeline(
         const sUv = uv.add(vec2(Math.cos(angle), Math.sin(angle)).mul(texel).mul(radius));
         const sampleMinDist = hizTexNode.sample(sUv).level(float(mip)).r;
         const delta = centerDist.sub(sampleMinDist);
-        const occl = smoothstep(0.08, 0.9, delta).mul(float(1.0).sub(smoothstep(5.0, 14.0, delta)));
+        const bgGuard = float(1.0).sub(smoothstep(camera.far * 0.85, camera.far * 0.96, sampleMinDist));
+        const occl = smoothstep(0.08, 0.9, delta).mul(float(1.0).sub(smoothstep(5.0, 10.0, delta))).mul(bgGuard);
         aoAccum.addAssign(occl);
       }
       aoAccum.divAssign(6.0);
@@ -705,7 +711,8 @@ export function createNativeWebGpuPostPipeline(
         const sUv = uv.add(uSunScreenDir.mul(texel).mul(travel));
         const sampleMinDist = hizTexNode.sample(sUv).level(float(mip)).r;
         const delta = centerDist.sub(sampleMinDist);
-        const hit = smoothstep(0.06, 0.6, delta).mul(float(1.0).sub(smoothstep(4.0, 11.0, delta)));
+        const bgGuard = float(1.0).sub(smoothstep(camera.far * 0.85, camera.far * 0.96, sampleMinDist));
+        const hit = smoothstep(0.06, 0.6, delta).mul(float(1.0).sub(smoothstep(4.0, 9.0, delta))).mul(bgGuard);
         contactAccum.assign(max(contactAccum, hit.mul(Math.exp(-i * 0.16))));
       }
     }
@@ -767,7 +774,7 @@ export function createNativeWebGpuPostPipeline(
         mode: "specular",
         hitPointReprojection: true,
         accumulate: false,
-        normalDecode: (v: any) => v.rgb.normalize(),
+        normalDecode: (v: any) => safeNormalizeNormal(v),
         hitDistance: stochasticSsrNode.getHitDistanceNode(),
       },
     );
@@ -967,11 +974,17 @@ export function createNativeWebGpuPostPipeline(
     if (useSsgi && ssgiDenoise) {
       const isHull = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
       const ssgiSample = (ssgiDenoise as any).getTextureNode().sample(screenUV);
+      const ssgiRgbClean = vec3(
+        ssgiSample.r.equal(ssgiSample.r).select(ssgiSample.r, float(0.0)),
+        ssgiSample.g.equal(ssgiSample.g).select(ssgiSample.g, float(0.0)),
+        ssgiSample.b.equal(ssgiSample.b).select(ssgiSample.b, float(0.0)),
+      );
+      const ssgiAoClean = ssgiSample.a.equal(ssgiSample.a).select(ssgiSample.a, float(1.0));
       const aoRange = useEpicCine ? 0.22 : 0.30;
       const aoFloor = useEpicCine ? 0.78 : 0.70;
-      const ssgiAo = mix(float(1.0), clamp(ssgiSample.a, 0.0, 1.0).mul(aoRange).add(aoFloor), isHull);
+      const ssgiAo = mix(float(1.0), clamp(ssgiAoClean, 0.0, 1.0).mul(aoRange).add(aoFloor), isHull);
       const albedo = clamp(opaqueDiffuseTex.sample(screenUV).rgb, 0.0, 1.0);
-      const giIrradiance = min(max(ssgiSample.rgb, vec3(0.0)), vec3(2.0));
+      const giIrradiance = min(max(ssgiRgbClean, vec3(0.0)), vec3(2.0));
       const gi1 = albedo.mul(giIrradiance);
       // Energy-conserving 2-bounce Neumann GI term on EPIC opaque hulls (rho < 1, zero firefly runaway)
       const giBounce = (multiBounceSsgiEnabled
@@ -985,6 +998,12 @@ export function createNativeWebGpuPostPipeline(
     if (useStochasticSsr && ssrDenoise && opaqueMetalRoughTex) {
       const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
       const ssrTex = (ssrDenoise as any).getTextureNode().sample(screenUV);
+      const ssrRgbClean = vec3(
+        ssrTex.r.equal(ssrTex.r).select(ssrTex.r, shadedBase.r),
+        ssrTex.g.equal(ssrTex.g).select(ssrTex.g, shadedBase.g),
+        ssrTex.b.equal(ssrTex.b).select(ssrTex.b, shadedBase.b),
+      ).clamp(0.0, 16.0);
+      const ssrAClean = ssrTex.a.equal(ssrTex.a).select(ssrTex.a, float(0.0));
       const mr = opaqueMetalRoughTex.sample(screenUV);
       const hullRoughness = clamp(mr.r, 0.04, 1.0);
       const hullMetalness = clamp(mr.g, 0.0, 1.0);
@@ -995,7 +1014,7 @@ export function createNativeWebGpuPostPipeline(
         float(0.42),
         clamp(hullMetalness.mul(0.78).add(smoothness.mul(smoothness).mul(0.48)), 0.0, 1.0),
       ).mul(useEpicCine ? 0.88 : 1.0);
-      shadedBase = mix(shadedBase, ssrTex.rgb, clamp(ssrTex.a, 0.0, 1.0).mul(reflWeight).mul(isHullSsr));
+      shadedBase = mix(shadedBase, ssrRgbClean, clamp(ssrAClean, 0.0, 1.0).mul(reflWeight).mul(isHullSsr));
     } else if (ssrNode) {
       const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
       const ssrTex = ssrNode.getTextureNode();

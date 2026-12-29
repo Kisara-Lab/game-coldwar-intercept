@@ -1405,6 +1405,7 @@ export function attachShipDamageController(
 
       if (entry.style === "mk41-cells" && entry.cellEntries.length > 0) {
         const blownCount = active ? Math.max(2, Math.round(dmg * entry.cellEntries.length)) : 0;
+        const syncFns = new Set<() => void>();
         for (const c of entry.cellEntries) {
           const blown = c.rank < blownCount;
           c.pit.visible = blown;
@@ -1427,7 +1428,10 @@ export function attachShipDamageController(
               c.savedRot.z + 1.58 + hash1(c.rank * 2.1) * 0.85,
             );
           }
+          const fn = c.lid.userData?.vlsWellSync;
+          if (typeof fn === "function") syncFns.add(fn as () => void);
         }
+        for (const fn of syncFns) fn();
       } else if (entry.style === "rotary-drums" && entry.drumEntries.length > 0) {
         const blownCount = active ? Math.min(5, Math.max(1, Math.ceil(dmg * 5))) : 0;
         for (const d of entry.drumEntries) {
@@ -1657,13 +1661,17 @@ export function attachShipDamageController(
       c.flames.forEach((f) => { f.visible = false; });
       c.smoke.forEach((p) => { p.visible = false; });
       if (c.light) { c.light.visible = false; c.light.intensity = 0; }
+      const syncFns = new Set<() => void>();
       for (const ce of c.cellEntries) {
         ce.pit.visible = false;
         ce.lid.userData.damageBlown = false;
         ce.lid.position.copy(ce.savedPos);
         ce.lid.rotation.copy(ce.savedRot);
         ce.lid.visible = ce.savedVis;
+        const fn = ce.lid.userData?.vlsWellSync;
+        if (typeof fn === "function") syncFns.add(fn as () => void);
       }
+      for (const fn of syncFns) fn();
       for (const de of c.drumEntries) {
         de.pit.visible = false;
         de.cap.position.copy(de.savedPos);

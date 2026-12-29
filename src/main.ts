@@ -1469,6 +1469,33 @@ const refreshPlanarExclusions = () => {
     }
   }
   ocean.setPlanarExcludedObjects(excluded);
+  ocean.setPlanarExclusionCollector((out) => {
+    const camPos = camera.position;
+    if (fleetIntegration) {
+      for (const s of fleetIntegration.force.ships.values()) {
+        const m = s.model;
+        if (!m) continue;
+        const dSq = camPos.distanceToSquared(m.position);
+        if (dSq > 220 * 220 && m.userData?.highDetail instanceof THREE.Object3D) {
+          out.push(m.userData.highDetail);
+        }
+      }
+    }
+    if (enemyPlatform?.model) {
+      const m = enemyPlatform.model;
+      if (camPos.distanceToSquared(m.position) > 220 * 220 && m.userData?.highDetail instanceof THREE.Object3D) {
+        out.push(m.userData.highDetail);
+      }
+    }
+    for (let i = 0; i < airCombat.aircraft.length; i++) {
+      const a = airCombat.aircraft[i];
+      if (a.model && a.position.y > 35) out.push(a.model);
+    }
+    for (let i = 0; i < missiles.length; i++) {
+      const ms = missiles[i];
+      if (ms.mesh && ms.mesh.position.y > 40) out.push(ms.mesh);
+    }
+  });
 };
 type PlatformFirePlan = {
   platform: EnemyPlatformInstance;

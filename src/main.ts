@@ -110,6 +110,7 @@ import {
   resolveInitialEpicCinematography,
   resolveInitialCdiNdlssDrs,
   resolveInitialCdiNdlssFgMode,
+  resolveInitialCdiNdlssStyle,
   resolveInitialSsgi,
   resolveInitialUpscaler,
   tagOpaqueHullLayers,
@@ -140,6 +141,7 @@ import {
   saveUserSettings,
   upscalerSelectionToPresetId,
   type CdiNdlssFgMode,
+  type CdiNdlssStyle,
   type GraphicsTier,
   type UpscalerMode,
   type UpscalerPresetId,
@@ -441,6 +443,7 @@ let activeUpscalerSelection = resolveInitialUpscaler(
 let activeCdiNdlssDrsEnabled = resolveInitialCdiNdlssDrs(initialSettings.ndlssDrsEnabled);
 let activeCdiNdlssFgMode: CdiNdlssFgMode = resolveInitialCdiNdlssFgMode(initialSettings.ndlssFgMode, isFgSupportedTier);
 let activeCdiNdlssFgEnabled = activeCdiNdlssFgMode !== "off";
+let activeCdiNdlssStyle: CdiNdlssStyle = resolveInitialCdiNdlssStyle(initialSettings.ndlssStyle);
 let fgSubFrameIdx = 0;
 let activeEpicCineEnabled = resolveInitialEpicCinematography(
   initialSettings.epicCinematography,
@@ -550,6 +553,7 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
         initialCdiNdlssDrs: activeCdiNdlssDrsEnabled,
         initialCdiNdlssFg: activeCdiNdlssFgEnabled,
         initialCdiNdlssFgMode: activeCdiNdlssFgMode,
+        initialCdiNdlssStyle: activeCdiNdlssStyle,
       },
     );
     const maxArrayLayers = Number(
@@ -606,6 +610,8 @@ const syncUpscalerControls = () => {
   if (sbCdiNdlssFgEl && sbCdiNdlssFgEl.checked !== activeCdiNdlssFgEnabled) sbCdiNdlssFgEl.checked = activeCdiNdlssFgEnabled;
   const sbCdiNdlssFgModeEl = document.querySelector("#sbCdiNdlssFgMode") as HTMLSelectElement | null;
   if (sbCdiNdlssFgModeEl && sbCdiNdlssFgModeEl.value !== activeCdiNdlssFgMode) sbCdiNdlssFgModeEl.value = activeCdiNdlssFgMode;
+  const sbCdiNdlssStyleEl = document.querySelector("#sbCdiNdlssStyle") as HTMLSelectElement | null;
+  if (sbCdiNdlssStyleEl && sbCdiNdlssStyleEl.value !== activeCdiNdlssStyle) sbCdiNdlssStyleEl.value = activeCdiNdlssStyle;
   const resText = formatUpscalerResBadge();
   const cfgBadge = document.querySelector("#cfgUpscalerResBadge") as HTMLElement | null;
   if (cfgBadge) cfgBadge.textContent = resText;
@@ -670,6 +676,18 @@ const applyCdiNdlssFgEnabled = (enabled: boolean) => {
   syncCdiNdlssLinkedSubsystems();
   activeUpscalerSelection = { mode: opts.mode, scale: opts.scale };
   syncUpscalerControls();
+};
+const applyCdiNdlssStyle = (style: CdiNdlssStyle) => {
+  const next: CdiNdlssStyle = style === "neutral" ? "neutral" : "enhanced";
+  userSettings.ndlssStyle = next;
+  saveUserSettings(userSettings);
+  activeCdiNdlssStyle = next;
+  nativePostPipeline?.setCdiNdlssStyle(next);
+  syncUpscalerControls();
+  updateWebGpuUltraStatus();
+};
+(window as unknown as Record<string, unknown>).__setCdiNdlssStyle = (style: CdiNdlssStyle) => {
+  applyCdiNdlssStyle(style === "neutral" ? "neutral" : "enhanced");
 };
 (window as unknown as Record<string, unknown>).__setCdiNdlssFgEnabled = (enabled: boolean) => {
   applyCdiNdlssFgEnabled(Boolean(enabled));
@@ -3798,14 +3816,18 @@ sbEpicSuperResBox.className = "lobby-epic-risk-box";
 sbEpicSuperResBox.style.marginTop = "4px";
 sbEpicSuperResBox.style.borderColor = "rgba(255,216,138,0.45)";
 sbEpicSuperResBox.hidden = !(isEpicObservatory || isHighWebGpu || bootedRenderer.epicRiskGatePending);
-sbEpicSuperResBox.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px"><span style="color:#ffd88a;font-size:10px;letter-spacing:0.6px">${isHighWebGpu ? "HIGH · WebGPU 超分 / nDLSS 2" : "EPIC 超分 / SUPER-RES"}</span><span id="sbEpicResInfo" style="color:#b8d7ea;font-size:10px"></span></div><select id="sbEpicSuperRes" style="width:100%;margin-bottom:4px;padding:3px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(255,216,138,0.38);color:#fff2d1;font:10.5px/1.3 'IBM Plex Mono',monospace"><option value="taau-2.0">EPIC 2.0× 核弹超采 (LANCZOS2 + RCAS)</option><option value="taau-1.5">EPIC 1.5× 极限超采 (LANCZOS2 + RCAS)</option><option value="taau-1.25">EPIC 1.25× 平衡超采 (LANCZOS2 + RCAS)</option><option value="traa">TRAA 1.0× 原生抗锯齿</option><option value="taau-0.85">EPIC 0.85× 高质超分 (TAAU-HQ)</option><option value="taau-0.75">TAAU 0.75× 性能超分</option><option value="fsr1">FSR1 0.75× (EASU + RCAS)</option><option value="cdi-ndlss-auto">CDI-nDLSS 2 AUTO (智能 DRS)</option><option value="cdi-ndlss-quality">CDI-nDLSS 2 QUALITY (0.72× AI-SR)</option><option value="cdi-ndlss-balanced">CDI-nDLSS 2 BALANCED (0.62× AI-SR)</option><option value="cdi-ndlss-performance">CDI-nDLSS 2 PERFORMANCE (0.54× AI-SR)</option><option value="cdi-ndlss-ultra-performance">CDI-nDLSS 2 ULTRA PERF (0.45× MAX FPS)</option></select><label class="sandbox-toggle" style="margin:0 0 3px;color:#fff2d1;font-size:10.5px"><input id="sbEpicCine" type="checkbox"> 电影美术增强 (1.0× SSGI/SSR · 32³ LUT · 炫光)</label><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px"><label class="sandbox-toggle" style="margin:0;color:#8fe8ff;font-size:10.5px"><input id="sbCdiNdlssFg" type="checkbox"> MFG 多帧生成</label><select id="sbCdiNdlssFgMode" style="padding:2px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(143,232,255,0.42);color:#c9f4ff;font:10px/1.2 'IBM Plex Mono',monospace"><option value="off">OFF</option><option value="2x">2× (½ Flow)</option><option value="3x">3× (MFG)</option><option value="4x">4× (MFG MAX)</option></select></div>`;
+sbEpicSuperResBox.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px"><span style="color:#ffd88a;font-size:10px;letter-spacing:0.6px">${isHighWebGpu ? "HIGH · WebGPU 超分 / nDLSS 2.2 RR" : "EPIC 超分 / nDLSS 2.2 RR"}</span><span id="sbEpicResInfo" style="color:#b8d7ea;font-size:10px"></span></div><select id="sbEpicSuperRes" style="width:100%;margin-bottom:4px;padding:3px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(255,216,138,0.38);color:#fff2d1;font:10.5px/1.3 'IBM Plex Mono',monospace"><option value="taau-2.0">EPIC 2.0× 核弹超采 (LANCZOS2 + RCAS)</option><option value="taau-1.5">EPIC 1.5× 极限超采 (LANCZOS2 + RCAS)</option><option value="taau-1.25">EPIC 1.25× 平衡超采 (LANCZOS2 + RCAS)</option><option value="traa">TRAA 1.0× 原生抗锯齿</option><option value="taau-0.85">EPIC 0.85× 高质超分 (TAAU-HQ)</option><option value="taau-0.75">TAAU 0.75× 性能超分</option><option value="fsr1">FSR1 0.75× (EASU + RCAS)</option><option value="cdi-ndlss-auto">CDI-nDLSS 2 AUTO (智能 DRS)</option><option value="cdi-ndlss-quality">CDI-nDLSS 2 QUALITY (0.72× AI-SR)</option><option value="cdi-ndlss-balanced">CDI-nDLSS 2 BALANCED (0.62× AI-SR)</option><option value="cdi-ndlss-performance">CDI-nDLSS 2 PERFORMANCE (0.54× AI-SR)</option><option value="cdi-ndlss-ultra-performance">CDI-nDLSS 2 ULTRA PERF (0.45× MAX FPS)</option></select><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:3px"><span style="color:#d6e9f8;font-size:10px">重构风格 (RR Style)</span><select id="sbCdiNdlssStyle" style="padding:2px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(255,216,138,0.38);color:#fff2d1;font:10px/1.2 'IBM Plex Mono',monospace"><option value="enhanced">Enhanced</option><option value="neutral">Neutral</option></select></div><label class="sandbox-toggle" style="margin:0 0 3px;color:#fff2d1;font-size:10.5px"><input id="sbEpicCine" type="checkbox"> 电影美术增强 (1.0× SSGI/SSR · 32³ LUT · 炫光)</label><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px"><label class="sandbox-toggle" style="margin:0;color:#8fe8ff;font-size:10.5px"><input id="sbCdiNdlssFg" type="checkbox"> MFG 多帧生成</label><select id="sbCdiNdlssFgMode" style="padding:2px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(143,232,255,0.42);color:#c9f4ff;font:10px/1.2 'IBM Plex Mono',monospace"><option value="off">OFF</option><option value="2x">2× (½ Flow)</option><option value="3x">3× (MFG)</option><option value="4x">4× (MFG MAX)</option></select></div>`;
 sandbox.insertBefore(sbEpicSuperResBox, sandbox.querySelector("#sbStart"));
 const sbEpicSuperResSelect = sbEpicSuperResBox.querySelector("#sbEpicSuperRes") as HTMLSelectElement;
+const sbCdiNdlssStyleSelect = sbEpicSuperResBox.querySelector("#sbCdiNdlssStyle") as HTMLSelectElement;
 const sbEpicCineInput = sbEpicSuperResBox.querySelector("#sbEpicCine") as HTMLInputElement;
 const sbCdiNdlssFgInput = sbEpicSuperResBox.querySelector("#sbCdiNdlssFg") as HTMLInputElement;
 const sbCdiNdlssFgModeSelect = sbEpicSuperResBox.querySelector("#sbCdiNdlssFgMode") as HTMLSelectElement;
 sbEpicSuperResSelect.addEventListener("change", () => {
   applyUpscalerPreset(sbEpicSuperResSelect.value as UpscalerPresetId);
+});
+sbCdiNdlssStyleSelect.addEventListener("change", () => {
+  applyCdiNdlssStyle(sbCdiNdlssStyleSelect.value as CdiNdlssStyle);
 });
 sbEpicCineInput.addEventListener("change", () => {
   applyEpicCinematography(sbEpicCineInput.checked);
@@ -3917,6 +3939,8 @@ function updateWebGpuUltraStatus() {
   telemetryBridge.set("webGpuCdiNdlssVer", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssVersion : "none");
   telemetryBridge.set("webGpuCdiNdlssParams", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssParamCount) : "0");
   telemetryBridge.set("webGpuCdiNdlssWeights", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssSrWeightsSource : "none");
+  telemetryBridge.set("webGpuCdiNdlssRr", nativeActive && nativePostPipeline?.cdiNdlssRrActive ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssStyle", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssStyle : "enhanced");
   telemetryBridge.set("webGpuCdiNdlssTier", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssBudget.tier : "OFF");
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
@@ -13030,6 +13054,8 @@ function tick(now: number) {
   telemetryBridge.set("webGpuCdiNdlssVer", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssVersion : "none");
   telemetryBridge.set("webGpuCdiNdlssParams", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssParamCount) : "0");
   telemetryBridge.set("webGpuCdiNdlssWeights", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssSrWeightsSource : "none");
+  telemetryBridge.set("webGpuCdiNdlssRr", nativeActive && nativePostPipeline?.cdiNdlssRrActive ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssStyle", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssStyle : "enhanced");
   telemetryBridge.set("webGpuCdiNdlssTier", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssBudget.tier : "OFF");
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
@@ -13075,6 +13101,8 @@ function tick(now: number) {
   telemetryBridge.set("webGpuCdiNdlssVer", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssVersion : "none");
   telemetryBridge.set("webGpuCdiNdlssParams", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssParamCount) : "0");
   telemetryBridge.set("webGpuCdiNdlssWeights", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssSrWeightsSource : "none");
+  telemetryBridge.set("webGpuCdiNdlssRr", nativeActive && nativePostPipeline?.cdiNdlssRrActive ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssStyle", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssStyle : "enhanced");
   telemetryBridge.set("webGpuCdiNdlssTier", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssBudget.tier : "OFF");
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");

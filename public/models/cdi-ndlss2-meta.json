@@ -1,13 +1,13 @@
 {
-  "version": 3,
+  "version": 4,
   "magic": "NDS2",
-  "arch": "half-dwsep-unet-se-eg-guide-f16",
-  "paramCount": 2692,
-  "bytes": 5416,
-  "trainSteps": 1500,
-  "batchSize": 16,
-  "patchSize": 48,
-  "edgeWeight": 0.35,
+  "arch": "half-quarter-albedo-temporal-rr-f16",
+  "paramCount": 4768,
+  "bytes": 9568,
+  "trainSteps": 850,
+  "batchSize": 8,
+  "patchSize": 96,
+  "seqFrames": 4,
   "trainDomains": [
     "01_dawn_wide",
     "02_noon_fleet",
@@ -16,25 +16,20 @@
     "06_ship_vls_deck",
     "07_ship_super_close",
     "08_combat_smoke",
-    "09_twilight_horizon",
-    "11_noon_air",
-    "12_overcast_dawn"
+    "09_twilight_horizon"
   ],
   "valDomains": [
     "03_golden_masts",
     "10_f14a_chase"
   ],
   "metrics": {
-    "valRawPsnrDb": 33.153,
-    "valRcasPsnrDb": 32.739,
-    "valV2PsnrDb": 33.184,
-    "gainVsRawDb": 0.031,
-    "gainVsRcasDb": 0.445,
-    "valRawEdgeMae": 0.00598,
-    "valRcasEdgeMae": 0.00696,
-    "valV2EdgeMae": 0.00594,
-    "highRawPsnrDb": 23.802,
-    "highToEpicPsnrDb": 23.805,
-    "highGainDb": 0.003
+    "valRawPsnrDb": 29.416,
+    "valV2PsnrDb": 29.688,
+    "gainVsRawDb": 0.272,
+    "valV2MsSsim": 0.8538,
+    "highRawPsnrDb": 23.402,
+    "highToEpicPsnrDb": 23.555,
+    "highGainDb": 0.153,
+    "temporalConsistencyMae": 0.02088
   }
 }

@@ -1,6 +1,7 @@
 export type GraphicsTier = "standard" | "high-quality" | "webgpu-ultra" | "webgpu-epic";
 export type UpscalerMode = "traa" | "taau" | "fsr1" | "cdi-ndlss";
 export type CdiNdlssFgMode = "off" | "2x" | "3x" | "4x";
+export type CdiNdlssStyle = "neutral" | "enhanced";
 export type UpscalerPresetId =
   | "taau-2.0"
   | "taau-1.5"
@@ -24,6 +25,7 @@ export interface UserSettings {
   ndlssDrsEnabled: boolean;
   ndlssFgEnabled: boolean;
   ndlssFgMode: CdiNdlssFgMode;
+  ndlssStyle: CdiNdlssStyle;
   epicCinematography: boolean;
   ssgiEnabled: boolean;
   tileShadowEnabled: boolean;
@@ -49,6 +51,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   ndlssDrsEnabled: false,
   ndlssFgEnabled: false,
   ndlssFgMode: "off",
+  ndlssStyle: "enhanced",
   epicCinematography: true,
   ssgiEnabled: true,
   tileShadowEnabled: true,
@@ -167,6 +170,7 @@ export function loadUserSettings(): UserSettings {
         : legacyFgBool
           ? "2x"
           : "off";
+    const ndlssStyle: CdiNdlssStyle = parsed.ndlssStyle === "neutral" ? "neutral" : "enhanced";
     return {
       graphicsTier: tier,
       upscalerMode,
@@ -174,6 +178,7 @@ export function loadUserSettings(): UserSettings {
       ndlssDrsEnabled: Boolean(rawLegacy.ndlssDrsEnabled ?? rawLegacy.navalDrsEnabled),
       ndlssFgEnabled: ndlssFgMode !== "off",
       ndlssFgMode,
+      ndlssStyle,
       epicCinematography:
         typeof parsed.epicCinematography === "boolean"
           ? parsed.epicCinematography

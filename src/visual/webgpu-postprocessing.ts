@@ -238,6 +238,7 @@ export interface NativeWebGpuPostPipeline {
   readonly cdiNdlssDrsEnabled: boolean;
   readonly cdiNdlssFgEnabled: boolean;
   readonly cdiNdlssFgMode: CdiNdlssFgMode;
+  readonly cdiNdlssFgBackend: "neural-nfg1" | "classic" | "off";
   readonly cdiNdlssFgRealFrames: number;
   readonly cdiNdlssFgGenFrames: number;
   readonly cdiNdlssFgCuts: number;
@@ -1436,6 +1437,9 @@ export function createNativeWebGpuPostPipeline(
     },
     get cdiNdlssFgMode() {
       return cdiNdlssFgMode;
+    },
+    get cdiNdlssFgBackend() {
+      return cdiNdlssFg ? cdiNdlssFg.backend : "off";
     },
     get cdiNdlssFgRealFrames() {
       return cdiNdlssFg?.realFrames ?? 0;

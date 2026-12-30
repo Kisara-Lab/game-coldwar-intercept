@@ -45,8 +45,12 @@ const readTelemetry = (page) =>
       cdiNdlssVer: ds.webGpuCdiNdlssVer ?? "",
       cdiNdlssParams: Number(ds.webGpuCdiNdlssParams ?? "0"),
       cdiNdlssWeights: ds.webGpuCdiNdlssWeights ?? "",
+      cdiNdlssRr: ds.webGpuCdiNdlssRr ?? "",
+      cdiNdlssTaau: ds.webGpuCdiNdlssTaau ?? "",
+      cdiNdlssStyle: ds.webGpuCdiNdlssStyle ?? "",
       cdiNdlssDrs: ds.webGpuCdiNdlssDrs ?? "",
       cdiNdlssFg: ds.webGpuCdiNdlssFg ?? "",
+      cdiNdlssFgBackend: ds.webGpuCdiNdlssFgBackend ?? "",
       cdiNdlssFgMode: ds.webGpuCdiNdlssFgMode ?? "",
       cdiNdlssFgCuts: Number(ds.webGpuCdiNdlssFgCuts ?? "0"),
       cdiNdlssFgReal: Number(ds.webGpuCdiNdlssFgRealFrames ?? "0"),
@@ -137,10 +141,14 @@ try {
   report.telemetry.srBalanced = srTel;
   const sr062B64 = await grabCanvasB64(page);
 
-  // 3. Test CDI-nDLSS PERFORMANCE (0.54x) & AUTO DRS
+  // 3. Test CDI-nDLSS PERFORMANCE (0.54x), EXTREME (0.33x) & AUTO DRS
   await selectPreset(page, "cdi-ndlss-performance");
   await waitFrames(page, 6);
   report.telemetry.srPerformance = await readTelemetry(page);
+
+  await selectPreset(page, "cdi-ndlss-extreme");
+  await waitFrames(page, 6);
+  report.telemetry.srExtreme = await readTelemetry(page);
 
   await selectPreset(page, "cdi-ndlss-auto");
   await waitFrames(page, 6);
@@ -371,8 +379,13 @@ report.passed =
   report.telemetry.srBalanced?.cdiNdlssVer === "v2" &&
   report.telemetry.srBalanced?.cdiNdlssParams === 4896 &&
   report.telemetry.srBalanced?.cdiNdlssWeights === "trained-f16-bin" &&
+  report.telemetry.srBalanced?.cdiNdlssRr === "on" &&
+  report.telemetry.srBalanced?.cdiNdlssTaau === "neural" &&
+  report.telemetry.srExtreme?.upscaler === "cdi-ndlss-extreme" &&
+  Number(report.telemetry.srExtreme?.scale ?? "1") <= 0.35 &&
   report.telemetry.srAutoDrs?.cdiNdlssDrs === "on" &&
   report.telemetry.fgAfterCut?.cdiNdlssFg === "on" &&
+  report.telemetry.fgAfterCut?.cdiNdlssFgBackend === "neural-nfg1" &&
   report.telemetry.fgAfterCut?.cdiNdlssFgReal > 0 &&
   report.telemetry.fgAfterCut?.cdiNdlssFgGen > 0 &&
   report.telemetry.mfg3x?.cdiNdlssFgMode === "3x" &&

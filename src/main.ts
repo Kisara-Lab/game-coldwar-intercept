@@ -3946,6 +3946,7 @@ function updateWebGpuUltraStatus() {
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFgMode", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgMode : "off");
+  telemetryBridge.set("webGpuCdiNdlssFgBackend", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgBackend : "off");
   telemetryBridge.set("webGpuCdiNdlssFgCuts", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgCuts) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgRealFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgRealFrames) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgGenFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgGenFrames) : "0");
@@ -13063,6 +13064,7 @@ function tick(now: number) {
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFgMode", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgMode : "off");
+  telemetryBridge.set("webGpuCdiNdlssFgBackend", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgBackend : "off");
   telemetryBridge.set("webGpuCdiNdlssFgCuts", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgCuts) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgRealFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgRealFrames) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgGenFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgGenFrames) : "0");
@@ -13111,6 +13113,7 @@ function tick(now: number) {
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlssFgMode", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgMode : "off");
+  telemetryBridge.set("webGpuCdiNdlssFgBackend", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgBackend : "off");
   telemetryBridge.set("webGpuCdiNdlssFgCuts", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgCuts) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgRealFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgRealFrames) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgGenFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgGenFrames) : "0");

@@ -381,8 +381,8 @@ report.passed =
   report.telemetry.srBalanced?.cdiNdlssWeights === "trained-f16-bin" &&
   report.telemetry.srBalanced?.cdiNdlssRr === "on" &&
   report.telemetry.srBalanced?.cdiNdlssTaau === "neural" &&
-  report.telemetry.srExtreme?.upscaler === "cdi-ndlss-extreme" &&
-  Number(report.telemetry.srExtreme?.scale ?? "1") <= 0.35 &&
+  report.telemetry.srExtreme?.upscaler === "cdi-ndlss" &&
+  report.telemetry.srExtreme?.scale === "0.33" &&
   report.telemetry.srAutoDrs?.cdiNdlssDrs === "on" &&
   report.telemetry.fgAfterCut?.cdiNdlssFg === "on" &&
   report.telemetry.fgAfterCut?.cdiNdlssFgBackend === "neural-nfg1" &&

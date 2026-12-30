@@ -109,13 +109,15 @@ import {
   createNativeWebGpuPostPipeline,
   resolveInitialEpicCinematography,
   resolveInitialCdiNdlssDrs,
-  resolveInitialCdiNdlssFg,
+  resolveInitialCdiNdlssFgMode,
+  resolveInitialCdiNdlssStyle,
   resolveInitialSsgi,
   resolveInitialUpscaler,
   tagOpaqueHullLayers,
   type NativeWebGpuPostPipeline,
 } from "./visual/webgpu-postprocessing";
 import { createWebGpuCdiNdlssSrRuntime, type WebGpuCdiNdlssSrRuntime } from "./visual/webgpu-cdi-ndlss-sr";
+import { createWebGpuCdiNdlss2Runtime, type WebGpuCdiNdlss2Runtime } from "./visual/webgpu-cdi-ndlss2";
 import { createWebGpuCdiNdlssFgRuntime, type WebGpuCdiNdlssFgRuntime } from "./visual/webgpu-cdi-ndlss-fg";
 import { createWebGpuTileShadowController, resolveInitialTileShadow, type WebGpuTileShadowController } from "./visual/webgpu-tile-shadow";
 import { attachShipDamageController, type ShipDamageController, type ShipDamagePreset } from "./visual/ship-damage-system";
@@ -138,6 +140,8 @@ import {
   presetIdToUpscalerSelection,
   saveUserSettings,
   upscalerSelectionToPresetId,
+  type CdiNdlssFgMode,
+  type CdiNdlssStyle,
   type GraphicsTier,
   type UpscalerMode,
   type UpscalerPresetId,
@@ -305,6 +309,8 @@ const bootedRenderer = await bootstrapRenderer(initialCanvas, initialSettings.gr
 });
 const isNativeWebGpu = bootedRenderer.mode === "webgpu";
 const isEpicObservatory = isNativeWebGpu && bootedRenderer.activeTier === "webgpu-epic";
+const isHighWebGpu = isNativeWebGpu && bootedRenderer.activeTier === "high-quality";
+const isFgSupportedTier = isEpicObservatory || isHighWebGpu;
 setActiveShipModelQuality(graphicsTierToShipQuality(bootedRenderer.activeTier));
 const canvas = bootedRenderer.canvas;
 const renderer: any = bootedRenderer.renderer;
@@ -424,6 +430,7 @@ let webGpuUltraAdapter = bootedRenderer.adapterName;
 let webGpuUltraResult: NativeWebGpuUltraResources | null = null;
 let nativePostPipeline: NativeWebGpuPostPipeline | null = null;
 let cdiNdlssSrRuntime: WebGpuCdiNdlssSrRuntime | null = null;
+let cdiNdlss2Runtime: WebGpuCdiNdlss2Runtime | null = null;
 let cdiNdlssFgRuntime: WebGpuCdiNdlssFgRuntime | null = null;
 let godraySun: THREE.DirectionalLight | null = null;
 let tileShadowController: WebGpuTileShadowController | null = null;
@@ -434,8 +441,10 @@ let activeUpscalerSelection = resolveInitialUpscaler(
   isEpicObservatory,
 );
 let activeCdiNdlssDrsEnabled = resolveInitialCdiNdlssDrs(initialSettings.ndlssDrsEnabled);
-let activeCdiNdlssFgEnabled = resolveInitialCdiNdlssFg(initialSettings.ndlssFgEnabled, isEpicObservatory);
-let fgStepIsReal = true;
+let activeCdiNdlssFgMode: CdiNdlssFgMode = resolveInitialCdiNdlssFgMode(initialSettings.ndlssFgMode, isFgSupportedTier);
+let activeCdiNdlssFgEnabled = activeCdiNdlssFgMode !== "off";
+let activeCdiNdlssStyle: CdiNdlssStyle = resolveInitialCdiNdlssStyle(initialSettings.ndlssStyle);
+let fgSubFrameIdx = 0;
 let activeEpicCineEnabled = resolveInitialEpicCinematography(
   initialSettings.epicCinematography,
   isEpicObservatory,
@@ -457,7 +466,7 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
       Math.max(1, Math.round(innerHeight * displayPixelRatio)),
       camera,
       bootedRenderer.adapterInfo,
-      { preset: isEpicObservatory ? "epic" : "ultra", forceOverride: bootedRenderer.epicRiskAccepted },
+      { preset: isEpicObservatory ? "epic" : isHighWebGpu ? "high" : "ultra", forceOverride: bootedRenderer.epicRiskAccepted },
     );
     webGpuProfiler = createWebGpuProfiler(bootedRenderer.webgpuRenderer, webGpuUltraResult.features);
     highQualityEnvironment.setUltraDetail(webGpuUltraResult.detailTexture, webGpuUltraResult.volumeTexture);
@@ -501,13 +510,24 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
     }
     const outW = Math.max(1, Math.round(innerWidth * displayPixelRatio));
     const outH = Math.max(1, Math.round(innerHeight * displayPixelRatio));
-    cdiNdlssSrRuntime = await createWebGpuCdiNdlssSrRuntime(
-      bootedRenderer.webgpuRenderer,
-      outW,
-      outH,
-      { enableF16: webGpuUltraResult.features.shaderF16Enabled },
-    );
-    if (isEpicObservatory) {
+    const ndlssVerParam = new URLSearchParams(location.search).get("ndlssVer");
+    const useV1Legacy = ndlssVerParam === "1" || ndlssVerParam === "v1";
+    if (useV1Legacy) {
+      cdiNdlssSrRuntime = await createWebGpuCdiNdlssSrRuntime(
+        bootedRenderer.webgpuRenderer,
+        outW,
+        outH,
+        { enableF16: webGpuUltraResult.features.shaderF16Enabled },
+      );
+    } else {
+      cdiNdlss2Runtime = await createWebGpuCdiNdlss2Runtime(
+        bootedRenderer.webgpuRenderer,
+        outW,
+        outH,
+        { enableF16: webGpuUltraResult.features.shaderF16Enabled },
+      );
+    }
+    if (isFgSupportedTier) {
       cdiNdlssFgRuntime = await createWebGpuCdiNdlssFgRuntime(
         bootedRenderer.webgpuRenderer,
         outW,
@@ -528,24 +548,29 @@ if (isNativeWebGpu && bootedRenderer.webgpuRenderer) {
       {
         godraySun,
         cdiNdlssSr: cdiNdlssSrRuntime,
+        cdiNdlss2: cdiNdlss2Runtime,
         cdiNdlssFg: cdiNdlssFgRuntime,
         initialCdiNdlssDrs: activeCdiNdlssDrsEnabled,
         initialCdiNdlssFg: activeCdiNdlssFgEnabled,
+        initialCdiNdlssFgMode: activeCdiNdlssFgMode,
+        initialCdiNdlssStyle: activeCdiNdlssStyle,
       },
     );
     const maxArrayLayers = Number(
       (bootedRenderer.webgpuRenderer.backend as unknown as { device?: { limits?: { maxTextureArrayLayers?: number } } })
         ?.device?.limits?.maxTextureArrayLayers ?? 256,
     );
-    tileShadowController = createWebGpuTileShadowController(sun, scene, activeTileShadowEnabled, {
-      grid: isEpicObservatory ? 4 : 2,
-      maxTextureArrayLayers: maxArrayLayers,
-      forceOverride: bootedRenderer.epicRiskAccepted,
-    });
+    tileShadowController = !isHighWebGpu
+      ? createWebGpuTileShadowController(sun, scene, activeTileShadowEnabled, {
+          grid: isEpicObservatory ? 4 : 2,
+          maxTextureArrayLayers: maxArrayLayers,
+          forceOverride: bootedRenderer.epicRiskAccepted,
+        })
+      : null;
     if (nativePostPipeline) {
       const b = nativePostPipeline.cdiNdlssBudget;
       ocean.setPlanarReflectionBudget(b.planarScale, b.planarInterval);
-      tileShadowController.setUpdateInterval(b.shadowInterval);
+      tileShadowController?.setUpdateInterval(b.shadowInterval);
     }
   } catch (error) {
     console.error("Failed to initialize native WebGPU Ultra compute resources:", error);
@@ -579,8 +604,14 @@ const syncUpscalerControls = () => {
   if (sbEpicCineEl && sbEpicCineEl.checked !== activeEpicCineEnabled) sbEpicCineEl.checked = activeEpicCineEnabled;
   const cfgCdiNdlssFgEl = document.querySelector("#cfgCdiNdlssFg") as HTMLInputElement | null;
   if (cfgCdiNdlssFgEl && cfgCdiNdlssFgEl.checked !== activeCdiNdlssFgEnabled) cfgCdiNdlssFgEl.checked = activeCdiNdlssFgEnabled;
+  const cfgCdiNdlssFgModeEl = document.querySelector("#cfgCdiNdlssFgMode") as HTMLSelectElement | null;
+  if (cfgCdiNdlssFgModeEl && cfgCdiNdlssFgModeEl.value !== activeCdiNdlssFgMode) cfgCdiNdlssFgModeEl.value = activeCdiNdlssFgMode;
   const sbCdiNdlssFgEl = document.querySelector("#sbCdiNdlssFg") as HTMLInputElement | null;
   if (sbCdiNdlssFgEl && sbCdiNdlssFgEl.checked !== activeCdiNdlssFgEnabled) sbCdiNdlssFgEl.checked = activeCdiNdlssFgEnabled;
+  const sbCdiNdlssFgModeEl = document.querySelector("#sbCdiNdlssFgMode") as HTMLSelectElement | null;
+  if (sbCdiNdlssFgModeEl && sbCdiNdlssFgModeEl.value !== activeCdiNdlssFgMode) sbCdiNdlssFgModeEl.value = activeCdiNdlssFgMode;
+  const sbCdiNdlssStyleEl = document.querySelector("#sbCdiNdlssStyle") as HTMLSelectElement | null;
+  if (sbCdiNdlssStyleEl && sbCdiNdlssStyleEl.value !== activeCdiNdlssStyle) sbCdiNdlssStyleEl.value = activeCdiNdlssStyle;
   const resText = formatUpscalerResBadge();
   const cfgBadge = document.querySelector("#cfgUpscalerResBadge") as HTMLElement | null;
   if (cfgBadge) cfgBadge.textContent = resText;
@@ -601,7 +632,7 @@ const triggerSceneCutAll = () => {
 const applyUpscalerMode = (mode: UpscalerMode, scale?: number, drs?: boolean) => {
   const maxScale = isEpicObservatory ? 2.0 : 1.0;
   const rawScale = mode === "traa" ? 1.0 : (scale ?? userSettings.upscalerScale ?? 0.75);
-  const nextScale = Math.max(0.45, Math.min(maxScale, rawScale));
+  const nextScale = Math.max(0.33, Math.min(maxScale, rawScale));
   const nextDrs = mode === "cdi-ndlss" && Boolean(drs);
   userSettings.upscalerMode = mode;
   userSettings.ndlssDrsEnabled = nextDrs;
@@ -619,14 +650,19 @@ const applyUpscalerPreset = (preset: UpscalerPresetId) => {
   const sel = presetIdToUpscalerSelection(preset);
   applyUpscalerMode(sel.mode, sel.scale, Boolean(sel.drs));
 };
-const applyCdiNdlssFgEnabled = (enabled: boolean) => {
-  userSettings.ndlssFgEnabled = enabled;
+const applyCdiNdlssFgMode = (mode: CdiNdlssFgMode) => {
+  userSettings.ndlssFgMode = mode;
+  userSettings.ndlssFgEnabled = mode !== "off";
   saveUserSettings(userSettings);
-  activeCdiNdlssFgEnabled = isEpicObservatory && enabled;
-  fgStepIsReal = true;
-  nativePostPipeline?.setCdiNdlssFgEnabled(activeCdiNdlssFgEnabled);
+  activeCdiNdlssFgMode = isFgSupportedTier ? mode : "off";
+  activeCdiNdlssFgEnabled = activeCdiNdlssFgMode !== "off";
+  fgSubFrameIdx = 0;
+  nativePostPipeline?.setCdiNdlssFgMode(activeCdiNdlssFgMode);
   syncUpscalerControls();
   updateWebGpuUltraStatus();
+};
+const applyCdiNdlssFgEnabled = (enabled: boolean) => {
+  applyCdiNdlssFgMode(enabled ? (activeCdiNdlssFgMode === "off" ? "2x" : activeCdiNdlssFgMode) : "off");
 };
 (window as unknown as Record<string, unknown>).__setCdiNdlssTrainMode = (opts: {
   mode: UpscalerMode;
@@ -641,11 +677,35 @@ const applyCdiNdlssFgEnabled = (enabled: boolean) => {
   activeUpscalerSelection = { mode: opts.mode, scale: opts.scale };
   syncUpscalerControls();
 };
+const applyCdiNdlssStyle = (style: CdiNdlssStyle) => {
+  const next: CdiNdlssStyle = style === "neutral" ? "neutral" : "enhanced";
+  userSettings.ndlssStyle = next;
+  saveUserSettings(userSettings);
+  activeCdiNdlssStyle = next;
+  nativePostPipeline?.setCdiNdlssStyle(next);
+  syncUpscalerControls();
+  updateWebGpuUltraStatus();
+};
+(window as unknown as Record<string, unknown>).__setCdiNdlssStyle = (style: CdiNdlssStyle) => {
+  applyCdiNdlssStyle(style === "neutral" ? "neutral" : "enhanced");
+};
 (window as unknown as Record<string, unknown>).__setCdiNdlssFgEnabled = (enabled: boolean) => {
   applyCdiNdlssFgEnabled(Boolean(enabled));
 };
+(window as unknown as Record<string, unknown>).__setCdiNdlssFgMode = (mode: CdiNdlssFgMode) => {
+  applyCdiNdlssFgMode(mode === "2x" || mode === "3x" || mode === "4x" ? mode : "off");
+};
 (window as unknown as Record<string, unknown>).__cdiNdlssTriggerCut = () => {
   triggerSceneCutAll();
+};
+(window as unknown as Record<string, unknown>).__captureCdiNdlss2Frame = async () => {
+  if (!nativePostPipeline?.captureAlignedDatasetFrame) return null;
+  return await nativePostPipeline.captureAlignedDatasetFrame();
+};
+(window as unknown as Record<string, unknown>).__setCdiNdlss2Weights = (weightsArr: number[]) => {
+  if (!cdiNdlss2Runtime) return false;
+  cdiNdlss2Runtime.setWeightsOverride(new Float32Array(weightsArr));
+  return true;
 };
 const applyEpicCinematography = (enabled: boolean) => {
   userSettings.epicCinematography = enabled;
@@ -1469,6 +1529,33 @@ const refreshPlanarExclusions = () => {
     }
   }
   ocean.setPlanarExcludedObjects(excluded);
+  ocean.setPlanarExclusionCollector((out) => {
+    const camPos = camera.position;
+    if (fleetIntegration) {
+      for (const s of fleetIntegration.force.ships.values()) {
+        const m = s.model;
+        if (!m) continue;
+        const dSq = camPos.distanceToSquared(m.position);
+        if (dSq > 220 * 220 && m.userData?.highDetail instanceof THREE.Object3D) {
+          out.push(m.userData.highDetail);
+        }
+      }
+    }
+    if (enemyPlatform?.model) {
+      const m = enemyPlatform.model;
+      if (camPos.distanceToSquared(m.position) > 220 * 220 && m.userData?.highDetail instanceof THREE.Object3D) {
+        out.push(m.userData.highDetail);
+      }
+    }
+    for (let i = 0; i < airCombat.aircraft.length; i++) {
+      const a = airCombat.aircraft[i];
+      if (a.model && a.position.y > 35) out.push(a.model);
+    }
+    for (let i = 0; i < missiles.length; i++) {
+      const ms = missiles[i];
+      if (ms.mesh && ms.mesh.position.y > 40) out.push(ms.mesh);
+    }
+  });
 };
 type PlatformFirePlan = {
   platform: EnemyPlatformInstance;
@@ -3728,20 +3815,28 @@ sbEpicSuperResBox.id = "sbEpicSuperResBox";
 sbEpicSuperResBox.className = "lobby-epic-risk-box";
 sbEpicSuperResBox.style.marginTop = "4px";
 sbEpicSuperResBox.style.borderColor = "rgba(255,216,138,0.45)";
-sbEpicSuperResBox.hidden = !(isEpicObservatory || bootedRenderer.epicRiskGatePending);
-sbEpicSuperResBox.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px"><span style="color:#ffd88a;font-size:10px;letter-spacing:0.6px">EPIC 超分 / SUPER-RES</span><span id="sbEpicResInfo" style="color:#b8d7ea;font-size:10px"></span></div><select id="sbEpicSuperRes" style="width:100%;margin-bottom:4px;padding:3px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(255,216,138,0.38);color:#fff2d1;font:10.5px/1.3 'IBM Plex Mono',monospace"><option value="taau-2.0">EPIC 2.0× 核弹超采 (LANCZOS2 + RCAS)</option><option value="taau-1.5">EPIC 1.5× 极限超采 (LANCZOS2 + RCAS)</option><option value="taau-1.25">EPIC 1.25× 平衡超采 (LANCZOS2 + RCAS)</option><option value="traa">TRAA 1.0× 原生抗锯齿</option><option value="taau-0.85">EPIC 0.85× 高质超分 (TAAU-HQ)</option><option value="taau-0.75">TAAU 0.75× 性能超分</option><option value="fsr1">FSR1 0.75× (EASU + RCAS)</option><option value="cdi-ndlss-auto">CDI-nDLSS AUTO (智能 DRS)</option><option value="cdi-ndlss-quality">CDI-nDLSS QUALITY (0.72× AI-SR)</option><option value="cdi-ndlss-balanced">CDI-nDLSS BALANCED (0.62× AI-SR)</option><option value="cdi-ndlss-performance">CDI-nDLSS PERFORMANCE (0.54× AI-SR)</option><option value="cdi-ndlss-ultra-performance">CDI-nDLSS ULTRA PERF (0.45× MAX FPS)</option></select><label class="sandbox-toggle" style="margin:0 0 3px;color:#fff2d1;font-size:10.5px"><input id="sbEpicCine" type="checkbox"> 电影美术增强 (1.0× SSGI/SSR · 32³ LUT · 炫光)</label><label class="sandbox-toggle" style="margin:0;color:#8fe8ff;font-size:10.5px"><input id="sbCdiNdlssFg" type="checkbox"> CDI-nDLSS FG 2× 双向光流插帧 (EXPERIMENT)</label>`;
+sbEpicSuperResBox.hidden = !(isEpicObservatory || isHighWebGpu || bootedRenderer.epicRiskGatePending);
+sbEpicSuperResBox.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px"><span style="color:#ffd88a;font-size:10px;letter-spacing:0.6px">${isHighWebGpu ? "HIGH · WebGPU 超分 / nDLSS 2.2 RR" : "EPIC 超分 / nDLSS 2.2 RR"}</span><span id="sbEpicResInfo" style="color:#b8d7ea;font-size:10px"></span></div><select id="sbEpicSuperRes" style="width:100%;margin-bottom:4px;padding:3px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(255,216,138,0.38);color:#fff2d1;font:10.5px/1.3 'IBM Plex Mono',monospace"><option value="taau-2.0">EPIC 2.0× 核弹超采 (LANCZOS2 + RCAS)</option><option value="taau-1.5">EPIC 1.5× 极限超采 (LANCZOS2 + RCAS)</option><option value="taau-1.25">EPIC 1.25× 平衡超采 (LANCZOS2 + RCAS)</option><option value="traa">TRAA 1.0× 原生抗锯齿</option><option value="taau-0.85">EPIC 0.85× 高质超分 (TAAU-HQ)</option><option value="taau-0.75">TAAU 0.75× 性能超分</option><option value="fsr1">FSR1 0.75× (EASU + RCAS)</option><option value="cdi-ndlss-auto">CDI-nDLSS 2 AUTO (智能 DRS)</option><option value="cdi-ndlss-quality">CDI-nDLSS 2 QUALITY (0.72× AI-SR)</option><option value="cdi-ndlss-balanced">CDI-nDLSS 2 BALANCED (0.62× AI-SR)</option><option value="cdi-ndlss-performance">CDI-nDLSS 2 PERFORMANCE (0.54× AI-SR)</option><option value="cdi-ndlss-ultra-performance">CDI-nDLSS 2 ULTRA PERF (0.45× MAX FPS)</option><option value="cdi-ndlss-extreme">CDI-nDLSS 2.2 EXTREME (0.33× 89% AI)</option></select><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:3px"><span style="color:#d6e9f8;font-size:10px">重构风格 (RR Style)</span><select id="sbCdiNdlssStyle" style="padding:2px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(255,216,138,0.38);color:#fff2d1;font:10px/1.2 'IBM Plex Mono',monospace"><option value="enhanced">Enhanced</option><option value="neutral">Neutral</option></select></div><label class="sandbox-toggle" style="margin:0 0 3px;color:#fff2d1;font-size:10.5px"><input id="sbEpicCine" type="checkbox"> 电影美术增强 (1.0× SSGI/SSR · 32³ LUT · 炫光)</label><div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px"><label class="sandbox-toggle" style="margin:0;color:#8fe8ff;font-size:10.5px"><input id="sbCdiNdlssFg" type="checkbox"> MFG 多帧生成</label><select id="sbCdiNdlssFgMode" style="padding:2px 6px;background:rgba(6,18,28,0.92);border:1px solid rgba(143,232,255,0.42);color:#c9f4ff;font:10px/1.2 'IBM Plex Mono',monospace"><option value="off">OFF</option><option value="2x">2× (½ Flow)</option><option value="3x">3× (MFG)</option><option value="4x">4× (MFG MAX)</option></select></div>`;
 sandbox.insertBefore(sbEpicSuperResBox, sandbox.querySelector("#sbStart"));
 const sbEpicSuperResSelect = sbEpicSuperResBox.querySelector("#sbEpicSuperRes") as HTMLSelectElement;
+const sbCdiNdlssStyleSelect = sbEpicSuperResBox.querySelector("#sbCdiNdlssStyle") as HTMLSelectElement;
 const sbEpicCineInput = sbEpicSuperResBox.querySelector("#sbEpicCine") as HTMLInputElement;
 const sbCdiNdlssFgInput = sbEpicSuperResBox.querySelector("#sbCdiNdlssFg") as HTMLInputElement;
+const sbCdiNdlssFgModeSelect = sbEpicSuperResBox.querySelector("#sbCdiNdlssFgMode") as HTMLSelectElement;
 sbEpicSuperResSelect.addEventListener("change", () => {
   applyUpscalerPreset(sbEpicSuperResSelect.value as UpscalerPresetId);
+});
+sbCdiNdlssStyleSelect.addEventListener("change", () => {
+  applyCdiNdlssStyle(sbCdiNdlssStyleSelect.value as CdiNdlssStyle);
 });
 sbEpicCineInput.addEventListener("change", () => {
   applyEpicCinematography(sbEpicCineInput.checked);
 });
 sbCdiNdlssFgInput.addEventListener("change", () => {
   applyCdiNdlssFgEnabled(sbCdiNdlssFgInput.checked);
+});
+sbCdiNdlssFgModeSelect.addEventListener("change", () => {
+  applyCdiNdlssFgMode(sbCdiNdlssFgModeSelect.value as CdiNdlssFgMode);
 });
 
 let cfgEpicRiskBox: HTMLDivElement | null = null;
@@ -3816,6 +3911,7 @@ function updateWebGpuUltraStatus() {
     : "OFF";
   telemetryBridge.set("graphicsTier", bootedRenderer.activeTier);
   telemetryBridge.set("webGpuEpicObservatory", epicActive ? "active" : "off");
+  telemetryBridge.set("webGpuHighBase", nativeActive && isHighWebGpu ? "active" : "off");
   telemetryBridge.set("webGpuEpicRiskAccepted", String(userSettings.epicRiskAccepted || bootedRenderer.epicRiskAccepted));
   telemetryBridge.set("webGpuEpicRiskGate", bootedRenderer.epicRiskGatePending ? "pending" : "clear");
   telemetryBridge.set("webGpuEpicWarnings", bootedRenderer.epicCapabilityWarnings.join(",") || "none");
@@ -3840,10 +3936,17 @@ function updateWebGpuUltraStatus() {
   telemetryBridge.set("webGpuSoftParticles", nativeActive ? "on" : "off");
   telemetryBridge.set("webGpuMultiBounceSsgi", epicActive && nativePostPipeline?.multiBounceSsgiEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlss", nativeActive && nativePostPipeline?.cdiNdlssSrAvailable ? (nativePostPipeline.upscalerMode === "cdi-ndlss" ? "active" : "standby") : "off");
+  telemetryBridge.set("webGpuCdiNdlssVer", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssVersion : "none");
+  telemetryBridge.set("webGpuCdiNdlssParams", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssParamCount) : "0");
   telemetryBridge.set("webGpuCdiNdlssWeights", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssSrWeightsSource : "none");
+  telemetryBridge.set("webGpuCdiNdlssRr", nativeActive && nativePostPipeline?.cdiNdlssRrActive ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssTaau", nativeActive && nativePostPipeline ? (nativePostPipeline.cdiNdlssNeuralTaauActive ? "neural" : nativePostPipeline.upscalerMode === "cdi-ndlss" ? "taau-fallback" : "off") : "off");
+  telemetryBridge.set("webGpuCdiNdlssStyle", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssStyle : "enhanced");
   telemetryBridge.set("webGpuCdiNdlssTier", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssBudget.tier : "OFF");
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
-  telemetryBridge.set("webGpuCdiNdlssFg", epicActive && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssFgMode", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgMode : "off");
+  telemetryBridge.set("webGpuCdiNdlssFgBackend", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgBackend : "off");
   telemetryBridge.set("webGpuCdiNdlssFgCuts", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgCuts) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgRealFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgRealFrames) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgGenFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgGenFrames) : "0");
@@ -3860,6 +3963,8 @@ function updateWebGpuUltraStatus() {
     telemetryBridge.set("gpuFroxelMs", webGpuProfiler.snapshot.froxelMs.toFixed(3));
     telemetryBridge.set("gpuHizMs", webGpuProfiler.snapshot.hizMs.toFixed(3));
     telemetryBridge.set("gpuParticlesMs", (webGpuProfiler.snapshot.particlesPhysicsMs + webGpuProfiler.snapshot.particlesCompactMs).toFixed(3));
+    telemetryBridge.set("gpuNdlssSrMs", webGpuProfiler.snapshot.ndlssSrMs.toFixed(3));
+    telemetryBridge.set("gpuNdlssFgMs", webGpuProfiler.snapshot.ndlssFgMs.toFixed(3));
     telemetryBridge.set("gpuFps", webGpuProfiler.snapshot.fps.toFixed(1));
   }
   telemetryBridge.set("webGpuUltraCloudShadows", nativeActive ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
@@ -7461,10 +7566,19 @@ settingsModal.innerHTML = `<div class="restart-confirm-card settings-card">
         <option value="cdi-ndlss-balanced">CDI-nDLSS BALANCED (0.62x AI-SR)</option>
         <option value="cdi-ndlss-performance">CDI-nDLSS PERFORMANCE (0.54x AI-SR)</option>
         <option value="cdi-ndlss-ultra-performance">CDI-nDLSS ULTRA PERF (0.45x MAX FPS)</option>
+        <option value="cdi-ndlss-extreme">CDI-nDLSS EXTREME (0.33x 89% AI)</option>
       </select>
     </label>
     <label class="sandbox-toggle"><input id="cfgEpicCine" type="checkbox"> EPIC CINEMATOGRAPHY (1.0x SSGI/SSR · 32³ LUT · ANAMORPHIC)</label>
-    <label class="sandbox-toggle"><input id="cfgCdiNdlssFg" type="checkbox"> CDI-nDLSS FG 2x (BIDIRECTIONAL FLOW FRAME GEN)</label>
+    <label class="sandbox-toggle"><input id="cfgCdiNdlssFg" type="checkbox"> CDI-nDLSS MFG (1/2-RES ANTI-GHOSTING FLOW)</label>
+    <label>MFG MULTIPLIER
+      <select id="cfgCdiNdlssFgMode">
+        <option value="off">OFF (REAL FRAMES ONLY)</option>
+        <option value="2x">2× (1 INTERPOLATED)</option>
+        <option value="3x">3× (2 INTERPOLATED)</option>
+        <option value="4x">4× (3 INTERPOLATED)</option>
+      </select>
+    </label>
     <label class="sandbox-toggle"><input id="cfgSsgi" type="checkbox"> ULTRA SSGI (RECURRENT)</label>
     <label class="sandbox-toggle"><input id="cfgTileShadow" type="checkbox"> TILE SHADOW (4K 2x2)</label>
     <label class="sandbox-toggle"><input id="cfgAurora" type="checkbox"> ${t("settings.aurora")}</label>
@@ -7567,6 +7681,7 @@ refreshEpicRiskCopy();
 const cfgUpscaler = settingsModal.querySelector("#cfgUpscaler") as HTMLSelectElement;
 const cfgEpicCine = settingsModal.querySelector("#cfgEpicCine") as HTMLInputElement;
 const cfgCdiNdlssFg = settingsModal.querySelector("#cfgCdiNdlssFg") as HTMLInputElement;
+const cfgCdiNdlssFgMode = settingsModal.querySelector("#cfgCdiNdlssFgMode") as HTMLSelectElement;
 const cfgSsgi = settingsModal.querySelector("#cfgSsgi") as HTMLInputElement;
 const cfgTileShadow = settingsModal.querySelector("#cfgTileShadow") as HTMLInputElement;
 const cfgAurora = settingsModal.querySelector("#cfgAurora") as HTMLInputElement;
@@ -7593,7 +7708,9 @@ function syncSettingsUiFromState() {
   cfgEpicCine.checked = activeEpicCineEnabled;
   cfgEpicCine.disabled = !isEpicObservatory;
   cfgCdiNdlssFg.checked = activeCdiNdlssFgEnabled;
-  cfgCdiNdlssFg.disabled = !isEpicObservatory;
+  cfgCdiNdlssFg.disabled = !isFgSupportedTier;
+  cfgCdiNdlssFgMode.value = activeCdiNdlssFgMode;
+  cfgCdiNdlssFgMode.disabled = !isFgSupportedTier;
   syncUpscalerControls();
   cfgSsgi.checked = activeSsgiEnabled;
   cfgSsgi.disabled = !isNativeWebGpu || !(webGpuUltraResult?.features.ssgiSupported ?? false);
@@ -7706,6 +7823,9 @@ cfgEpicCine.addEventListener("change", () => {
 });
 cfgCdiNdlssFg.addEventListener("change", () => {
   applyCdiNdlssFgEnabled(cfgCdiNdlssFg.checked);
+});
+cfgCdiNdlssFgMode.addEventListener("change", () => {
+  applyCdiNdlssFgMode(cfgCdiNdlssFgMode.value as CdiNdlssFgMode);
 });
 cfgSsgi.addEventListener("change", () => {
   applySsgiEnabled(cfgSsgi.checked);
@@ -12909,6 +13029,7 @@ function tick(now: number) {
     : "OFF";
   telemetryBridge.set("graphicsTier", bootedRenderer.activeTier);
   telemetryBridge.set("webGpuEpicObservatory", epicActive ? "active" : "off");
+  telemetryBridge.set("webGpuHighBase", nativeActive && isHighWebGpu ? "active" : "off");
   telemetryBridge.set("webGpuEpicRiskAccepted", String(userSettings.epicRiskAccepted || bootedRenderer.epicRiskAccepted));
   telemetryBridge.set("webGpuEpicRiskGate", bootedRenderer.epicRiskGatePending ? "pending" : "clear");
   telemetryBridge.set("webGpuEpicWarnings", bootedRenderer.epicCapabilityWarnings.join(",") || "none");
@@ -12933,10 +13054,17 @@ function tick(now: number) {
   telemetryBridge.set("webGpuSoftParticles", nativeActive ? "on" : "off");
   telemetryBridge.set("webGpuMultiBounceSsgi", epicActive && nativePostPipeline?.multiBounceSsgiEnabled ? "on" : "off");
   telemetryBridge.set("webGpuCdiNdlss", nativeActive && nativePostPipeline?.cdiNdlssSrAvailable ? (nativePostPipeline.upscalerMode === "cdi-ndlss" ? "active" : "standby") : "off");
+  telemetryBridge.set("webGpuCdiNdlssVer", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssVersion : "none");
+  telemetryBridge.set("webGpuCdiNdlssParams", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssParamCount) : "0");
   telemetryBridge.set("webGpuCdiNdlssWeights", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssSrWeightsSource : "none");
+  telemetryBridge.set("webGpuCdiNdlssRr", nativeActive && nativePostPipeline?.cdiNdlssRrActive ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssTaau", nativeActive && nativePostPipeline ? (nativePostPipeline.cdiNdlssNeuralTaauActive ? "neural" : nativePostPipeline.upscalerMode === "cdi-ndlss" ? "taau-fallback" : "off") : "off");
+  telemetryBridge.set("webGpuCdiNdlssStyle", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssStyle : "enhanced");
   telemetryBridge.set("webGpuCdiNdlssTier", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssBudget.tier : "OFF");
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
-  telemetryBridge.set("webGpuCdiNdlssFg", epicActive && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssFgMode", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgMode : "off");
+  telemetryBridge.set("webGpuCdiNdlssFgBackend", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgBackend : "off");
   telemetryBridge.set("webGpuCdiNdlssFgCuts", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgCuts) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgRealFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgRealFrames) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgGenFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgGenFrames) : "0");
@@ -12953,6 +13081,8 @@ function tick(now: number) {
     telemetryBridge.set("gpuFroxelMs", webGpuProfiler.snapshot.froxelMs.toFixed(3));
     telemetryBridge.set("gpuHizMs", webGpuProfiler.snapshot.hizMs.toFixed(3));
     telemetryBridge.set("gpuParticlesMs", (webGpuProfiler.snapshot.particlesPhysicsMs + webGpuProfiler.snapshot.particlesCompactMs).toFixed(3));
+    telemetryBridge.set("gpuNdlssSrMs", webGpuProfiler.snapshot.ndlssSrMs.toFixed(3));
+    telemetryBridge.set("gpuNdlssFgMs", webGpuProfiler.snapshot.ndlssFgMs.toFixed(3));
     telemetryBridge.set("gpuFps", webGpuProfiler.snapshot.fps.toFixed(1));
   }
   telemetryBridge.set("webGpuUltraCloudShadows", nativeActive ? "VOLUME_PROJECTED_3_LAYER" : "OFF");
@@ -12973,10 +13103,17 @@ function tick(now: number) {
   telemetryBridge.set("webGpuUltraHiZLevels", nativeActive ? String(webGpuUltraResult?.hiz.levels ?? 0) : "0");
   telemetryBridge.set("webGpuUltraHiZConsumers", nativeActive ? String(nativePostPipeline?.hizConsumersCount ?? 0) : "0");
   telemetryBridge.set("webGpuCdiNdlss", nativeActive && nativePostPipeline?.cdiNdlssSrAvailable ? (nativePostPipeline.upscalerMode === "cdi-ndlss" ? "active" : "standby") : "off");
+  telemetryBridge.set("webGpuCdiNdlssVer", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssVersion : "none");
+  telemetryBridge.set("webGpuCdiNdlssParams", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssParamCount) : "0");
   telemetryBridge.set("webGpuCdiNdlssWeights", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssSrWeightsSource : "none");
+  telemetryBridge.set("webGpuCdiNdlssRr", nativeActive && nativePostPipeline?.cdiNdlssRrActive ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssTaau", nativeActive && nativePostPipeline ? (nativePostPipeline.cdiNdlssNeuralTaauActive ? "neural" : nativePostPipeline.upscalerMode === "cdi-ndlss" ? "taau-fallback" : "off") : "off");
+  telemetryBridge.set("webGpuCdiNdlssStyle", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssStyle : "enhanced");
   telemetryBridge.set("webGpuCdiNdlssTier", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssBudget.tier : "OFF");
   telemetryBridge.set("webGpuCdiNdlssDrs", nativeActive && nativePostPipeline?.cdiNdlssDrsEnabled ? "on" : "off");
-  telemetryBridge.set("webGpuCdiNdlssFg", epicActive && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssFg", (epicActive || (nativeActive && isHighWebGpu)) && nativePostPipeline?.cdiNdlssFgEnabled ? "on" : "off");
+  telemetryBridge.set("webGpuCdiNdlssFgMode", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgMode : "off");
+  telemetryBridge.set("webGpuCdiNdlssFgBackend", nativeActive && nativePostPipeline ? nativePostPipeline.cdiNdlssFgBackend : "off");
   telemetryBridge.set("webGpuCdiNdlssFgCuts", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgCuts) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgRealFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgRealFrames) : "0");
   telemetryBridge.set("webGpuCdiNdlssFgGenFrames", nativeActive && nativePostPipeline ? String(nativePostPipeline.cdiNdlssFgGenFrames) : "0");
@@ -13639,17 +13776,17 @@ function tick(now: number) {
       if (rTimer) {
         try { rTimer.begin(); } catch { /* ignore */ }
       }
-      const stepIsReal = activeCdiNdlssFgEnabled ? fgStepIsReal : true;
+      const stepIsReal = activeCdiNdlssFgEnabled ? fgSubFrameIdx === 0 : true;
       const fgTimer = activeCdiNdlssFgEnabled ? (webGpuProfiler?.createPassTimer("ndlssFg") ?? null) : null;
       const srTimer = nativePostPipeline.upscalerMode === "cdi-ndlss"
         ? (webGpuProfiler?.createPassTimer("ndlssSr") ?? null)
         : null;
-      void nativePostPipeline.renderFrameAsync(stepIsReal, fgTimer, srTimer)
+      void nativePostPipeline.renderFrameAsync(stepIsReal, fgTimer, srTimer, activeCdiNdlssFgEnabled ? fgSubFrameIdx : 0)
         .then((frameInfo) => {
           if (activeCdiNdlssFgEnabled) {
-            fgStepIsReal = !fgStepIsReal;
+            fgSubFrameIdx = frameInfo.nextSubFrameIdx ?? 0;
           } else {
-            fgStepIsReal = true;
+            fgSubFrameIdx = 0;
           }
           if (rTimer) {
             void rTimer.end().then((res) => {
@@ -13691,6 +13828,8 @@ function tick(now: number) {
               cdiNdlssSrWeights: nativePostPipeline!.cdiNdlssSrWeightsSource,
               cdiNdlssDrsEnabled: nativePostPipeline!.cdiNdlssDrsEnabled,
               cdiNdlssFgEnabled: nativePostPipeline!.cdiNdlssFgEnabled,
+              cdiNdlssFgMode: nativePostPipeline!.cdiNdlssFgMode,
+              cdiNdlssVersion: nativePostPipeline!.cdiNdlssVersion,
               cdiNdlssFgRealFrames: nativePostPipeline!.cdiNdlssFgRealFrames,
               cdiNdlssFgGenFrames: nativePostPipeline!.cdiNdlssFgGenFrames,
               cdiNdlssFgCuts: nativePostPipeline!.cdiNdlssFgCuts,
@@ -13723,7 +13862,10 @@ function tick(now: number) {
               onToggleCine: () => applyEpicCinematography(!nativePostPipeline!.epicCinematographyEnabled),
               onToggleGodrays3d: () => applyGodrays3dEnabled(!nativePostPipeline!.godrays3dEnabled),
               onToggleSsrMode: () => applyStochasticSsrEnabled(!nativePostPipeline!.stochasticSsrEnabled),
-              onToggleCdiNdlssFg: () => applyCdiNdlssFgEnabled(!activeCdiNdlssFgEnabled),
+              onToggleCdiNdlssFg: () => {
+                const cycle: Record<CdiNdlssFgMode, CdiNdlssFgMode> = { off: "2x", "2x": "3x", "3x": "4x", "4x": "off" };
+                applyCdiNdlssFgMode(cycle[activeCdiNdlssFgMode]);
+              },
               onToggleSsgi: () => applySsgiEnabled(!nativePostPipeline!.ssgiEnabled),
               onToggleTileShadow: () => applyTileShadowEnabled(!Boolean(tileShadowController?.enabled)),
               onToggleWaterRefl: () => applyWaterReflEnabled(!ocean.getPlanarReflectionsEnabled()),

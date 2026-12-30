@@ -551,6 +551,12 @@ export function updateVlsRuntime(deps: VlsRuntimeDependencies): void {
       }
     }
   }
+  const vlsSyncs = new Set<() => void>();
+  for (const cell of deps.cells) {
+    const syncFn = cell.lid.userData?.vlsWellSync;
+    if (typeof syncFn === "function") vlsSyncs.add(syncFn as () => void);
+  }
+  for (const syncFn of vlsSyncs) syncFn();
   deps.report?.({
     readyMr: deps.cells.filter((cell) => cell.loadout === "SM-2MR" && cell.phase === "ready").length,
     readyEr: deps.cells.filter((cell) => cell.loadout === "SM-2ER" && cell.phase === "ready").length,
@@ -575,11 +581,15 @@ export function resetVlsRuntime(
     banks[name].damageCenters.length = 0;
     banks[name].trappedRounds = 0;
   }
+  const vlsSyncs = new Set<() => void>();
   for (const cell of cells) {
     cell.pending = null;
     cell.phase = "ready";
     cell.closeTo = "ready";
     cell.phaseSince = 0;
     cell.lid.rotation.z = 0;
+    const syncFn = cell.lid.userData?.vlsWellSync;
+    if (typeof syncFn === "function") vlsSyncs.add(syncFn as () => void);
   }
+  for (const syncFn of vlsSyncs) syncFn();
 }

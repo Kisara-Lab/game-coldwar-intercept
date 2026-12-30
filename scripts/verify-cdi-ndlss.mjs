@@ -42,9 +42,16 @@ const readTelemetry = (page) =>
       internalRes: ds.webGpuUltraInternalRes ?? "",
       outputRes: ds.webGpuUltraOutputRes ?? "",
       cdiNdlss: ds.webGpuCdiNdlss ?? "",
+      cdiNdlssVer: ds.webGpuCdiNdlssVer ?? "",
+      cdiNdlssParams: Number(ds.webGpuCdiNdlssParams ?? "0"),
       cdiNdlssWeights: ds.webGpuCdiNdlssWeights ?? "",
+      cdiNdlssRr: ds.webGpuCdiNdlssRr ?? "",
+      cdiNdlssTaau: ds.webGpuCdiNdlssTaau ?? "",
+      cdiNdlssStyle: ds.webGpuCdiNdlssStyle ?? "",
       cdiNdlssDrs: ds.webGpuCdiNdlssDrs ?? "",
       cdiNdlssFg: ds.webGpuCdiNdlssFg ?? "",
+      cdiNdlssFgBackend: ds.webGpuCdiNdlssFgBackend ?? "",
+      cdiNdlssFgMode: ds.webGpuCdiNdlssFgMode ?? "",
       cdiNdlssFgCuts: Number(ds.webGpuCdiNdlssFgCuts ?? "0"),
       cdiNdlssFgReal: Number(ds.webGpuCdiNdlssFgRealFrames ?? "0"),
       cdiNdlssFgGen: Number(ds.webGpuCdiNdlssFgGenFrames ?? "0"),
@@ -134,10 +141,14 @@ try {
   report.telemetry.srBalanced = srTel;
   const sr062B64 = await grabCanvasB64(page);
 
-  // 3. Test CDI-nDLSS PERFORMANCE (0.54x) & AUTO DRS
+  // 3. Test CDI-nDLSS PERFORMANCE (0.54x), EXTREME (0.33x) & AUTO DRS
   await selectPreset(page, "cdi-ndlss-performance");
   await waitFrames(page, 6);
   report.telemetry.srPerformance = await readTelemetry(page);
+
+  await selectPreset(page, "cdi-ndlss-extreme");
+  await waitFrames(page, 6);
+  report.telemetry.srExtreme = await readTelemetry(page);
 
   await selectPreset(page, "cdi-ndlss-auto");
   await waitFrames(page, 6);
@@ -328,6 +339,32 @@ try {
     Buffer.from(tripletDataUrl.split(",")[1], "base64"),
   );
 
+  // 7. Test MFG 3x & 4x cadence + High-WebGPU base
+  await page.evaluate(() => window.__setCdiNdlssFgMode?.("3x"));
+  await waitFrames(page, 10);
+  report.telemetry.mfg3x = await readTelemetry(page);
+
+  await page.evaluate(() => window.__setCdiNdlssFgMode?.("4x"));
+  await waitFrames(page, 12);
+  report.telemetry.mfg4x = await readTelemetry(page);
+
+  await page.goto(`${new URL(base).origin}/?tier=high-quality&upscaler=cdi-ndlss&scale=0.62&ndlssFg=2x&timeOfDayHour=14.0&timeFlowRate=0`, {
+    waitUntil: "domcontentloaded",
+    timeout: 30_000,
+  });
+  await page.waitForFunction(() => document.querySelector("#scene")?.dataset.webGpuHighBase === "active", null, { timeout: 60_000 });
+  await waitFrames(page, 10);
+  report.telemetry.highWebGpu = await page.evaluate(() => {
+    const ds = document.querySelector("#scene")?.dataset ?? {};
+    return {
+      highBase: ds.webGpuHighBase ?? "",
+      backend: ds.webGpuUltraBackend ?? "",
+      cdiNdlssVer: ds.webGpuCdiNdlssVer ?? "",
+      cdiNdlssWeights: ds.webGpuCdiNdlssWeights ?? "",
+      fgMode: ds.webGpuCdiNdlssFgMode ?? "",
+    };
+  });
+
   await page.close();
 } finally {
   await browser.close();
@@ -339,11 +376,21 @@ report.passed =
   consoleErrors.length === 0 &&
   pageErrors.length === 0 &&
   report.telemetry.srBalanced?.cdiNdlss === "active" &&
+  report.telemetry.srBalanced?.cdiNdlssVer === "v2" &&
+  report.telemetry.srBalanced?.cdiNdlssParams === 4896 &&
   report.telemetry.srBalanced?.cdiNdlssWeights === "trained-f16-bin" &&
+  report.telemetry.srBalanced?.cdiNdlssRr === "on" &&
+  report.telemetry.srBalanced?.cdiNdlssTaau === "neural" &&
+  report.telemetry.srExtreme?.upscaler === "cdi-ndlss" &&
+  report.telemetry.srExtreme?.scale === "0.33" &&
   report.telemetry.srAutoDrs?.cdiNdlssDrs === "on" &&
   report.telemetry.fgAfterCut?.cdiNdlssFg === "on" &&
+  report.telemetry.fgAfterCut?.cdiNdlssFgBackend === "neural-nfg1" &&
   report.telemetry.fgAfterCut?.cdiNdlssFgReal > 0 &&
   report.telemetry.fgAfterCut?.cdiNdlssFgGen > 0 &&
+  report.telemetry.mfg3x?.cdiNdlssFgMode === "3x" &&
+  report.telemetry.mfg4x?.cdiNdlssFgMode === "4x" &&
+  report.telemetry.highWebGpu?.highBase === "active" &&
   report.checks.fgCutGuardTriggered;
 
 fs.writeFileSync(path.join(outDir, "cdi-ndlss-report.json"), JSON.stringify(report, null, 2));

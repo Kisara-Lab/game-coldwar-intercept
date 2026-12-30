@@ -51,9 +51,11 @@ export interface WebGpuProfiler {
     cdiNdlssSrWeights?: string;
     cdiNdlssDrsEnabled?: boolean;
     cdiNdlssFgEnabled?: boolean;
+    cdiNdlssFgMode?: "off" | "2x" | "3x" | "4x";
     cdiNdlssFgRealFrames?: number;
     cdiNdlssFgGenFrames?: number;
     cdiNdlssFgCuts?: number;
+    cdiNdlssVersion?: "v1" | "v2" | "none";
     ssgiEnabled: boolean;
     ssgiSupported: boolean;
     tileShadowEnabled: boolean;
@@ -181,7 +183,8 @@ export function createWebGpuProfiler(
             if (pair === LABEL_PAIR.froxel) snapshot.froxelMs = ema(snapshot.froxelMs, ms);
             else if (pair === LABEL_PAIR.hiz) snapshot.hizMs = ema(snapshot.hizMs, ms);
             else if (pair === LABEL_PAIR.particlesCompact) snapshot.particlesCompactMs = ema(snapshot.particlesCompactMs, ms);
-            else if (pair === 3) snapshot.ndlssSrMs = ema(snapshot.ndlssSrMs, ms);
+            else if (pair === LABEL_PAIR.ndlssSr) snapshot.ndlssSrMs = ema(snapshot.ndlssSrMs, ms);
+            else if (pair === LABEL_PAIR.ndlssFg) snapshot.ndlssFgMs = ema(snapshot.ndlssFgMs, ms);
           }
         }
         snapshot.sampleCount++;
@@ -431,8 +434,9 @@ export function createWebGpuProfiler(
         }
       }
       if (isEpicMode && overlayCdiNdlssFgBtn) {
-        const fgOn = Boolean(meta.cdiNdlssFgEnabled);
-        overlayCdiNdlssFgBtn.textContent = fgOn ? "nFG 2x: ON" : "nFG 2x: OFF";
+        const fgMode = meta.cdiNdlssFgMode ?? (meta.cdiNdlssFgEnabled ? "2x" : "off");
+        const fgOn = fgMode !== "off";
+        overlayCdiNdlssFgBtn.textContent = fgOn ? `MFG ${fgMode.toUpperCase()}` : "MFG: OFF";
         overlayCdiNdlssFgBtn.style.background = fgOn ? "#115e46" : "#0c2235";
         overlayCdiNdlssFgBtn.style.borderColor = fgOn ? "#6effc4" : "rgba(110,255,196,0.35)";
         overlayCdiNdlssFgBtn.style.color = fgOn ? "#eafff5" : "#9cc0d6";
@@ -494,11 +498,14 @@ export function createWebGpuProfiler(
         const physicsLine = isEpicMode
           ? `OPTICS  : RAY=${meta.godrays3dEnabled ? "3D_SHADOW" : "2D_RADIAL"} | SSR=${meta.stochasticSsrEnabled ? "GGX_DENOISED" : "MIRROR"} | OIT=${meta.oitEnabled ? "ON" : "OFF"}`
           : null;
+        const fgModeLabel = meta.cdiNdlssFgMode ?? (meta.cdiNdlssFgEnabled ? "2x" : "off");
+        const fgMult = fgModeLabel === "4x" ? 4 : fgModeLabel === "3x" ? 3 : fgModeLabel === "2x" ? 2 : 1;
+        const verTag = meta.cdiNdlssVersion && meta.cdiNdlssVersion !== "none" ? meta.cdiNdlssVersion.toUpperCase() : "ON";
         const dlssLine = meta.upscaler === "cdi-ndlss" || meta.cdiNdlssFgEnabled
-          ? `nDLSS   : SR=${meta.upscaler === "cdi-ndlss" ? (meta.cdiNdlssSrWeights ?? "ON") : "OFF"}${meta.cdiNdlssDrsEnabled ? " [DRS]" : ""} | FG=${meta.cdiNdlssFgEnabled ? `2X (${meta.cdiNdlssFgRealFrames ?? 0}R/${meta.cdiNdlssFgGenFrames ?? 0}G c=${meta.cdiNdlssFgCuts ?? 0})` : "OFF"}`
+          ? `nDLSS   : SR=${meta.upscaler === "cdi-ndlss" ? `${verTag} (${meta.cdiNdlssSrWeights ?? "ON"})` : "OFF"}${meta.cdiNdlssDrsEnabled ? " [DRS]" : ""} | MFG=${fgModeLabel !== "off" ? `${fgModeLabel.toUpperCase()} (${meta.cdiNdlssFgRealFrames ?? 0}R/${meta.cdiNdlssFgGenFrames ?? 0}G c=${meta.cdiNdlssFgCuts ?? 0})` : "OFF"}`
           : null;
-        const fpsLabel = meta.cdiNdlssFgEnabled
-          ? `${(snapshot.fps * 0.5).toFixed(1)} -> ${snapshot.fps.toFixed(1)} (2X)`
+        const fpsLabel = fgMult > 1
+          ? `${(snapshot.fps / fgMult).toFixed(1)} -> ${snapshot.fps.toFixed(1)} (${fgMult}X)`
           : snapshot.fps.toFixed(1);
         overlayStatsEl.textContent = [
           `TIER    : ${meta.tierLabel ?? "WEBGPU ULTRA"}`,

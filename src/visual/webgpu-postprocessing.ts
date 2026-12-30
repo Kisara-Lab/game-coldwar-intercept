@@ -57,16 +57,17 @@ import { traa } from "three/addons/tsl/display/TRAANode.js";
 import { taau } from "three/addons/tsl/display/TAAUNode.js";
 import { fsr1 } from "three/addons/tsl/display/FSR1Node.js";
 import { sharpen } from "three/addons/tsl/display/SharpenNode.js";
-import type { UpscalerMode } from "../ui/settings";
+import type { CdiNdlssFgMode, CdiNdlssStyle, UpscalerMode } from "../ui/settings";
 import type { NativeWebGpuUltraResources } from "./webgpu-ultra";
 import type { GpuTimestampPassHook } from "./webgpu-profiler";
 import type { WebGpuCdiNdlssSrRuntime } from "./webgpu-cdi-ndlss-sr";
+import type { WebGpuCdiNdlss2Runtime } from "./webgpu-cdi-ndlss2";
 import type { WebGpuCdiNdlssFgRuntime } from "./webgpu-cdi-ndlss-fg";
 
 export const OPAQUE_HULL_LAYER = 1;
 
 export interface CdiNcdiNdlssBudget {
-  readonly tier: "NATIVE" | "QUALITY" | "BALANCED" | "PERFORMANCE" | "ULTRA_PERF";
+  readonly tier: "NATIVE" | "QUALITY" | "BALANCED" | "PERFORMANCE" | "ULTRA_PERF" | "EXTREME";
   readonly ssgiScale: number;
   readonly ssgiSlices: number;
   readonly ssgiSteps: number;
@@ -145,6 +146,21 @@ export function resolveCdiNcdiNdlssBudget(
       shadowInterval: 3,
     };
   }
+  if (scale < 0.40) {
+    return {
+      tier: "EXTREME",
+      ssgiScale: isEpic ? 0.35 : 0.25,
+      ssgiSlices: isEpic ? 2 : 1,
+      ssgiSteps: 4,
+      ssrScale: isEpic ? 0.35 : 0.28,
+      denoiseScale: 0.4,
+      godraysScale: 0.28,
+      godraysSteps: 16,
+      planarScale: 0.32,
+      planarInterval: 4,
+      shadowInterval: 4,
+    };
+  }
   return {
     tier: "ULTRA_PERF",
     ssgiScale: isEpic ? 0.35 : 0.3,
@@ -185,9 +201,44 @@ export interface NativeWebGpuPostPipeline {
   readonly godrays3dEnabled: boolean;
   readonly multiBounceSsgiEnabled: boolean;
   readonly cdiNdlssSrAvailable: boolean;
+  readonly cdiNdlssVersion: "v1" | "v2" | "none";
   readonly cdiNdlssSrWeightsSource: string;
+  readonly cdiNdlssParamCount: number;
+  readonly cdiNdlssRrActive: boolean;
+  readonly cdiNdlssNeuralTaauActive: boolean;
+  readonly cdiNdlssStyle: CdiNdlssStyle;
+  captureAlignedDatasetFrame?(): Promise<{
+    width: number;
+    height: number;
+    near: number;
+    far: number;
+    rgbB64: string;
+    depthB64: string;
+    normalB64: string;
+    mrB64: string;
+    revB64: string;
+    rawGiB64?: string;
+    rawGiFmt?: string;
+    rawGiW?: number;
+    rawGiH?: number;
+    rawAoB64?: string;
+    rawAoW?: number;
+    rawAoH?: number;
+    rawSsrB64?: string;
+    rawSsrW?: number;
+    rawSsrH?: number;
+    albedoB64?: string;
+    albedoW?: number;
+    albedoH?: number;
+    velB64?: string;
+    velW?: number;
+    velH?: number;
+    srOutB64?: string;
+  } | null>;
   readonly cdiNdlssDrsEnabled: boolean;
   readonly cdiNdlssFgEnabled: boolean;
+  readonly cdiNdlssFgMode: CdiNdlssFgMode;
+  readonly cdiNdlssFgBackend: "neural-nfg1" | "classic" | "off";
   readonly cdiNdlssFgRealFrames: number;
   readonly cdiNdlssFgGenFrames: number;
   readonly cdiNdlssFgCuts: number;
@@ -206,6 +257,8 @@ export interface NativeWebGpuPostPipeline {
   setGodrays3dEnabled(enabled: boolean): void;
   setCdiNdlssDrsEnabled(enabled: boolean): void;
   setCdiNdlssFgEnabled(enabled: boolean): void;
+  setCdiNdlssFgMode(mode: CdiNdlssFgMode): void;
+  setCdiNdlssStyle(style: CdiNdlssStyle): void;
   setTaauNoRcas(disabled: boolean): void;
   notifySceneCut(): void;
   stepSmartDrs(frameMs: number, nowMs: number): boolean;
@@ -220,7 +273,8 @@ export interface NativeWebGpuPostPipeline {
     isRealStep: boolean,
     fgPassTimer?: GpuTimestampPassHook | null,
     srPassTimer?: GpuTimestampPassHook | null,
-  ): Promise<{ didRenderReal: boolean; usedFgInterpolation: boolean }>;
+    subFrameIdx?: number,
+  ): Promise<{ didRenderReal: boolean; usedFgInterpolation: boolean; nextSubFrameIdx?: number }>;
   dispose(): void;
 }
 
@@ -372,10 +426,10 @@ export function resolveInitialUpscaler(
   const rawScale = Number(params.get("scale"));
   const defaultScale = mode === "traa" ? 1.0 : settingsScale;
   const scale = Number.isFinite(rawScale)
-    ? THREE.MathUtils.clamp(rawScale, 0.45, maxScale)
+    ? THREE.MathUtils.clamp(rawScale, 0.33, maxScale)
     : mode === "traa"
       ? 1.0
-      : THREE.MathUtils.clamp(defaultScale, 0.45, maxScale);
+      : THREE.MathUtils.clamp(defaultScale, 0.33, maxScale);
   return { mode, scale };
 }
 
@@ -387,13 +441,27 @@ export function resolveInitialCdiNdlssDrs(settingsEnabled: boolean): boolean {
   return settingsEnabled;
 }
 
-export function resolveInitialCdiNdlssFg(settingsEnabled: boolean, isEpic: boolean): boolean {
-  if (!isEpic) return false;
+export function resolveInitialCdiNdlssFgMode(settingsMode: CdiNdlssFgMode, allowFg: boolean): CdiNdlssFgMode {
+  if (!allowFg) return "off";
   const params = new URLSearchParams(location.search);
-  const flag = (params.get("ndlssFg") ?? params.get("cdiNdlssFg"));
-  if (flag === "off" || flag === "0" || flag === "false") return false;
-  if (flag === "on" || flag === "1" || flag === "true") return true;
-  return settingsEnabled;
+  const flag = (params.get("ndlssFg") ?? params.get("cdiNdlssFg"))?.toLowerCase();
+  if (flag === "off" || flag === "0" || flag === "false") return "off";
+  if (flag === "4x" || flag === "4") return "4x";
+  if (flag === "3x" || flag === "3") return "3x";
+  if (flag === "2x" || flag === "2" || flag === "on" || flag === "1" || flag === "true") return "2x";
+  return settingsMode;
+}
+
+export function resolveInitialCdiNdlssFg(settingsEnabled: boolean, allowFg: boolean): boolean {
+  return resolveInitialCdiNdlssFgMode(settingsEnabled ? "2x" : "off", allowFg) !== "off";
+}
+
+export function resolveInitialCdiNdlssStyle(settingsStyle: CdiNdlssStyle): CdiNdlssStyle {
+  const params = new URLSearchParams(location.search);
+  const flag = params.get("ndlssStyle")?.toLowerCase();
+  if (flag === "neutral") return "neutral";
+  if (flag === "enhanced") return "enhanced";
+  return settingsStyle;
 }
 
 export function resolveInitialEpicCinematography(
@@ -431,12 +499,17 @@ export function createNativeWebGpuPostPipeline(
   options?: {
     godraySun?: THREE.DirectionalLight | null;
     cdiNdlssSr?: WebGpuCdiNdlssSrRuntime | null;
+    cdiNdlss2?: WebGpuCdiNdlss2Runtime | null;
     cdiNdlssFg?: WebGpuCdiNdlssFgRuntime | null;
     initialCdiNdlssDrs?: boolean;
     initialCdiNdlssFg?: boolean;
+    initialCdiNdlssFgMode?: CdiNdlssFgMode;
+    initialCdiNdlssStyle?: CdiNdlssStyle;
   },
 ): NativeWebGpuPostPipeline {
   const isEpic = resources.preset === "epic";
+  const isHighBase = resources.preset === "high";
+  const fgSupported = isEpic || isHighBase;
   const params = new URLSearchParams(location.search);
   const maxTextureDim = Number(
     (renderer.backend as unknown as { device?: { limits?: { maxTextureDimension2D?: number } } })
@@ -444,24 +517,51 @@ export function createNativeWebGpuPostPipeline(
   );
   const godraySun = options?.godraySun ?? null;
   const cdiNdlssSr = options?.cdiNdlssSr ?? null;
+  const cdiNdlss2 = options?.cdiNdlss2 ?? null;
+  const activeSrVersion: "v1" | "v2" | "none" = cdiNdlss2 ? "v2" : cdiNdlssSr ? "v1" : "none";
+  const activeSrAny = cdiNdlss2 ?? cdiNdlssSr;
   const cdiNdlssFg = options?.cdiNdlssFg ?? null;
   let cdiNdlssDrsEnabled = Boolean(options?.initialCdiNdlssDrs);
-  let cdiNdlssFgEnabled = isEpic && Boolean(cdiNdlssFg) && Boolean(options?.initialCdiNdlssFg);
+  let cdiNdlssFgMode: CdiNdlssFgMode = fgSupported && Boolean(cdiNdlssFg)
+    ? (options?.initialCdiNdlssFgMode ?? (options?.initialCdiNdlssFg ? "2x" : "off"))
+    : "off";
+  let cdiNdlssFgEnabled = cdiNdlssFgMode !== "off";
+  const rrBypass = params.get("rrBypass") === "1";
+  const taauFallback = params.get("taauFallback") === "1";
+  let cdiNdlssStyle: CdiNdlssStyle = options?.initialCdiNdlssStyle ?? "enhanced";
+  let rrPendingCut = true;
+  let jitterIdx = 0;
+  const halton = (index: number, base: number): number => {
+    let f = 1;
+    let r = 0;
+    let i = index;
+    while (i > 0) {
+      f /= base;
+      r += f * (i % base);
+      i = Math.floor(i / base);
+    }
+    return r;
+  };
+  const nextHaltonJitter = (): [number, number] => {
+    jitterIdx = (jitterIdx + 1) % 16;
+    const idx = jitterIdx + 1;
+    return [(halton(idx, 2) - 0.5) * 0.75, (halton(idx, 3) - 0.5) * 0.75];
+  };
   const oitEnabled = isEpic && params.get("oit") !== "off";
   const ssrFlag = params.get("ssr");
   const ssrEnabled = ssrFlag === "off"
     ? false
-    : isEpic || ssrFlag === "on" || params.get("hizConsumers") === "ssr";
+    : isEpic || isHighBase || ssrFlag === "on" || params.get("hizConsumers") === "ssr";
   let stochasticSsrEnabled = isEpic && ssrEnabled && params.get("stochasticSsr") !== "off";
   let godrays3dEnabled = isEpic && Boolean(godraySun) && params.get("godrays3d") !== "off";
   const multiBounceSsgiEnabled = isEpic;
-  const hizEffectsEnabled = params.get("hizEffects") !== "off";
+  const hizEffectsEnabled = !isHighBase && params.get("hizEffects") !== "off";
   const hizDebug = params.get("hizDebug") ?? "off";
   const hizConsumerMode = params.get("hizConsumers") ?? "both";
   const hizUseAo = hizEffectsEnabled && hizConsumerMode !== "contact";
   const hizUseContact = hizEffectsEnabled && hizConsumerMode !== "ao";
   const ultraAtmosphereMode = params.get("ultraAtmosphere") ?? "both";
-  const froxelEnabled = ultraAtmosphereMode !== "none" && ultraAtmosphereMode !== "scatter";
+  const froxelEnabled = !isHighBase && ultraAtmosphereMode !== "none" && ultraAtmosphereMode !== "scatter";
 
   let epicCineEnabled = isEpic && initialEpicCine;
   const rawSsgiScale = Number(params.get("ssgiScale"));
@@ -471,7 +571,9 @@ export function createNativeWebGpuPostPipeline(
       ? THREE.MathUtils.clamp(rawSsgiScale, 0.35, 1.0)
       : isEpic
         ? (epicCineEnabled ? 1.0 : 0.75)
-        : 0.5;
+        : isHighBase
+          ? 0.35
+          : 0.5;
   let ssgiScale = resolveSsgiScale();
   const rawSsgiGi = Number(params.get("ssgiGi"));
   const ssgiGiIntensity = Number.isFinite(rawSsgiGi) ? THREE.MathUtils.clamp(rawSsgiGi, 0.0, 20.0) : 6.5;
@@ -506,9 +608,9 @@ export function createNativeWebGpuPostPipeline(
     }
     const tierCap = isEpic ? 2.0 : 1.0;
     const hwCap = Math.floor((maxTextureDim / Math.max(1, outW, outH)) * 100) / 100;
-    const maxAllowedScale = Math.max(0.45, Math.min(tierCap, hwCap));
-    const reqClamped = THREE.MathUtils.clamp(requested, 0.45, tierCap);
-    const effectiveScale = THREE.MathUtils.clamp(reqClamped, 0.45, maxAllowedScale);
+    const maxAllowedScale = Math.max(0.33, Math.min(tierCap, hwCap));
+    const reqClamped = THREE.MathUtils.clamp(requested, 0.33, tierCap);
+    const effectiveScale = THREE.MathUtils.clamp(reqClamped, 0.33, maxAllowedScale);
     const internalWidth = Math.max(1, Math.round(outW * effectiveScale));
     const internalHeight = Math.max(1, Math.round(outH * effectiveScale));
     return {
@@ -561,7 +663,7 @@ export function createNativeWebGpuPostPipeline(
 
   // 2. Full-res opaque hull-only pass (Layer 1) for clean GTAO, SSGI/SSR denoise guides, metalRough MRT & Hi-Z depth
   const opaquePass = pass(scene, camera);
-  if (isEpic) {
+  if (isEpic || isHighBase) {
     // Reuse slot 0 ("output") for metalRough so total = 4 x RGBA16Float = 32 B/sample (WebGPU core limit).
     // Channel order matches Three.js RecurrentDenoiseNode: .r = roughness, .g = metalness.
     opaquePass.setMRT(mrt({
@@ -594,8 +696,13 @@ export function createNativeWebGpuPostPipeline(
   const opaqueVelocityTex = opaquePass.getTextureNode("velocity");
   const opaqueNormalTex = opaquePass.getTextureNode("normal");
   const opaqueDiffuseTex = opaquePass.getTextureNode("diffuseColor");
-  const opaqueMetalRoughTex = isEpic ? opaquePass.getTextureNode("output") : null;
-  const opaqueNormalSample = sample((uvNode: any) => opaqueNormalTex.sample(uvNode).rgb.normalize());
+  const opaqueMetalRoughTex = (isEpic || isHighBase) ? opaquePass.getTextureNode("output") : null;
+  const safeNormalizeNormal = (v: any) => {
+    const n = v.rgb;
+    const len = n.length();
+    return len.greaterThan(1e-4).select(n.div(max(len, float(1e-4))), vec3(0.0, 0.0, 1.0));
+  };
+  const opaqueNormalSample: any = sample((uvNode: any) => safeNormalizeNormal(opaqueNormalTex.sample(uvNode)));
 
   const gtaoPass = ao(
     opaqueDepthTex,
@@ -610,65 +717,68 @@ export function createNativeWebGpuPostPipeline(
   const boundedAo = gtaoPass.getTextureNode().mul(0.32).add(0.68);
 
   // 2b. Half-res SSGI (full-scene depth/normal marching) + full-res hull-only TemporalReproject & RecurrentDenoise
+  // High-WebGPU gets a lightweight raw 0.25x 1x4 probe (NO TemporalReproject/RecurrentDenoise) to feed CDI-nDLSS 2.2 RR.
   let ssgiPass: ReturnType<typeof ssgi> | null = null;
   let ssgiPacked: ReturnType<typeof rtt> | null = null;
   let ssgiReproject: ReturnType<typeof temporalReproject> | null = null;
   let ssgiDenoise: ReturnType<typeof recurrentDenoise> | null = null;
-  if (ssgiSupported) {
+  if (ssgiSupported && (isEpic || !isHighBase || Boolean(cdiNdlss2))) {
     ssgiPass = ssgi(colorTex, depthTex, sceneNormalTex, camera);
-    ssgiPass.resolutionScale = ssgiScale;
-    ssgiPass.sliceCount.value = isEpic ? 4 : 2;
-    ssgiPass.stepCount.value = isEpic ? 16 : 8;
-    ssgiPass.useTemporalFiltering = true;
-    ssgiPass.radius.value = isEpic ? 22 : 18;
+    ssgiPass.resolutionScale = isHighBase ? 0.25 : ssgiScale;
+    ssgiPass.sliceCount.value = isEpic ? 4 : isHighBase ? 1 : 2;
+    ssgiPass.stepCount.value = isEpic ? 16 : isHighBase ? 4 : 8;
+    ssgiPass.useTemporalFiltering = !isHighBase;
+    ssgiPass.radius.value = isEpic ? 22 : isHighBase ? 16 : 18;
     ssgiPass.thickness.value = 1.8;
     ssgiPass.useScreenSpaceSampling.value = true;
     ssgiPass.backfaceLighting.value = 0.2;
     ssgiPass.aoIntensity.value = 1.15;
     ssgiPass.giIntensity.value = ssgiGiIntensity;
 
-    ssgiPacked = rtt(
-      vec4(ssgiPass.getGINode().rgb, ssgiPass.getAONode().r),
-      null,
-      null,
-      { resolutionScale: ssgiScale },
-    );
+    if (!isHighBase) {
+      ssgiPacked = rtt(
+        vec4(ssgiPass.getGINode().rgb, ssgiPass.getAONode().r),
+        null,
+        null,
+        { resolutionScale: ssgiScale },
+      );
 
-    ssgiReproject = temporalReproject(
-      ssgiPacked,
-      opaqueDepthTex,
-      opaqueNormalTex,
-      opaqueVelocityTex,
-      camera,
-      {
-        mode: "diffuse",
-        accumulate: false,
-        // normalView MRT stores signed view-space normals (not [0,1]-packed), so normalize directly.
-        normalDecode: (v: any) => v.rgb.normalize(),
-      },
-    );
-    ssgiReproject.maxFrames.value = 16;
-    ssgiReproject.flickerSuppression.value = 1.0;
+      ssgiReproject = temporalReproject(
+        ssgiPacked,
+        opaqueDepthTex,
+        opaqueNormalTex,
+        opaqueVelocityTex,
+        camera,
+        {
+          mode: "diffuse",
+          accumulate: false,
+          // normalView MRT stores signed view-space normals (not [0,1]-packed); guard zero-cleared sky/ocean texels against NaN.
+          normalDecode: (v: any) => safeNormalizeNormal(v),
+        },
+      );
+      ssgiReproject.maxFrames.value = 16;
+      ssgiReproject.flickerSuppression.value = 1.0;
 
-    ssgiDenoise = recurrentDenoise(
-      (ssgiReproject as any).getTextureNode(),
-      camera,
-      {
-        mode: "diffuse",
-        accumulate: true,
-        depth: opaqueDepthTex,
-        normal: opaqueNormalSample,
-        diffuse: opaqueDiffuseTex,
-        raw: ssgiPacked,
-      },
-    );
-    ssgiDenoise.alphaSource = "ao";
-    ssgiDenoise.radius.value = isEpic ? 3.5 : 4.5;
-    ssgiDenoise.strength.value = 0.25;
-    ssgiDenoise.maxFrames.value = 16;
-    ssgiDenoise.flickerSuppression.value = 1.0;
-    ssgiDenoise.adaptiveTrust.value = 0.5;
-    ssgiReproject.setHistoryTexture(ssgiDenoise);
+      ssgiDenoise = recurrentDenoise(
+        (ssgiReproject as any).getTextureNode(),
+        camera,
+        {
+          mode: "diffuse",
+          accumulate: true,
+          depth: opaqueDepthTex,
+          normal: opaqueNormalSample,
+          diffuse: opaqueDiffuseTex,
+          raw: ssgiPacked,
+        },
+      );
+      ssgiDenoise.alphaSource = "ao";
+      ssgiDenoise.radius.value = isEpic ? 3.5 : 4.5;
+      ssgiDenoise.strength.value = 0.25;
+      ssgiDenoise.maxFrames.value = 16;
+      ssgiDenoise.flickerSuppression.value = 1.0;
+      ssgiDenoise.adaptiveTrust.value = 0.5;
+      ssgiReproject.setHistoryTexture(ssgiDenoise);
+    }
   }
 
   // 3. Zero-readback Hi-Z AO / contact shadows
@@ -691,7 +801,8 @@ export function createNativeWebGpuPostPipeline(
         const sUv = uv.add(vec2(Math.cos(angle), Math.sin(angle)).mul(texel).mul(radius));
         const sampleMinDist = hizTexNode.sample(sUv).level(float(mip)).r;
         const delta = centerDist.sub(sampleMinDist);
-        const occl = smoothstep(0.08, 0.9, delta).mul(float(1.0).sub(smoothstep(5.0, 14.0, delta)));
+        const bgGuard = float(1.0).sub(smoothstep(camera.far * 0.85, camera.far * 0.96, sampleMinDist));
+        const occl = smoothstep(0.08, 0.9, delta).mul(float(1.0).sub(smoothstep(5.0, 10.0, delta))).mul(bgGuard);
         aoAccum.addAssign(occl);
       }
       aoAccum.divAssign(6.0);
@@ -705,7 +816,8 @@ export function createNativeWebGpuPostPipeline(
         const sUv = uv.add(uSunScreenDir.mul(texel).mul(travel));
         const sampleMinDist = hizTexNode.sample(sUv).level(float(mip)).r;
         const delta = centerDist.sub(sampleMinDist);
-        const hit = smoothstep(0.06, 0.6, delta).mul(float(1.0).sub(smoothstep(4.0, 11.0, delta)));
+        const bgGuard = float(1.0).sub(smoothstep(camera.far * 0.85, camera.far * 0.96, sampleMinDist));
+        const hit = smoothstep(0.06, 0.6, delta).mul(float(1.0).sub(smoothstep(4.0, 9.0, delta))).mul(bgGuard);
         contactAccum.assign(max(contactAccum, hit.mul(Math.exp(-i * 0.16))));
       }
     }
@@ -733,15 +845,15 @@ export function createNativeWebGpuPostPipeline(
       )
     : null;
   if (ssrNode) {
-    ssrNode.resolutionScale = isEpic ? (epicCineEnabled ? 1.0 : 0.75) : 0.5;
-    ssrNode.maxDistance.value = isEpic ? 64 : 48;
+    ssrNode.resolutionScale = isEpic ? (epicCineEnabled ? 1.0 : 0.75) : isHighBase ? 0.35 : 0.5;
+    ssrNode.maxDistance.value = isEpic ? 64 : isHighBase ? 36 : 48;
     ssrNode.thickness.value = 0.6;
   }
 
   let stochasticSsrNode: ReturnType<typeof ssr> | null = null;
   let ssrReproject: ReturnType<typeof temporalReproject> | null = null;
   let ssrDenoise: ReturnType<typeof recurrentDenoise> | null = null;
-  if (isEpic && ssrEnabled && opaqueMetalRoughTex) {
+  if ((isEpic || (isHighBase && Boolean(cdiNdlss2))) && ssrEnabled && opaqueMetalRoughTex) {
     stochasticSsrNode = ssr(
       colorTex,
       opaqueDepthTex,
@@ -750,48 +862,50 @@ export function createNativeWebGpuPostPipeline(
         camera,
         stochastic: true,
         roughnessNode: opaqueMetalRoughTex.r,
-        binaryRefine: true,
+        binaryRefine: isEpic,
       },
     );
-    stochasticSsrNode.resolutionScale = epicCineEnabled ? 1.0 : 0.75;
-    stochasticSsrNode.maxDistance.value = 68;
+    stochasticSsrNode.resolutionScale = isHighBase ? 0.35 : epicCineEnabled ? 1.0 : 0.75;
+    stochasticSsrNode.maxDistance.value = isHighBase ? 42 : 68;
     stochasticSsrNode.thickness.value = 0.65;
 
-    ssrReproject = temporalReproject(
-      stochasticSsrNode.getTextureNode(),
-      opaqueDepthTex,
-      opaqueNormalTex,
-      opaqueVelocityTex,
-      camera,
-      {
-        mode: "specular",
-        hitPointReprojection: true,
-        accumulate: false,
-        normalDecode: (v: any) => v.rgb.normalize(),
-        hitDistance: stochasticSsrNode.getHitDistanceNode(),
-      },
-    );
-    ssrReproject.maxFrames.value = 12;
-    ssrReproject.flickerSuppression.value = 1.0;
+    if (isEpic) {
+      ssrReproject = temporalReproject(
+        stochasticSsrNode.getTextureNode(),
+        opaqueDepthTex,
+        opaqueNormalTex,
+        opaqueVelocityTex,
+        camera,
+        {
+          mode: "specular",
+          hitPointReprojection: true,
+          accumulate: false,
+          normalDecode: (v: any) => safeNormalizeNormal(v),
+          hitDistance: stochasticSsrNode.getHitDistanceNode(),
+        },
+      );
+      ssrReproject.maxFrames.value = 12;
+      ssrReproject.flickerSuppression.value = 1.0;
 
-    ssrDenoise = recurrentDenoise(
-      (ssrReproject as any).getTextureNode(),
-      camera,
-      {
-        mode: "specular",
-        accumulate: true,
-        depth: opaqueDepthTex,
-        normal: opaqueNormalSample,
-        metalRoughness: opaqueMetalRoughTex,
-        hitDistance: stochasticSsrNode.getHitDistanceNode(),
-        raw: stochasticSsrNode.getTextureNode(),
-      },
-    );
-    ssrDenoise.radius.value = 3.5;
-    ssrDenoise.strength.value = 0.35;
-    ssrDenoise.maxFrames.value = 12;
-    ssrDenoise.flickerSuppression.value = 1.0;
-    ssrReproject.setHistoryTexture(ssrDenoise);
+      ssrDenoise = recurrentDenoise(
+        (ssrReproject as any).getTextureNode(),
+        camera,
+        {
+          mode: "specular",
+          accumulate: true,
+          depth: opaqueDepthTex,
+          normal: opaqueNormalSample,
+          metalRoughness: opaqueMetalRoughTex,
+          hitDistance: stochasticSsrNode.getHitDistanceNode(),
+          raw: stochasticSsrNode.getTextureNode(),
+        },
+      );
+      ssrDenoise.radius.value = 3.5;
+      ssrDenoise.strength.value = 0.35;
+      ssrDenoise.maxFrames.value = 12;
+      ssrDenoise.flickerSuppression.value = 1.0;
+      ssrReproject.setHistoryTexture(ssrDenoise);
+    }
   }
 
   // 4b. True 3D shadow-raymarched Godrays (EPIC) using companion unlit shadow-casting directional light
@@ -880,7 +994,7 @@ export function createNativeWebGpuPostPipeline(
   const fsr1ColorNode = (fsr1(colorTex, 0.22, false) as any).getTextureNode();
 
   // Dedicated linear HDR capture target + fullscreen presentation pipeline (single ACES/sRGB) shared by CDI-nDLSS & CDI-nDLSS FG
-  const hasCaptureRuntime = Boolean(cdiNdlssSr || cdiNdlssFg);
+  const hasCaptureRuntime = Boolean(activeSrAny || cdiNdlssFg);
   const fgCaptureRT = hasCaptureRuntime
     ? new RenderTarget(scaleState.outputWidth, scaleState.outputHeight, {
         type: HalfFloatType,
@@ -888,7 +1002,7 @@ export function createNativeWebGpuPostPipeline(
       })
     : null;
   const fgPresentTexNode = hasCaptureRuntime
-    ? texture(cdiNdlssFg ? cdiNdlssFg.frameCurTexture : cdiNdlssSr!.outputTexture)
+    ? texture(cdiNdlssFg ? cdiNdlssFg.frameCurTexture : activeSrAny!.outputTexture)
     : null;
   const fgPresentPipeline = hasCaptureRuntime && fgPresentTexNode ? new PostProcessing(renderer) : null;
   if (fgPresentPipeline && fgPresentTexNode) {
@@ -906,10 +1020,10 @@ export function createNativeWebGpuPostPipeline(
   const syncTaauTuning = (effectiveScale: number) => {
     if (effectiveScale <= 0.78) {
       uTaauSharpness.value = noRcasDebug ? 2.0 : 0.20;
-      taauBaseNode.currentFrameWeight = 0.025;
+      taauBaseNode.currentFrameWeight = 0.22;
     } else if (effectiveScale <= 0.92) {
       uTaauSharpness.value = noRcasDebug ? 2.0 : 0.26;
-      taauBaseNode.currentFrameWeight = 0.035;
+      taauBaseNode.currentFrameWeight = 0.20;
     } else if (effectiveScale <= 1.32) {
       uTaauSharpness.value = noRcasDebug ? 2.0 : 0.48;
       taauBaseNode.currentFrameWeight = 0.08;
@@ -955,23 +1069,49 @@ export function createNativeWebGpuPostPipeline(
     }
 
     // Evaluate upscaler FIRST so TRAA/TAAU claims renderPipelineState.viewOffsetOwner before TemporalReprojectNode.
-    const upscaledColor: any = mode === "cdi-ndlss"
-      ? taauBaseNode.getTextureNode()
-      : mode === "taau"
-        ? taauColorNode
-        : mode === "fsr1"
-          ? fsr1ColorNode
-          : traaColorNode;
+    // When Neural TAAU is active, bypass Three.js TAAUNode completely so post-effects run at internal res!
+    const useNeuralTaauHere = mode === "cdi-ndlss" && Boolean(cdiNdlss2) && !taauFallback;
+    const upscaledColor: any = useNeuralTaauHere
+      ? colorTex
+      : mode === "cdi-ndlss"
+        ? taauBaseNode.getTextureNode()
+        : mode === "taau"
+          ? taauColorNode
+          : mode === "fsr1"
+            ? fsr1ColorNode
+            : traaColorNode;
 
+    const rrActive = mode === "cdi-ndlss" && Boolean(cdiNdlss2) && !rrBypass;
     let shadedBase: any;
-    if (useSsgi && ssgiDenoise) {
+    if (rrActive) {
+      // CDI-nDLSS 2.2 Ray Reconstruction bypasses BOTH TemporalReprojectNode & RecurrentDenoiseNode!
+      // Keep direct lighting clean in shadedBase and emit 1e-7 reachability taps so Three.js updates raw probes.
+      shadedBase = upscaledColor.rgb.mul(hizShading);
+      const tapUv = vec2(0.5, 0.5);
+      let keepAlive: any = float(0.0);
+      if (ssgiPass) {
+        keepAlive = keepAlive.add(ssgiPass.getGINode().sample(tapUv).r).add(ssgiPass.getAONode().sample(tapUv).r);
+      }
+      if (stochasticSsrNode) {
+        keepAlive = keepAlive.add(stochasticSsrNode.getTextureNode().sample(tapUv).r);
+      }
+      keepAlive = keepAlive.add(opaqueDiffuseTex.sample(tapUv).r).add(opaqueVelocityTex.sample(tapUv).r);
+      if (opaqueMetalRoughTex) keepAlive = keepAlive.add(opaqueMetalRoughTex.sample(tapUv).r);
+      shadedBase = shadedBase.add(vec3(keepAlive.mul(1e-7)));
+    } else if (useSsgi && ssgiDenoise) {
       const isHull = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
       const ssgiSample = (ssgiDenoise as any).getTextureNode().sample(screenUV);
+      const ssgiRgbClean = vec3(
+        ssgiSample.r.equal(ssgiSample.r).select(ssgiSample.r, float(0.0)),
+        ssgiSample.g.equal(ssgiSample.g).select(ssgiSample.g, float(0.0)),
+        ssgiSample.b.equal(ssgiSample.b).select(ssgiSample.b, float(0.0)),
+      );
+      const ssgiAoClean = ssgiSample.a.equal(ssgiSample.a).select(ssgiSample.a, float(1.0));
       const aoRange = useEpicCine ? 0.22 : 0.30;
       const aoFloor = useEpicCine ? 0.78 : 0.70;
-      const ssgiAo = mix(float(1.0), clamp(ssgiSample.a, 0.0, 1.0).mul(aoRange).add(aoFloor), isHull);
+      const ssgiAo = mix(float(1.0), clamp(ssgiAoClean, 0.0, 1.0).mul(aoRange).add(aoFloor), isHull);
       const albedo = clamp(opaqueDiffuseTex.sample(screenUV).rgb, 0.0, 1.0);
-      const giIrradiance = min(max(ssgiSample.rgb, vec3(0.0)), vec3(2.0));
+      const giIrradiance = min(max(ssgiRgbClean, vec3(0.0)), vec3(2.0));
       const gi1 = albedo.mul(giIrradiance);
       // Energy-conserving 2-bounce Neumann GI term on EPIC opaque hulls (rho < 1, zero firefly runaway)
       const giBounce = (multiBounceSsgiEnabled
@@ -982,26 +1122,34 @@ export function createNativeWebGpuPostPipeline(
     } else {
       shadedBase = upscaledColor.rgb.mul(boundedAo).mul(hizShading);
     }
-    if (useStochasticSsr && ssrDenoise && opaqueMetalRoughTex) {
-      const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
-      const ssrTex = (ssrDenoise as any).getTextureNode().sample(screenUV);
-      const mr = opaqueMetalRoughTex.sample(screenUV);
-      const hullRoughness = clamp(mr.r, 0.04, 1.0);
-      const hullMetalness = clamp(mr.g, 0.0, 1.0);
-      const smoothness = float(1.0).sub(hullRoughness);
-      // Physical blend: matte haze-gray steel stays clean; wet decks, glass & polished radomes pop
-      const reflWeight = mix(
-        float(0.05),
-        float(0.42),
-        clamp(hullMetalness.mul(0.78).add(smoothness.mul(smoothness).mul(0.48)), 0.0, 1.0),
-      ).mul(useEpicCine ? 0.88 : 1.0);
-      shadedBase = mix(shadedBase, ssrTex.rgb, clamp(ssrTex.a, 0.0, 1.0).mul(reflWeight).mul(isHullSsr));
-    } else if (ssrNode) {
-      const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
-      const ssrTex = ssrNode.getTextureNode();
-      // Mask hull SSR onto opaque hulls only so ocean keeps pure hybrid planar + Sky-View LUT reflection
-      const ssrWeight = isEpic ? (useEpicCine ? 0.16 : 0.28) : 0.42;
-      shadedBase = mix(shadedBase, ssrTex.rgb, ssrTex.a.mul(ssrWeight).mul(isHullSsr));
+    if (!rrActive) {
+      if (useStochasticSsr && ssrDenoise && opaqueMetalRoughTex) {
+        const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
+        const ssrTex = (ssrDenoise as any).getTextureNode().sample(screenUV);
+        const ssrRgbClean = vec3(
+          ssrTex.r.equal(ssrTex.r).select(ssrTex.r, shadedBase.r),
+          ssrTex.g.equal(ssrTex.g).select(ssrTex.g, shadedBase.g),
+          ssrTex.b.equal(ssrTex.b).select(ssrTex.b, shadedBase.b),
+        ).clamp(0.0, 16.0);
+        const ssrAClean = ssrTex.a.equal(ssrTex.a).select(ssrTex.a, float(0.0));
+        const mr = opaqueMetalRoughTex.sample(screenUV);
+        const hullRoughness = clamp(mr.r, 0.04, 1.0);
+        const hullMetalness = clamp(mr.g, 0.0, 1.0);
+        const smoothness = float(1.0).sub(hullRoughness);
+        // Physical blend: matte haze-gray steel stays clean; wet decks, glass & polished radomes pop
+        const reflWeight = mix(
+          float(0.05),
+          float(0.42),
+          clamp(hullMetalness.mul(0.78).add(smoothness.mul(smoothness).mul(0.48)), 0.0, 1.0),
+        ).mul(useEpicCine ? 0.88 : 1.0);
+        shadedBase = mix(shadedBase, ssrRgbClean, clamp(ssrAClean, 0.0, 1.0).mul(reflWeight).mul(isHullSsr));
+      } else if (ssrNode) {
+        const isHullSsr = float(1.0).sub(smoothstep(0.9985, 0.9998, opaqueDepthTex.sample(screenUV).r));
+        const ssrTex = ssrNode.getTextureNode();
+        // Mask hull SSR onto opaque hulls only so ocean keeps pure hybrid planar + Sky-View LUT reflection
+        const ssrWeight = isEpic ? (useEpicCine ? 0.16 : 0.28) : 0.42;
+        shadedBase = mix(shadedBase, ssrTex.rgb, ssrTex.a.mul(ssrWeight).mul(isHullSsr));
+      }
     }
     const atmosphericColor = froxelEnabled
       ? shadedBase.mul(float(1.0).sub(froxelNode.a.mul(0.32))).add(froxelNode.rgb.mul(0.75))
@@ -1159,22 +1307,26 @@ export function createNativeWebGpuPostPipeline(
 
   const applyDlssBudget = (next: CdiNcdiNdlssBudget) => {
     activeBudget = next;
-    ssgiScale = hasExplicitSsgiScale
-      ? THREE.MathUtils.clamp(rawSsgiScale, 0.3, 1.0)
-      : next.ssgiScale;
+    const rrActive = activeMode === "cdi-ndlss" && Boolean(cdiNdlss2) && !rrBypass;
+    ssgiScale = rrActive
+      ? (isEpic ? 0.50 : 0.25)
+      : hasExplicitSsgiScale
+        ? THREE.MathUtils.clamp(rawSsgiScale, 0.3, 1.0)
+        : next.ssgiScale;
     if (ssgiPass) {
       ssgiPass.resolutionScale = ssgiScale;
-      ssgiPass.sliceCount.value = next.ssgiSlices;
-      ssgiPass.stepCount.value = next.ssgiSteps;
+      ssgiPass.sliceCount.value = rrActive ? (isEpic ? 2 : 1) : next.ssgiSlices;
+      ssgiPass.stepCount.value = rrActive ? (isEpic ? 6 : 4) : next.ssgiSteps;
+      ssgiPass.useTemporalFiltering = !rrActive && !isHighBase;
     }
     if (ssgiPacked) {
       ssgiPacked.setResolutionScale(ssgiScale);
     }
     if (ssrNode) {
-      ssrNode.resolutionScale = next.ssrScale;
+      ssrNode.resolutionScale = rrActive ? (isEpic ? 0.50 : 0.35) : next.ssrScale;
     }
     if (stochasticSsrNode) {
-      stochasticSsrNode.resolutionScale = next.ssrScale;
+      stochasticSsrNode.resolutionScale = rrActive ? (isEpic ? 0.50 : 0.35) : next.ssrScale;
     }
     if (godraysPass) {
       godraysPass.resolutionScale = next.godraysScale;
@@ -1262,15 +1414,32 @@ export function createNativeWebGpuPostPipeline(
       return godrays3dEnabled;
     },
     multiBounceSsgiEnabled,
-    cdiNdlssSrAvailable: Boolean(cdiNdlssSr),
+    cdiNdlssSrAvailable: Boolean(activeSrAny),
+    cdiNdlssVersion: activeSrVersion,
     get cdiNdlssSrWeightsSource() {
-      return cdiNdlssSr?.weightsSource ?? "none";
+      return activeSrAny?.weightsSource ?? "none";
+    },
+    cdiNdlssParamCount: cdiNdlss2 ? cdiNdlss2.paramCount : cdiNdlssSr ? 3635 : 0,
+    get cdiNdlssRrActive() {
+      return activeMode === "cdi-ndlss" && Boolean(cdiNdlss2) && !rrBypass;
+    },
+    get cdiNdlssNeuralTaauActive() {
+      return activeMode === "cdi-ndlss" && Boolean(cdiNdlss2) && !taauFallback;
+    },
+    get cdiNdlssStyle() {
+      return cdiNdlssStyle;
     },
     get cdiNdlssDrsEnabled() {
       return cdiNdlssDrsEnabled;
     },
     get cdiNdlssFgEnabled() {
       return cdiNdlssFgEnabled;
+    },
+    get cdiNdlssFgMode() {
+      return cdiNdlssFgMode;
+    },
+    get cdiNdlssFgBackend() {
+      return cdiNdlssFg ? cdiNdlssFg.backend : "off";
     },
     get cdiNdlssFgRealFrames() {
       return cdiNdlssFg?.realFrames ?? 0;
@@ -1314,7 +1483,7 @@ export function createNativeWebGpuPostPipeline(
       oitCompositeTex?.setResolutionScale(activeScale);
       syncTaauTuning(activeScale);
       applyDlssBudget(resolveCdiNcdiNdlssBudget(activeMode, activeScale, isEpic, epicCineEnabled));
-      postProcessing.outputColorTransform = !((activeMode === "cdi-ndlss" && Boolean(cdiNdlssSr)) || (cdiNdlssFgEnabled && Boolean(cdiNdlssFg)));
+      postProcessing.outputColorTransform = !((activeMode === "cdi-ndlss" && Boolean(activeSrAny)) || (cdiNdlssFgEnabled && Boolean(cdiNdlssFg)));
       postProcessing.outputNode = buildOutputGraph(activeMode, ssgiEnabled, epicCineEnabled, stochasticSsrEnabled, godrays3dEnabled);
       postProcessing.needsUpdate = true;
     },
@@ -1344,12 +1513,25 @@ export function createNativeWebGpuPostPipeline(
       cdiNdlssDrsEnabled = enabled;
     },
     setCdiNdlssFgEnabled(enabled) {
-      const next = isEpic && Boolean(cdiNdlssFg) && enabled;
-      if (next === cdiNdlssFgEnabled) return;
-      cdiNdlssFgEnabled = next;
-      postProcessing.outputColorTransform = !((activeMode === "cdi-ndlss" && Boolean(cdiNdlssSr)) || (cdiNdlssFgEnabled && Boolean(cdiNdlssFg)));
+      const nextMode: CdiNdlssFgMode = fgSupported && Boolean(cdiNdlssFg) && enabled ? (cdiNdlssFgMode === "off" ? "2x" : cdiNdlssFgMode) : "off";
+      if (nextMode === cdiNdlssFgMode) return;
+      cdiNdlssFgMode = nextMode;
+      cdiNdlssFgEnabled = nextMode !== "off";
+      postProcessing.outputColorTransform = !((activeMode === "cdi-ndlss" && Boolean(activeSrAny)) || (cdiNdlssFgEnabled && Boolean(cdiNdlssFg)));
       postProcessing.needsUpdate = true;
       cdiNdlssFg?.notifySceneCut();
+    },
+    setCdiNdlssFgMode(mode) {
+      const nextMode: CdiNdlssFgMode = fgSupported && Boolean(cdiNdlssFg) ? mode : "off";
+      if (nextMode === cdiNdlssFgMode) return;
+      cdiNdlssFgMode = nextMode;
+      cdiNdlssFgEnabled = nextMode !== "off";
+      postProcessing.outputColorTransform = !((activeMode === "cdi-ndlss" && Boolean(activeSrAny)) || (cdiNdlssFgEnabled && Boolean(cdiNdlssFg)));
+      postProcessing.needsUpdate = true;
+      cdiNdlssFg?.notifySceneCut();
+    },
+    setCdiNdlssStyle(style) {
+      cdiNdlssStyle = style === "neutral" ? "neutral" : "enhanced";
     },
     setTaauNoRcas(disabled) {
       noRcasDebug = Boolean(disabled);
@@ -1357,6 +1539,8 @@ export function createNativeWebGpuPostPipeline(
     },
     notifySceneCut() {
       forceGodrayShadowRefresh = true;
+      rrPendingCut = true;
+      cdiNdlss2?.notifySceneCut();
       cdiNdlssFg?.notifySceneCut();
     },
     stepSmartDrs(frameMs, nowMs) {
@@ -1365,8 +1549,8 @@ export function createNativeWebGpuPostPipeline(
       drsEmaMs = drsEmaMs === 0 ? frameMs : drsEmaMs * 0.82 + frameMs * 0.18;
       if (nowMs - lastDrsAdjustMs < 600) return false;
       let nextScale = activeScale;
-      if (drsEmaMs > 17.5 && activeScale > 0.45) {
-        nextScale = Math.max(0.45, Number((activeScale - 0.04).toFixed(2)));
+      if (drsEmaMs > 17.5 && activeScale > 0.33) {
+        nextScale = Math.max(0.33, Number((activeScale - 0.04).toFixed(2)));
       } else if (drsEmaMs < 13.5 && activeScale < 1.0) {
         nextScale = Math.min(1.0, Number((activeScale + 0.04).toFixed(2)));
       }
@@ -1394,8 +1578,14 @@ export function createNativeWebGpuPostPipeline(
         syncTaauTuning(activeScale);
       }
       if (cdiNdlssSr) void cdiNdlssSr.resize(scaleState.outputWidth, scaleState.outputHeight);
+      if (cdiNdlss2) void cdiNdlss2.resize(scaleState.outputWidth, scaleState.outputHeight);
       if (cdiNdlssFg) void cdiNdlssFg.resize(scaleState.outputWidth, scaleState.outputHeight);
-      if (fgCaptureRT) fgCaptureRT.setSize(scaleState.outputWidth, scaleState.outputHeight);
+      if (fgCaptureRT) {
+        const useNt = activeMode === "cdi-ndlss" && Boolean(cdiNdlss2) && !taauFallback;
+        const cw = useNt ? scaleState.internalWidth : scaleState.outputWidth;
+        const ch = useNt ? scaleState.internalHeight : scaleState.outputHeight;
+        fgCaptureRT.setSize(cw, ch);
+      }
     },
     setSsgiEnabled(enabled) {
       const next = ssgiSupported && enabled;
@@ -1430,9 +1620,201 @@ export function createNativeWebGpuPostPipeline(
       }
       await postProcessing.renderAsync();
     },
-    async renderFrameAsync(isRealStep, fgPassTimer, srPassTimer) {
-      const useSr = activeMode === "cdi-ndlss" && Boolean(cdiNdlssSr);
+    async captureAlignedDatasetFrame() {
+      if (!fgCaptureRT) return null;
+      const backend = renderer.backend as unknown as {
+        device?: any;
+        get: (tex: unknown) => { texture?: any };
+      };
+      const device = backend.device;
+      if (!device) return null;
+
+      // Render one clean pre-tonemap HDR frame into fgCaptureRT
+      const prevOct = postProcessing.outputColorTransform;
+      postProcessing.outputColorTransform = false;
+      postProcessing.needsUpdate = true;
+      const prevRt = renderer.getRenderTarget();
+      renderer.setRenderTarget(fgCaptureRT);
+      await postProcessing.renderAsync();
+      renderer.setRenderTarget(prevRt);
+      postProcessing.outputColorTransform = prevOct;
+      postProcessing.needsUpdate = true;
+
+      const rgbGpu = backend.get(fgCaptureRT.texture)?.texture;
+      const depthGpu = backend.get(opaquePass.getTexture("depth"))?.texture ?? null;
+      const normalGpu = backend.get(opaquePass.getTexture("normal"))?.texture ?? null;
+      const mrGpu = opaqueMetalRoughTex ? (backend.get(opaquePass.getTexture("output"))?.texture ?? null) : null;
+      const albGpu = backend.get(opaquePass.getTexture("diffuseColor"))?.texture ?? null;
+      const velGpu = backend.get(scenePass.getTexture("velocity"))?.texture ?? null;
+      const rawGiGpu = ssgiPass ? (backend.get(ssgiPass.getGINode().value)?.texture ?? null) : null;
+      const rawAoGpu = ssgiPass ? (backend.get(ssgiPass.getAONode().value)?.texture ?? null) : null;
+      const rawSsrGpu = stochasticSsrNode ? (backend.get(stochasticSsrNode.getTextureNode().value)?.texture ?? null) : null;
+      const revGpu = oitRevealageTexture ? (backend.get(oitRevealageTexture)?.texture ?? null) : null;
+      if (!rgbGpu) return null;
+
+      let srOutGpu: any = null;
+      if (cdiNdlss2 && activeMode === "cdi-ndlss") {
+        if (cdiNdlss2.dispatch({
+          inputGpuTex: rgbGpu,
+          rawGiGpuTex: rawGiGpu,
+          rawAoGpuTex: rawAoGpu,
+          rawSsrGpuTex: rawSsrGpu,
+          albedoGpuTex: albGpu,
+          depthGpuTex: depthGpu,
+          normalGpuTex: normalGpu,
+          metalRoughGpuTex: mrGpu,
+          velGpuTex: velGpu,
+          revealageGpuTex: revGpu,
+          nearPlane: camera.near,
+          farPlane: camera.far,
+          reactiveStrength: isEpic ? 1.0 : 0.0,
+          styleGain: cdiNdlssStyle === "neutral" ? 0.62 : 1.0,
+          cameraCut: rrPendingCut,
+          passTimer: null,
+        })) {
+          rrPendingCut = false;
+          srOutGpu = backend.get(cdiNdlss2.outputTexture)?.texture ?? null;
+        }
+      }
+
+      const GPU_BUF = (globalThis as any).GPUBufferUsage;
+      const GPU_TEX = (globalThis as any).GPUTextureUsage;
+      const readTex = async (gpuTex: any, bytesPerPx: number): Promise<string> => {
+        if (!gpuTex) return "";
+        const tw = gpuTex.width;
+        const th = gpuTex.height;
+        const unaligned = tw * bytesPerPx;
+        const bpr = Math.ceil(unaligned / 256) * 256;
+        const total = bpr * th;
+        const staging = device.createBuffer({
+          size: total,
+          usage: GPU_BUF.COPY_DST | GPU_BUF.MAP_READ,
+        });
+        const enc = device.createCommandEncoder();
+        enc.copyTextureToBuffer(
+          { texture: gpuTex },
+          { buffer: staging, bytesPerRow: bpr, rowsPerImage: th },
+          [tw, th, 1],
+        );
+        device.queue.submit([enc.finish()]);
+        await staging.mapAsync((globalThis as any).GPUMapMode.READ);
+        const mapped = new Uint8Array(staging.getMappedRange());
+        const packed = new Uint8Array(unaligned * th);
+        for (let y = 0; y < th; y++) {
+          packed.set(mapped.subarray(y * bpr, y * bpr + unaligned), y * unaligned);
+        }
+        staging.unmap();
+        staging.destroy();
+        let bin = "";
+        const chunk = 0x8000;
+        for (let i = 0; i < packed.length; i += chunk) {
+          bin += String.fromCharCode(...packed.subarray(i, i + chunk));
+        }
+        return btoa(bin);
+      };
+
+      // Depth24Plus cannot be copied directly via copyTextureToBuffer; blit via compute into r32float texture first.
+      const readDepthTex = async (gpuTex: any): Promise<string> => {
+        if (!gpuTex) return "";
+        const tw = gpuTex.width;
+        const th = gpuTex.height;
+        const dstTex = device.createTexture({
+          size: [tw, th, 1],
+          format: "r32float",
+          usage: GPU_TEX.STORAGE_BINDING | GPU_TEX.COPY_SRC,
+        });
+        const cpPipe = await device.createComputePipelineAsync({
+          layout: "auto",
+          compute: {
+            module: device.createShaderModule({
+              code: `
+                @group(0) @binding(0) var srcD: texture_depth_2d;
+                @group(0) @binding(1) var dstF: texture_storage_2d<r32float, write>;
+                @compute @workgroup_size(8, 8)
+                fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+                  let dim = textureDimensions(dstF);
+                  if (gid.x >= dim.x || gid.y >= dim.y) { return; }
+                  let d = textureLoad(srcD, vec2<i32>(i32(gid.x), i32(gid.y)), 0);
+                  textureStore(dstF, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(d, 0.0, 0.0, 1.0));
+                }
+              `,
+            }),
+            entryPoint: "main",
+          },
+        });
+        const bg = device.createBindGroup({
+          layout: cpPipe.getBindGroupLayout(0),
+          entries: [
+            { binding: 0, resource: gpuTex.createView({ aspect: "depth-only" }) },
+            { binding: 1, resource: dstTex.createView() },
+          ],
+        });
+        const enc = device.createCommandEncoder();
+        const cp = enc.beginComputePass();
+        cp.setPipeline(cpPipe);
+        cp.setBindGroup(0, bg);
+        cp.dispatchWorkgroups(Math.ceil(tw / 8), Math.ceil(th / 8));
+        cp.end();
+        device.queue.submit([enc.finish()]);
+        const b64 = await readTex(dstTex, 4);
+        dstTex.destroy();
+        return b64;
+      };
+
+      const fmtBytes = (fmt: string): number => {
+        if (fmt === "rgba16float" || fmt === "rgba16unorm") return 8;
+        if (fmt === "rgba32float") return 16;
+        if (fmt === "rg16float" || fmt === "r32float" || fmt === "rgba8unorm" || fmt === "bgra8unorm" || fmt === "rg11b10ufloat") return 4;
+        if (fmt === "r16float" || fmt === "rg8unorm") return 2;
+        if (fmt === "r8unorm") return 1;
+        return 4;
+      };
+      const [rgbB64, depthB64, normalB64, mrB64, revB64, rawGiB64, rawAoB64, rawSsrB64, albedoB64, velB64, srOutB64] = await Promise.all([
+        readTex(rgbGpu, fmtBytes(rgbGpu.format)),
+        readDepthTex(depthGpu),
+        readTex(normalGpu, normalGpu ? fmtBytes(normalGpu.format) : 8),
+        readTex(mrGpu, mrGpu ? fmtBytes(mrGpu.format) : 8),
+        readTex(revGpu, revGpu ? fmtBytes(revGpu.format) : 4),
+        rawGiGpu ? readTex(rawGiGpu, fmtBytes(rawGiGpu.format)) : Promise.resolve(""),
+        rawAoGpu ? readTex(rawAoGpu, fmtBytes(rawAoGpu.format)) : Promise.resolve(""),
+        rawSsrGpu ? readTex(rawSsrGpu, fmtBytes(rawSsrGpu.format)) : Promise.resolve(""),
+        albGpu ? readTex(albGpu, fmtBytes(albGpu.format)) : Promise.resolve(""),
+        velGpu ? readTex(velGpu, fmtBytes(velGpu.format)) : Promise.resolve(""),
+        srOutGpu ? readTex(srOutGpu, fmtBytes(srOutGpu.format)) : Promise.resolve(""),
+      ]);
+      return {
+        width: rgbGpu.width,
+        height: rgbGpu.height,
+        near: camera.near,
+        far: camera.far,
+        rgbB64,
+        depthB64,
+        normalB64,
+        mrB64,
+        revB64,
+        rawGiB64: rawGiB64 || undefined,
+        rawGiFmt: rawGiGpu?.format,
+        rawGiW: rawGiGpu?.width,
+        rawGiH: rawGiGpu?.height,
+        rawAoB64: rawAoB64 || undefined,
+        rawAoW: rawAoGpu?.width,
+        rawAoH: rawAoGpu?.height,
+        rawSsrB64: rawSsrB64 || undefined,
+        rawSsrW: rawSsrGpu?.width,
+        rawSsrH: rawSsrGpu?.height,
+        albedoB64: albedoB64 || undefined,
+        albedoW: albGpu?.width,
+        albedoH: albGpu?.height,
+        velB64: velB64 || undefined,
+        velW: velGpu?.width,
+        velH: velGpu?.height,
+        srOutB64: srOutB64 || undefined,
+      };
+    },
+    async renderFrameAsync(isRealStep, fgPassTimer, srPassTimer, subFrameIdx = 0) {
+      const useSr = activeMode === "cdi-ndlss" && Boolean(activeSrAny);
       const useFg = cdiNdlssFgEnabled && Boolean(cdiNdlssFg);
+      const fgMult = cdiNdlssFgMode === "4x" ? 4 : cdiNdlssFgMode === "3x" ? 3 : cdiNdlssFgMode === "2x" ? 2 : 1;
       const useCapturePath = Boolean(fgCaptureRT && fgPresentPipeline && fgPresentTexNode && (useSr || useFg));
 
       if (!useCapturePath) {
@@ -1445,15 +1827,26 @@ export function createNativeWebGpuPostPipeline(
           postProcessing.needsUpdate = true;
         }
         await postProcessing.renderAsync();
-        return { didRenderReal: true, usedFgInterpolation: false };
+        return { didRenderReal: true, usedFgInterpolation: false, nextSubFrameIdx: 0 };
       }
 
-      // CDI-nDLSS FG 2x alternating real/present cadence
-      if (useFg && cdiNdlssFg && !isRealStep && cdiNdlssFg.hasHistory && fgPresentPipeline && fgPresentTexNode) {
-        fgPresentTexNode.value = cdiNdlssFg.frameCurTexture;
+      // CDI-nDLSS MFG 2x/3x/4x monotonic sub-frame cadence (real + flow once per cycle, cheap warp/present for sub-frames)
+      if (useFg && cdiNdlssFg && (!isRealStep || subFrameIdx > 0) && cdiNdlssFg.hasHistory && fgPresentPipeline && fgPresentTexNode) {
+        const idx = subFrameIdx > 0 ? subFrameIdx : fgMult - 1;
+        if (idx >= fgMult - 1) {
+          fgPresentTexNode.value = cdiNdlssFg.frameCurTexture;
+          await fgPresentPipeline.renderAsync();
+          cdiNdlssFg.markGeneratedPresented();
+          return { didRenderReal: false, usedFgInterpolation: true, nextSubFrameIdx: 0 };
+        }
+        const interpT = (idx + 1) / fgMult;
+        const backend = renderer.backend as unknown as { get: (tex: unknown) => { texture?: any } };
+        const revGpuTex = oitRevealageTexture ? (backend.get(oitRevealageTexture)?.texture ?? null) : null;
+        const ok = cdiNdlssFg.renderInterpolatedSubframe(interpT, revGpuTex, fgPassTimer);
+        fgPresentTexNode.value = ok ? cdiNdlssFg.fgOutputTexture : cdiNdlssFg.frameCurTexture;
         await fgPresentPipeline.renderAsync();
         cdiNdlssFg.markGeneratedPresented();
-        return { didRenderReal: false, usedFgInterpolation: true };
+        return { didRenderReal: false, usedFgInterpolation: ok, nextSubFrameIdx: (idx + 1) % fgMult };
       }
 
       if (epicCineEnabled) {
@@ -1463,9 +1856,13 @@ export function createNativeWebGpuPostPipeline(
         postProcessing.outputColorTransform = false;
         postProcessing.needsUpdate = true;
       }
-      if (fgCaptureRT && (fgCaptureRT.width !== scaleState.outputWidth || fgCaptureRT.height !== scaleState.outputHeight)) {
-        fgCaptureRT.setSize(scaleState.outputWidth, scaleState.outputHeight);
+      const useNeuralTaau = useSr && Boolean(cdiNdlss2) && !taauFallback;
+      const targetCapW = useNeuralTaau ? scaleState.internalWidth : scaleState.outputWidth;
+      const targetCapH = useNeuralTaau ? scaleState.internalHeight : scaleState.outputHeight;
+      if (fgCaptureRT && (fgCaptureRT.width !== targetCapW || fgCaptureRT.height !== targetCapH)) {
+        fgCaptureRT.setSize(targetCapW, targetCapH);
       }
+      const [jx, jy] = useNeuralTaau ? nextHaltonJitter() : [0, 0];
 
       if (useFg) {
         // Detect camera cut (position jump or sudden forward-vector snap)
@@ -1481,49 +1878,145 @@ export function createNativeWebGpuPostPipeline(
 
         const prevRt = renderer.getRenderTarget();
         renderer.setRenderTarget(fgCaptureRT!);
-        await postProcessing.renderAsync();
-        renderer.setRenderTarget(prevRt);
+        if (useNeuralTaau) {
+          camera.setViewOffset(targetCapW, targetCapH, jx, jy, targetCapW, targetCapH);
+        }
+        try {
+          await postProcessing.renderAsync();
+        } finally {
+          if (useNeuralTaau) camera.clearViewOffset();
+          renderer.setRenderTarget(prevRt);
+        }
 
         const backend = renderer.backend as unknown as { get: (tex: unknown) => { texture?: any } };
         const revGpuTex = oitRevealageTexture ? (backend.get(oitRevealageTexture)?.texture ?? null) : null;
+        const depthGpuTex = backend.get(opaquePass.getTexture("depth"))?.texture ?? null;
+        const normalGpuTex = backend.get(opaquePass.getTexture("normal"))?.texture ?? null;
+        const mrGpuTex = opaqueMetalRoughTex ? (backend.get(opaquePass.getTexture("output"))?.texture ?? null) : null;
+        const albGpuTex = backend.get(opaquePass.getTexture("diffuseColor"))?.texture ?? null;
+        const rawGiGpuTex = ssgiPass ? (backend.get(ssgiPass.getGINode().value)?.texture ?? null) : null;
+        const rawAoGpuTex = ssgiPass ? (backend.get(ssgiPass.getAONode().value)?.texture ?? null) : null;
+        const rawSsrGpuTex = stochasticSsrNode ? (backend.get(stochasticSsrNode.getTextureNode().value)?.texture ?? null) : null;
+        const velGpuTex = backend.get(scenePass.getTexture("velocity"))?.texture ?? null;
         let presentTex: THREE.Texture = fgCaptureRT!.texture;
         let curGpuTex = backend.get(fgCaptureRT!.texture)?.texture;
 
-        if (useSr && cdiNdlssSr && curGpuTex) {
-          if (cdiNdlssSr.dispatch(curGpuTex, revGpuTex, isEpic ? 1.0 : 0.0, srPassTimer)) {
-            presentTex = cdiNdlssSr.outputTexture;
-            curGpuTex = backend.get(cdiNdlssSr.outputTexture)?.texture;
+        if (useSr && curGpuTex) {
+          if (cdiNdlss2) {
+            if (cdiNdlss2.dispatch({
+              inputGpuTex: curGpuTex,
+              rawGiGpuTex,
+              rawAoGpuTex,
+              rawSsrGpuTex,
+              albedoGpuTex: albGpuTex,
+              depthGpuTex,
+              normalGpuTex,
+              metalRoughGpuTex: mrGpuTex,
+              velGpuTex,
+              revealageGpuTex: revGpuTex,
+              nearPlane: camera.near,
+              farPlane: camera.far,
+              reactiveStrength: isEpic ? 1.0 : 0.0,
+              styleGain: cdiNdlssStyle === "neutral" ? 0.62 : 1.0,
+              cameraCut: camJump || rrPendingCut,
+              neuralTaauEnabled: useNeuralTaau,
+              jitterX: jx,
+              jitterY: jy,
+              internalScale: activeScale,
+              passTimer: srPassTimer,
+            })) {
+              rrPendingCut = false;
+              presentTex = cdiNdlss2.outputTexture;
+              curGpuTex = backend.get(cdiNdlss2.outputTexture)?.texture;
+            }
+          } else if (cdiNdlssSr) {
+            if (cdiNdlssSr.dispatch(curGpuTex, revGpuTex, isEpic ? 1.0 : 0.0, srPassTimer)) {
+              presentTex = cdiNdlssSr.outputTexture;
+              curGpuTex = backend.get(cdiNdlssSr.outputTexture)?.texture;
+            }
           }
         }
 
-        const depthGpuTex = backend.get(opaquePass.getTexture("depth"))?.texture ?? null;
-        const velGpuTex = backend.get(scenePass.getTexture("velocity"))?.texture ?? null;
         let usedInterpolation = false;
+        let nextSubIdx = 0;
         if (cdiNdlssFg && curGpuTex) {
-          const fgRes = cdiNdlssFg.processRealFrame(curGpuTex, depthGpuTex, velGpuTex, revGpuTex, camJump, fgPassTimer);
+          const firstT = fgMult > 1 ? 1 / fgMult : 0.5;
+          const fgRes = cdiNdlssFg.processRealFrame(curGpuTex, depthGpuTex, velGpuTex, revGpuTex, camJump, fgPassTimer, firstT);
           usedInterpolation = fgRes.usedInterpolation;
           presentTex = fgRes.usedInterpolation ? cdiNdlssFg.fgOutputTexture : cdiNdlssFg.frameCurTexture;
+          nextSubIdx = fgRes.usedInterpolation && fgMult > 1 ? 1 : 0;
         }
 
         fgPresentTexNode!.value = presentTex;
         await fgPresentPipeline!.renderAsync();
-        return { didRenderReal: true, usedFgInterpolation: usedInterpolation };
+        return { didRenderReal: true, usedFgInterpolation: usedInterpolation, nextSubFrameIdx: nextSubIdx };
       }
 
       // CDI-nDLSS only (zero 1-frame lag, full pre-tonemap linear HDR refinement)
+      camera.getWorldDirection(curCamFwd);
+      const srCamJump = camInit
+        ? camera.position.distanceTo(prevCamPos) > 14 || curCamFwd.dot(prevCamFwd) < 0.965
+        : true;
+      prevCamPos.copy(camera.position);
+      prevCamFwd.copy(curCamFwd);
+      camInit = true;
+      if (srCamJump) forceGodrayShadowRefresh = true;
       maybeScheduleGodrayShadow();
       const prevRt = renderer.getRenderTarget();
       renderer.setRenderTarget(fgCaptureRT!);
-      await postProcessing.renderAsync();
-      renderer.setRenderTarget(prevRt);
+      if (useNeuralTaau) {
+        camera.setViewOffset(targetCapW, targetCapH, jx, jy, targetCapW, targetCapH);
+      }
+      try {
+        await postProcessing.renderAsync();
+      } finally {
+        if (useNeuralTaau) camera.clearViewOffset();
+        renderer.setRenderTarget(prevRt);
+      }
 
       const backend = renderer.backend as unknown as { get: (tex: unknown) => { texture?: any } };
       const revGpuTex = oitRevealageTexture ? (backend.get(oitRevealageTexture)?.texture ?? null) : null;
+      const depthGpuTex = backend.get(opaquePass.getTexture("depth"))?.texture ?? null;
+      const normalGpuTex = backend.get(opaquePass.getTexture("normal"))?.texture ?? null;
+      const mrGpuTex = opaqueMetalRoughTex ? (backend.get(opaquePass.getTexture("output"))?.texture ?? null) : null;
+      const albGpuTex = backend.get(opaquePass.getTexture("diffuseColor"))?.texture ?? null;
+      const rawGiGpuTex = ssgiPass ? (backend.get(ssgiPass.getGINode().value)?.texture ?? null) : null;
+      const rawAoGpuTex = ssgiPass ? (backend.get(ssgiPass.getAONode().value)?.texture ?? null) : null;
+      const rawSsrGpuTex = stochasticSsrNode ? (backend.get(stochasticSsrNode.getTextureNode().value)?.texture ?? null) : null;
+      const velGpuTex = backend.get(scenePass.getTexture("velocity"))?.texture ?? null;
       let presentTex: THREE.Texture = fgCaptureRT!.texture;
       const curGpuTex = backend.get(fgCaptureRT!.texture)?.texture;
-      if (useSr && cdiNdlssSr && curGpuTex) {
-        if (cdiNdlssSr.dispatch(curGpuTex, revGpuTex, isEpic ? 1.0 : 0.0, srPassTimer)) {
-          presentTex = cdiNdlssSr.outputTexture;
+      if (useSr && curGpuTex) {
+        if (cdiNdlss2) {
+          if (cdiNdlss2.dispatch({
+            inputGpuTex: curGpuTex,
+            rawGiGpuTex,
+            rawAoGpuTex,
+            rawSsrGpuTex,
+            albedoGpuTex: albGpuTex,
+            depthGpuTex,
+            normalGpuTex,
+            metalRoughGpuTex: mrGpuTex,
+            velGpuTex,
+            revealageGpuTex: revGpuTex,
+            nearPlane: camera.near,
+            farPlane: camera.far,
+            reactiveStrength: isEpic ? 1.0 : 0.0,
+            styleGain: cdiNdlssStyle === "neutral" ? 0.62 : 1.0,
+            cameraCut: srCamJump || rrPendingCut,
+            neuralTaauEnabled: useNeuralTaau,
+            jitterX: jx,
+            jitterY: jy,
+            internalScale: activeScale,
+            passTimer: srPassTimer,
+          })) {
+            rrPendingCut = false;
+            presentTex = cdiNdlss2.outputTexture;
+          }
+        } else if (cdiNdlssSr) {
+          if (cdiNdlssSr.dispatch(curGpuTex, revGpuTex, isEpic ? 1.0 : 0.0, srPassTimer)) {
+            presentTex = cdiNdlssSr.outputTexture;
+          }
         }
       }
       fgPresentTexNode!.value = presentTex;
@@ -1534,6 +2027,7 @@ export function createNativeWebGpuPostPipeline(
       fgPresentPipeline?.dispose();
       fgCaptureRT?.dispose();
       cdiNdlssFg?.dispose();
+      cdiNdlss2?.dispose();
       cdiNdlssSr?.dispose();
       (godraysBlurV as any)?.dispose?.();
       (godraysBlurH as any)?.dispose?.();

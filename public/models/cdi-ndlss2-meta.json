@@ -1,0 +1,34 @@
+{
+  "version": 5,
+  "magic": "NDS2",
+  "arch": "neural-taau-rr-half-quarter-f16",
+  "paramCount": 4896,
+  "bytes": 9824,
+  "trainSteps": 720,
+  "batchSize": 8,
+  "patchSize": 96,
+  "seqFrames": 4,
+  "trainDomains": [
+    "01_dawn_wide",
+    "02_noon_fleet",
+    "04_blue_hour",
+    "05_midnight",
+    "06_ship_vls_deck",
+    "07_ship_super_close",
+    "08_combat_smoke",
+    "09_twilight_horizon"
+  ],
+  "valDomains": [
+    "03_golden_masts",
+    "10_f14a_chase"
+  ],
+  "metrics": {
+    "valV2PsnrDb": 30.329,
+    "psnr033Db": 30.108,
+    "psnr045Db": 30.231,
+    "psnr062Db": 30.329,
+    "highRawPsnrDb": 23.402,
+    "highToEpicPsnrDb": 23.877,
+    "highGainDb": 0.476
+  }
+}

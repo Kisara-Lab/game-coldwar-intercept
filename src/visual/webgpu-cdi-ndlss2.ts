@@ -16,6 +16,7 @@ export const CDI_NDLSS2_COUT = 3;
 
 // Every weight/bias array starts on an exact 8-element (vec4<u32> = 16-byte) boundary!
 // DW 3x3 weights are spatial-major (9, C) for contiguous vec4 loads per tap.
+// NDS2 v5 adds the 128-param learned FP16 Neural TAAU temporal gate (12 -> 8 -> 2).
 export const NDS2_OFF = {
   W_ENC: 0,         B_ENC: 384,       // (16, 24) + (16)
   W_R1A_DW: 400,    B_R1A_DW: 544,    // (9, 16) + (16)
@@ -33,11 +34,13 @@ export const NDS2_OFF = {
   W_HEAD: 4168,     B_HEAD: 4424,     // (16, 16) + (16)
   W_SYNTH1: 4440,   B_SYNTH1: 4696,   // (16, 16) + (16)
   W_SYNTH2: 4712,                     // (3, 16)
-  B_TAIL: 4760,                       // [B_EG, B_SYNTH2[0], B_SYNTH2[1], B_SYNTH2[2], 0, 0, 0, 0]
+  B_TAIL: 4760,                       // [B_EG, B_SYNTH2[0..2], 0, 0, 0, 0]
+  W_TAAU1: 4768,    B_TAAU1: 4864,    // (8, 12) + (8)
+  W_TAAU2: 4872,    B_TAAU2: 4888,    // (2, 8) + (8, only [0..1] used)
 } as const;
 
-export const CDI_NDLSS2_PARAM_COUNT = 4768;
-const UNIFORM_VEC4_COUNT = 596; // 596 * 8 = 4768 FP16 elements (9,536 B uniform constant buffer)
+export const CDI_NDLSS2_PARAM_COUNT = 4896;
+const UNIFORM_VEC4_COUNT = 612; // 612 * 8 = 4896 FP16 elements (9,792 B uniform constant buffer)
 const SE_MAX_GROUPS = 128;
 
 export interface CdiNdlss2Meta {
@@ -50,15 +53,16 @@ export interface CdiNdlss2Meta {
     valRawPsnrDb?: number;
     valRcasPsnrDb?: number;
     valV2PsnrDb: number;
-    valSsgiRrPsnrDb?: number;
     gainVsRawDb?: number;
     gainVsRcasDb?: number;
-    valV2EdgeMae?: number;
     valV2MsSsim?: number;
     highRawPsnrDb?: number;
     highToEpicPsnrDb?: number;
     highGainDb?: number;
     temporalConsistencyMae?: number;
+    psnr033Db?: number;
+    psnr045Db?: number;
+    psnr062Db?: number;
   };
 }
 
@@ -78,6 +82,10 @@ export interface CdiNdlss2DispatchInputs {
   reactiveStrength: number;
   styleGain: number;
   cameraCut: boolean;
+  neuralTaauEnabled?: boolean;
+  jitterX?: number; // in internal pixels [-0.5, 0.5]
+  jitterY?: number;
+  internalScale?: number;
   passTimer?: GpuTimestampPassHook | null;
 }
 
@@ -116,10 +124,9 @@ function f32ToF16(val: number): number {
   return sign | (exp << 10) | ((mant + 0x1000) >>> 13);
 }
 
-/** Safe physical residual fallback prior: passes raw GI/AO/SSR straight through + subtle detail sharpening. */
+/** Safe physical fallback prior: passes raw GI/AO/SSR cleanly + subtle detail sharpening + balanced TAAU prior. */
 function buildFallbackWeightsU16(): Uint16Array {
   const f = new Float32Array(UNIFORM_VEC4_COUNT * 8);
-  // Subtle detailRgb pass-through in SYNTH1/2 (indices 11,12,13)
   f[NDS2_OFF.W_SYNTH1 + 0 * 16 + 11] = 1.0;
   f[NDS2_OFF.W_SYNTH1 + 1 * 16 + 12] = 1.0;
   f[NDS2_OFF.W_SYNTH1 + 2 * 16 + 13] = 1.0;
@@ -130,12 +137,15 @@ function buildFallbackWeightsU16(): Uint16Array {
     f[NDS2_OFF.W_SYNTH2 + c * 16 + c] = 0.08;
     f[NDS2_OFF.W_SYNTH2 + c * 16 + (c + 3)] = -0.08;
   }
+  // TAAU gate prior: default ~0.22 alpha, ~1.35 gamma
+  f[NDS2_OFF.B_TAAU2 + 0] = -0.8;
+  f[NDS2_OFF.B_TAAU2 + 1] = -0.3;
   const u16 = new Uint16Array(UNIFORM_VEC4_COUNT * 8);
   for (let i = 0; i < u16.length; i++) u16[i] = f32ToF16(f[i]);
   return u16;
 }
 
-function parseNds2V4Bin(arrayBuffer: ArrayBuffer): Uint16Array | null {
+function parseNds2V5Bin(arrayBuffer: ArrayBuffer): Uint16Array | null {
   if (arrayBuffer.byteLength < 32) return null;
   const dv = new DataView(arrayBuffer);
   if (
@@ -154,7 +164,7 @@ function parseNds2V4Bin(arrayBuffer: ArrayBuffer): Uint16Array | null {
   const cOut = dv.getUint16(14, true);
   const paramCount = dv.getUint32(16, true);
   if (
-    version !== 4 ||
+    version !== 5 ||
     cIn !== CDI_NDLSS2_CIN ||
     cH !== CDI_NDLSS2_CH ||
     cQ !== CDI_NDLSS2_CQ ||
@@ -200,6 +210,7 @@ struct Params {
   w: u32, h: u32, hw: u32, hh: u32,
   qw: u32, qh: u32, seGroups: u32, isCut: u32,
   nearP: f32, farP: f32, reactive: f32, styleGain: f32,
+  jitterX: f32, jitterY: f32, internalScale: f32, taauOn: f32,
 };
 fn siluF4(v: F4) -> F4 {
   let c = clamp(v, F4(-10.0), F4(10.0));
@@ -215,6 +226,145 @@ fn clean3(v: vec3<f32>, lo: f32, hi: f32) -> vec3<f32> {
 }
 fn clean4(v: vec4<f32>, lo: f32, hi: f32) -> vec4<f32> {
   return clamp(select(vec4<f32>(0.0), v, v == v), vec4<f32>(lo), vec4<f32>(hi));
+}
+fn rgbToYCoCg(c: vec3<f32>) -> vec3<f32> {
+  return vec3<f32>(
+    0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
+    0.5 * c.r - 0.5 * c.b,
+    -0.25 * c.r + 0.5 * c.g - 0.25 * c.b,
+  );
+}
+fn yCoCgToRgb(y: vec3<f32>) -> vec3<f32> {
+  let tmp = y.x - y.z;
+  return max(vec3<f32>(tmp + y.y, y.x + y.z, tmp - y.y), vec3<f32>(0.0));
+}
+`;
+}
+
+// Pass 0 (Optional, replaces Three.js TAAUNode): Learned FP16 Neural TAAU (5-tap Catmull-Rom + YCoCg variance clamp + 12->8->2 gate)
+function buildNeuralTaauWgsl(usesF16: boolean): string {
+  const Q_T1 = NDS2_OFF.W_TAAU1 >> 3;
+  const Q_BT1 = NDS2_OFF.B_TAAU1 >> 3;
+  const Q_T2 = NDS2_OFF.W_TAAU2 >> 3;
+  const Q_BT2 = NDS2_OFF.B_TAAU2 >> 3;
+  return `
+${buildCommonWgsl(usesF16)}
+@group(0) @binding(0) var inputTex: texture_2d<f32>;
+@group(0) @binding(1) var prevAccumTex: texture_2d<f32>;
+@group(0) @binding(2) var velTex: texture_2d<f32>;
+@group(0) @binding(3) var depthTex: texture_depth_2d;
+@group(0) @binding(4) var mrTex: texture_2d<f32>;
+@group(0) @binding(5) var linearSampler: sampler;
+@group(0) @binding(6) var<uniform> weights: array<vec4<u32>, ${UNIFORM_VEC4_COUNT}>;
+@group(0) @binding(7) var curAccumOut: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(8) var<uniform> params: Params;
+
+fn sampleCatmull5(tex: texture_2d<f32>, uv: vec2<f32>, texSz: vec2<f32>) -> vec3<f32> {
+  let sp = uv * texSz;
+  let tc = floor(sp - 0.5) + 0.5;
+  let f = sp - tc;
+  let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+  let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+  let w3 = f * f * (-0.5 + 0.5 * f);
+  let w12 = w1 + w2;
+  let off12 = w2 / max(w12, vec2<f32>(1e-4));
+  let inv = 1.0 / texSz;
+  let p0 = (tc - 1.0) * inv;
+  let p3 = (tc + 2.0) * inv;
+  let p12 = (tc + off12) * inv;
+  let c0 = clean3(textureSampleLevel(tex, linearSampler, vec2<f32>(p12.x, p0.y), 0.0).rgb, 0.0, 16.0);
+  let c1 = clean3(textureSampleLevel(tex, linearSampler, vec2<f32>(p0.x, p12.y), 0.0).rgb, 0.0, 16.0);
+  let c2 = clean3(textureSampleLevel(tex, linearSampler, vec2<f32>(p12.x, p12.y), 0.0).rgb, 0.0, 16.0);
+  let c3 = clean3(textureSampleLevel(tex, linearSampler, vec2<f32>(p3.x, p12.y), 0.0).rgb, 0.0, 16.0);
+  let c4 = clean3(textureSampleLevel(tex, linearSampler, vec2<f32>(p12.x, p3.y), 0.0).rgb, 0.0, 16.0);
+  let k0 = w12.x * w0.y;
+  let k1 = w0.x * w12.y;
+  let k2 = w12.x * w12.y;
+  let k3 = w3.x * w12.y;
+  let k4 = w12.x * w3.y;
+  let sum = c0 * k0 + c1 * k1 + c2 * k2 + c3 * k3 + c4 * k4;
+  return max(sum / max(k0 + k1 + k2 + k3 + k4, 1e-4), vec3<f32>(0.0));
+}
+
+@compute @workgroup_size(16, 16)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  if (gid.x >= params.w || gid.y >= params.h) { return; }
+  let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) / vec2<f32>(f32(params.w), f32(params.h));
+  let inDim = vec2<f32>(textureDimensions(inputTex));
+  let uvUnjit = clamp(uv + vec2<f32>(params.jitterX, params.jitterY) / max(inDim, vec2<f32>(1.0)), vec2<f32>(0.0), vec2<f32>(1.0));
+  let curSample = textureSampleLevel(inputTex, linearSampler, uvUnjit, 0.0);
+  let cCur = sampleCatmull5(inputTex, uvUnjit, inDim);
+
+  if (params.isCut != 0u) {
+    textureStore(curAccumOut, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(cCur, curSample.a));
+    return;
+  }
+
+  // 3x3 YCoCg neighborhood variance box at internal res
+  let inInv = 1.0 / max(inDim, vec2<f32>(1.0));
+  var m1 = vec3<f32>(0.0);
+  var m2 = vec3<f32>(0.0);
+  for (var dy = -1; dy <= 1; dy++) {
+    for (var dx = -1; dx <= 1; dx++) {
+      let s = clean3(textureSampleLevel(inputTex, linearSampler, clamp(uvUnjit + vec2<f32>(f32(dx), f32(dy)) * inInv, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb, 0.0, 16.0);
+      let ycc = rgbToYCoCg(s);
+      m1 += ycc;
+      m2 += ycc * ycc;
+    }
+  }
+  m1 *= (1.0 / 9.0);
+  let sigma = sqrt(max(m2 * (1.0 / 9.0) - m1 * m1, vec3<f32>(0.0)));
+
+  let vs = textureDimensions(velTex);
+  let mv = textureLoad(velTex, vec2<i32>(clamp(i32(uv.x * f32(vs.x)), 0, i32(vs.x) - 1), clamp(i32(uv.y * f32(vs.y)), 0, i32(vs.y) - 1)), 0).xy;
+  let mvClean = select(vec2<f32>(0.0), mv, mv == mv);
+  let flowUv = vec2<f32>(mvClean.x * 0.5, -mvClean.y * 0.5);
+  let uvPrev = uv - flowUv;
+  let inBounds = select(0.0, 1.0, all(uvPrev >= vec2<f32>(0.0)) && all(uvPrev <= vec2<f32>(1.0)));
+
+  let cPrevRaw = select(cCur, sampleCatmull5(prevAccumTex, clamp(uvPrev, vec2<f32>(0.0), vec2<f32>(1.0)), vec2<f32>(f32(params.w), f32(params.h))), inBounds > 0.5);
+  let yCur = rgbToYCoCg(cCur);
+  let yPrev = rgbToYCoCg(cPrevRaw);
+
+  let ds = textureDimensions(depthTex);
+  let rawD = textureLoad(depthTex, vec2<i32>(clamp(i32(uv.x * f32(ds.x)), 0, i32(ds.x) - 1), clamp(i32(uv.y * f32(ds.y)), 0, i32(ds.y) - 1)), 0);
+  let isHull = 1.0 - smoothstep(0.9985, 0.9998, select(1.0, rawD, rawD == rawD));
+  let ms = textureDimensions(mrTex);
+  let mr = textureLoad(mrTex, vec2<i32>(clamp(i32(uv.x * f32(ms.x)), 0, i32(ms.x) - 1), clamp(i32(uv.y * f32(ms.y)), 0, i32(ms.y) - 1)), 0).rg;
+  let rough = clamp(select(0.5, mr.x, mr.x == mr.x), 0.0, 1.0);
+
+  let diff = abs(yCur - yPrev);
+  let f0 = vec4<f32>(min(diff.x, 4.0), min(diff.y, 4.0), min(diff.z, 4.0), min(sigma.x, 4.0));
+  let f1 = vec4<f32>(min(sigma.y, 4.0), min(sigma.z, 4.0), min(length(flowUv) * 32.0, 4.0), inBounds);
+  let f2 = vec4<f32>(isHull, rough, clamp(params.internalScale, 0.25, 1.0), clamp(abs(rawD - 0.5), 0.0, 1.0));
+
+  var h = array<f32, 8>();
+  let b1 = weights[${Q_BT1}u];
+  let b1Lo = unpackLo32(b1); let b1Hi = unpackHi32(b1);
+  for (var oc = 0u; oc < 8u; oc++) {
+    let q = ${Q_T1}u + oc * 2u;
+    let w0 = weights[q]; let w1 = weights[q + 1u];
+    let bias = select(b1Hi[oc - 4u], b1Lo[oc], oc < 4u);
+    let z = clamp(bias + dot(unpackLo32(w0), f0) + dot(unpackHi32(w0), f1) + dot(unpackLo32(w1), f2), -10.0, 10.0);
+    h[oc] = z / (1.0 + exp(-z));
+  }
+  let h0 = vec4<f32>(h[0], h[1], h[2], h[3]);
+  let h1 = vec4<f32>(h[4], h[5], h[6], h[7]);
+  let b2 = unpackLo32(weights[${Q_BT2}u]);
+  let wt0 = weights[${Q_T2}u]; let wt1 = weights[${Q_T2 + 1}u];
+  let g0 = sigmoidF32(b2.x + dot(unpackLo32(wt0), h0) + dot(unpackHi32(wt0), h1));
+  let g1 = sigmoidF32(b2.y + dot(unpackLo32(wt1), h0) + dot(unpackHi32(wt1), h1));
+
+  // Hulls accumulate aggressively for 0.33x/0.45x crisp masts; waves stay fresh to avoid blotchy haze
+  let alpha = select(1.0, mix(0.06, 0.42, g0) + (1.0 - isHull) * 0.14, inBounds > 0.5);
+  let gamma = mix(0.85, 2.25, g1);
+  let yClipped = clamp(yPrev, m1 - sigma * gamma, m1 + sigma * gamma);
+  var outRgb = yCoCgToRgb(mix(yClipped, yCur, clamp(alpha, 0.06, 1.0)));
+  // Subtle RCAS-like micro-sharpen on hull edges without haloing sky/ocean
+  let sharpAmt = isHull * clamp(1.0 - params.internalScale, 0.0, 0.65) * 0.38;
+  outRgb = clamp(outRgb + (cCur - yCoCgToRgb(m1)) * sharpAmt, vec3<f32>(0.0), vec3<f32>(16.0));
+  textureStore(curAccumOut, vec2<i32>(i32(gid.x), i32(gid.y)), vec4<f32>(outRgb, curSample.a));
 }
 `;
 }
@@ -253,7 +403,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= params.hw || gid.y >= params.hh) { return; }
   let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) / vec2<f32>(f32(params.hw), f32(params.hh));
 
-  // Direct RGB (2x2 gamma-2.0 box avg)
   let x0 = i32(gid.x * 2u); let y0 = i32(gid.y * 2u);
   let mx = i32(params.w) - 1; let my = i32(params.h) - 1;
   let c00 = sqrt(clean3(textureLoad(inputTex, vec2<i32>(min(x0, mx), min(y0, my)), 0).rgb, 0.0, 1.0));
@@ -262,11 +411,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let c11 = sqrt(clean3(textureLoad(inputTex, vec2<i32>(min(x0 + 1, mx), min(y0 + 1, my)), 0).rgb, 0.0, 1.0));
   let rgb = (c00 + c10 + c01 + c11) * 0.25;
 
-  // Raw ray probes (hardware bilinear)
-  let rawGi = clean3(textureSampleLevel(rawGiTex, linearSampler, uv, 0.0).rgb, 0.0, 3.0);
+  let rawGi = clean3(textureSampleLevel(rawGiTex, linearSampler, uv, 0.0).rgb, 0.0, 2.5);
   let rawAoRaw = textureSampleLevel(rawAoTex, linearSampler, uv, 0.0).r;
   let rawAo = clamp(select(1.0, rawAoRaw, rawAoRaw == rawAoRaw), 0.0, 1.0);
-  let rawSsr = clean4(textureSampleLevel(rawSsrTex, linearSampler, uv, 0.0), 0.0, 4.0);
+  let rawSsr = clean4(textureSampleLevel(rawSsrTex, linearSampler, uv, 0.0), 0.0, 3.0);
   let albedo = clean3(textureSampleLevel(albedoTex, linearSampler, uv, 0.0).rgb, 0.0, 1.0);
 
   let ds = textureDimensions(depthTex);
@@ -286,7 +434,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let rgh = clamp(select(0.5, mr.x, mr.x == mr.x), 0.0, 1.0);
   let met = clamp(select(0.0, mr.y, mr.y == mr.y), 0.0, 1.0);
 
-  // Motion-reprojected 4ch temporal latent history (zeroed on camera cut or out-of-bounds)
   var prevLat = vec4<f32>(0.0);
   if (params.isCut == 0u) {
     let vs = textureDimensions(velTex);
@@ -305,20 +452,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let f4 = F4(F(nrm.y), F(nrm.z), F(rgh), F(met));
   let f5 = F4(prevLat);
 
-  let b0 = weights[${Q_B_ENC}u];
-  let b1 = weights[${Q_B_ENC + 1}u];
+  let b0 = weights[${Q_B_ENC}u]; let b1 = weights[${Q_B_ENC + 1}u];
   let a0 = siluF4(unpackLo(b0) + F4(encDot(0u,f0,f1,f2,f3,f4,f5), encDot(1u,f0,f1,f2,f3,f4,f5), encDot(2u,f0,f1,f2,f3,f4,f5), encDot(3u,f0,f1,f2,f3,f4,f5)));
   let a1 = siluF4(unpackHi(b0) + F4(encDot(4u,f0,f1,f2,f3,f4,f5), encDot(5u,f0,f1,f2,f3,f4,f5), encDot(6u,f0,f1,f2,f3,f4,f5), encDot(7u,f0,f1,f2,f3,f4,f5)));
   let a2 = siluF4(unpackLo(b1) + F4(encDot(8u,f0,f1,f2,f3,f4,f5), encDot(9u,f0,f1,f2,f3,f4,f5), encDot(10u,f0,f1,f2,f3,f4,f5), encDot(11u,f0,f1,f2,f3,f4,f5)));
   let a3 = siluF4(unpackHi(b1) + F4(encDot(12u,f0,f1,f2,f3,f4,f5), encDot(13u,f0,f1,f2,f3,f4,f5), encDot(14u,f0,f1,f2,f3,f4,f5), encDot(15u,f0,f1,f2,f3,f4,f5)));
   let idx = (gid.y * params.hw + gid.x) * 2u;
-  h0Out[idx] = pack8(a0, a1);
-  h0Out[idx + 1u] = pack8(a2, a3);
+  h0Out[idx] = pack8(a0, a1); h0Out[idx + 1u] = pack8(a2, a3);
 }
 `;
 }
 
-// Pass 2: Half-res 16-ch DW3x3 + PW(16->16, SiLU)
 function buildR1aWgsl(usesF16: boolean): string {
   const Q_DW = NDS2_OFF.W_R1A_DW >> 3;
   const Q_DWB = NDS2_OFF.B_R1A_DW >> 3;
@@ -330,7 +474,7 @@ ${buildCommonWgsl(usesF16)}
 @group(0) @binding(1) var<uniform> weights: array<vec4<u32>, ${UNIFORM_VEC4_COUNT}>;
 @group(0) @binding(2) var<storage, read_write> dst: array<vec4<u32>>;
 @group(0) @binding(3) var<uniform> params: Params;
-var<workgroup> tile: array<vec4<u32>, 200>; // 10x10x2
+var<workgroup> tile: array<vec4<u32>, 200>;
 
 fn pwDot(oc: u32, d0: F4, d1: F4, d2: F4, d3: F4) -> F {
   let q = ${Q_PW}u + oc * 2u;
@@ -382,7 +526,6 @@ fn main(
 `;
 }
 
-// Pass 3: Stride-2 DW3x3 (16ch) + PW(16->24, SiLU) -> quarter-res Q0
 function buildDown4Wgsl(usesF16: boolean): string {
   const Q_DW = NDS2_OFF.W_DN_DW >> 3;
   const Q_DWB = NDS2_OFF.B_DN_DW >> 3;
@@ -434,7 +577,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 }
 
-// Passes 4-5: Quarter-res 24-ch DW3x3 + PW(24->24)
 function buildQDwSep24Wgsl(
   usesF16: boolean,
   dwW: number, dwB: number, pwW: number, pwB: number,
@@ -514,14 +656,12 @@ fn main(
 `;
 }
 
-// Pass 6: Quarter-res SE GAP reduction (strictly f32 over 1/16 screen pixels!)
 const SE_SUM_WGSL = `
 ${buildCommonWgsl(false)}
 @group(0) @binding(0) var<storage, read> q1In: array<vec4<u32>>;
 @group(0) @binding(1) var<storage, read_write> partials: array<f32>;
 @group(0) @binding(2) var<uniform> params: Params;
 var<workgroup> sh: array<f32, 256>;
-
 @compute @workgroup_size(256)
 fn main(@builtin(workgroup_id) wgid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {
   let totalPx = params.qw * params.qh;
@@ -539,11 +679,7 @@ fn main(@builtin(workgroup_id) wgid: vec3<u32>, @builtin(local_invocation_id) li
     s4 += unpackLo32(v2); s5 += unpackHi32(v2);
     p += stride;
   }
-  let acc = array<f32, 24>(
-    s0.x,s0.y,s0.z,s0.w, s1.x,s1.y,s1.z,s1.w,
-    s2.x,s2.y,s2.z,s2.w, s3.x,s3.y,s3.z,s3.w,
-    s4.x,s4.y,s4.z,s4.w, s5.x,s5.y,s5.z,s5.w,
-  );
+  let acc = array<f32, 24>(s0.x,s0.y,s0.z,s0.w, s1.x,s1.y,s1.z,s1.w, s2.x,s2.y,s2.z,s2.w, s3.x,s3.y,s3.z,s3.w, s4.x,s4.y,s4.z,s4.w, s5.x,s5.y,s5.z,s5.w);
   for (var c = 0u; c < 24u; c++) {
     sh[lid.x] = acc[c];
     workgroupBarrier();
@@ -557,7 +693,6 @@ fn main(@builtin(workgroup_id) wgid: vec3<u32>, @builtin(local_invocation_id) li
 }
 `;
 
-// Pass 7: SE MLP (24 -> 8 SiLU -> 24 Sigmoid, strictly f32)
 const SE_MLP_WGSL = `
 ${buildCommonWgsl(false)}
 @group(0) @binding(0) var<storage, read> partials: array<f32>;
@@ -567,7 +702,6 @@ ${buildCommonWgsl(false)}
 var<workgroup> gap: array<vec4<f32>, 6>;
 var<workgroup> hid0: vec4<f32>;
 var<workgroup> hid1: vec4<f32>;
-
 @compute @workgroup_size(24)
 fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
   let c = lid.x;
@@ -579,7 +713,6 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
   else if (c < 12u) { gap[2][c - 8u] = val; } else if (c < 16u) { gap[3][c - 12u] = val; }
   else if (c < 20u) { gap[4][c - 16u] = val; } else { gap[5][c - 20u] = val; }
   workgroupBarrier();
-
   if (c < 8u) {
     let q = ${NDS2_OFF.W_SE1 >> 3}u + c * 3u;
     let w0 = weights[q]; let w1 = weights[q + 1u]; let w2 = weights[q + 2u];
@@ -593,16 +726,13 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
     if (c < 4u) { hid0[c] = act; } else { hid1[c - 4u] = act; }
   }
   workgroupBarrier();
-
   let w2 = weights[${NDS2_OFF.W_SE2 >> 3}u + c];
-  let bq = ${NDS2_OFF.B_SE2 >> 3}u + (c >> 3u);
-  let bv2 = weights[bq];
+  let bv2 = weights[${NDS2_OFF.B_SE2 >> 3}u + (c >> 3u)];
   let bs2 = select(unpackHi32(bv2), unpackLo32(bv2), (c & 7u) < 4u);
   seScale[c] = sigmoidF32(bs2[c & 3u] + dot(unpackLo32(w2), hid0) + dot(unpackHi32(w2), hid1));
 }
 `;
 
-// Pass 8: Half-res UP_FUSE (upsample SE-gated Q1(24) + H1(16) -> 40->16 SiLU + EG -> 16->16 -> 4 RGBA16F outputs)
 function buildUpFuseWgsl(usesF16: boolean): string {
   const Q_FUSE = NDS2_OFF.W_FUSE >> 3;
   const Q_BFUSE = NDS2_OFF.B_FUSE >> 3;
@@ -636,7 +766,6 @@ fn fuseDot(oc: u32, u0: F4, u1: F4, u2: F4, u3: F4, u4: F4, u5: F4, s0: F4, s1: 
        + dot(unpackLo(w3), s0) + dot(unpackHi(w3), s1)
        + dot(unpackLo(w4), s2) + dot(unpackHi(w4), s3);
 }
-
 fn headDot(oc: u32, f0: F4, f1: F4, f2: F4, f3: F4) -> F {
   let q = ${Q_HEAD}u + oc * 2u;
   let w0 = weights[q]; let w1 = weights[q + 1u];
@@ -646,7 +775,6 @@ fn headDot(oc: u32, f0: F4, f1: F4, f2: F4, f3: F4) -> F {
 @compute @workgroup_size(16, 16)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (gid.x >= params.hw || gid.y >= params.hh) { return; }
-  // Bilinear upsample quarter-res Q1 (24ch)
   let fx = clamp((f32(gid.x) + 0.5) * (f32(params.qw) / f32(params.hw)) - 0.5, 0.0, f32(params.qw - 1u));
   let fy = clamp((f32(gid.y) + 0.5) * (f32(params.qh) / f32(params.hh)) - 0.5, 0.0, f32(params.qh - 1u));
   let x0 = u32(floor(fx)); let y0 = u32(floor(fy));
@@ -672,7 +800,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   var f2 = siluF4(unpackLo(fb1) + F4(fuseDot(8u,u0,u1,u2,u3,u4,u5,s0,s1,s2,s3), fuseDot(9u,u0,u1,u2,u3,u4,u5,s0,s1,s2,s3), fuseDot(10u,u0,u1,u2,u3,u4,u5,s0,s1,s2,s3), fuseDot(11u,u0,u1,u2,u3,u4,u5,s0,s1,s2,s3)));
   var f3 = siluF4(unpackHi(fb1) + F4(fuseDot(12u,u0,u1,u2,u3,u4,u5,s0,s1,s2,s3), fuseDot(13u,u0,u1,u2,u3,u4,u5,s0,s1,s2,s3), fuseDot(14u,u0,u1,u2,u3,u4,u5,s0,s1,s2,s3), fuseDot(15u,u0,u1,u2,u3,u4,u5,s0,s1,s2,s3)));
 
-  // Spatial edge gate over fused 16ch feature
   let ew0 = weights[${Q_EG}u]; let ew1 = weights[${Q_EG + 1}u];
   let bEg = unpackLo32(weights[${Q_TAIL}u]).x;
   let eg = F(sigmoidF32(bEg + f32(dot(f0, unpackLo(ew0)) + dot(f1, unpackHi(ew0)) + dot(f2, unpackLo(ew1)) + dot(f3, unpackHi(ew1)))));
@@ -684,7 +811,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let o2 = vec4<f32>(unpackLo(hbb1) + F4(headDot(8u,f0,f1,f2,f3), headDot(9u,f0,f1,f2,f3), headDot(10u,f0,f1,f2,f3), headDot(11u,f0,f1,f2,f3)));
   let o3 = vec4<f32>(unpackHi(hbb1) + F4(headDot(12u,f0,f1,f2,f3), headDot(13u,f0,f1,f2,f3), headDot(14u,f0,f1,f2,f3), headDot(15u,f0,f1,f2,f3)));
 
-  // Residual RR reconstruction anchored to raw ray probes (5-tap Karis-clamped SSR kills 1-spp fireflies!)
+  // 5-tap Karis/neighborhood SSR firefly clamp kills 1-spp sparkles on dark steel decks
   let uv = (vec2<f32>(f32(gid.x), f32(gid.y)) + 0.5) / vec2<f32>(f32(params.hw), f32(params.hh));
   let rawGi = clean3(textureSampleLevel(rawGiTex, linearSampler, uv, 0.0).rgb, 0.0, 2.5);
   let rawAoRaw = textureSampleLevel(rawAoTex, linearSampler, uv, 0.0).r;
@@ -719,7 +846,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 }
 
-// Pass 9: Full-res Albedo-Demodulated Physical Remodulation + Neural Detail/Contrast Synthesizer
 function buildDecSynthWgsl(usesF16: boolean): string {
   const Q_S1 = NDS2_OFF.W_SYNTH1 >> 3;
   const Q_BS1 = NDS2_OFF.B_SYNTH1 >> 3;
@@ -740,7 +866,7 @@ ${buildCommonWgsl(usesF16)}
 @group(0) @binding(10) var outTex: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(11) var<uniform> params: Params;
 
-var<workgroup> rgbTile: array<F4, 324>; // 18x18 (r, g, b, luma) gamma-2.0
+var<workgroup> rgbTile: array<F4, 324>;
 
 fn s1Dot(oc: u32, v0: F4, v1: F4, v2: F4, v3: F4) -> F {
   let q = ${Q_S1}u + oc * 2u;
@@ -801,14 +927,13 @@ fn main(
   let mr = textureLoad(mrTex, vec2<i32>(clamp(i32(uv.x * f32(ms.x)), 0, i32(ms.x) - 1), clamp(i32(uv.y * f32(ms.y)), 0, i32(ms.y) - 1)), 0).rg;
   let rough = clamp(select(0.5, mr.x, mr.x == mr.x), 0.04, 1.0);
 
-  // Physical Albedo Remodulation on opaque hulls (ocean & sky remain untouched!)
   let aoMix = mix(1.0, clamp(rrGiAo.a, 0.55, 1.0), isHull);
   let giIrr = clamp(rrGiAo.rgb, vec3<f32>(0.0), vec3<f32>(2.5));
   let gi1 = alb * giIrr;
   let giBounce = (gi1 + alb * gi1 * 0.45) * isHull;
   var remod = max(directLin, vec3<f32>(0.0)) * aoMix + giBounce;
   let ssrLum = dot(rrSsr.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-  remod = mix(remod, clamp(rrSsr.rgb, vec3<f32>(0.0), vec3<f32>(12.0)), clamp(rrSsr.a, 0.0, 0.55) * isHull);
+  remod = mix(remod, clamp(rrSsr.rgb, vec3<f32>(0.0), vec3<f32>(8.0)), clamp(rrSsr.a, 0.0, 0.45) * isHull);
 
   let hdrExcess = max(remod - vec3<f32>(1.0), vec3<f32>(0.0));
   let remodEnc = sqrt(clamp(remod, vec3<f32>(0.0), vec3<f32>(1.0)));
@@ -901,12 +1026,13 @@ export async function createWebGpuCdiNdlss2Runtime(
     usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST,
   });
   device.queue.writeBuffer(weightsBuf, 0, buildFallbackWeightsU16());
-  const paramsBuf = device.createBuffer({ size: 48, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
+  const paramsBuf = device.createBuffer({ size: 64, usage: GPU_BUFFER_USAGE.UNIFORM | GPU_BUFFER_USAGE.COPY_DST });
 
   const makePipeline = (code: string) =>
     device.createComputePipelineAsync({ layout: "auto", compute: { module: device.createShaderModule({ code }), entryPoint: "main" } });
 
-  const [pEnc, pR1a, pDown4, pQ1a, pQ1b, pSeSum, pSeMlp, pUpFuse, pDecSynth] = await Promise.all([
+  const [pTaau, pEnc, pR1a, pDown4, pQ1a, pQ1b, pSeSum, pSeMlp, pUpFuse, pDecSynth] = await Promise.all([
+    makePipeline(buildNeuralTaauWgsl(usesF16)),
     makePipeline(buildEncHalfWgsl(usesF16)),
     makePipeline(buildR1aWgsl(usesF16)),
     makePipeline(buildDown4Wgsl(usesF16)),
@@ -923,6 +1049,8 @@ export async function createWebGpuCdiNdlss2Runtime(
   let latentA: any = null, latentB: any = null;
   let latentAView: any = null, latentBView: any = null;
   let rrGiAoView: any = null, rrSsrView: any = null, guideView: any = null;
+  let accumA: any = null, accumB: any = null;
+  let accumAView: any = null, accumBView: any = null;
   let pingPong = 0;
   let pendingCut = true;
   let hasHistory = false;
@@ -931,19 +1059,21 @@ export async function createWebGpuCdiNdlss2Runtime(
   const bufSeScale = device.createBuffer({ size: 24 * 4, usage: GPU_BUFFER_USAGE.STORAGE });
 
   let bgR1a: any = null, bgDown4: any = null, bgQ1a: any = null, bgQ1b: any = null, bgSeSum: any = null, bgSeMlp: any = null;
+  let cachedTaauKey: any = null, cachedBgTaauA: any = null, cachedBgTaauB: any = null;
   let cachedEncKey: any = null, cachedBgEncA: any = null, cachedBgEncB: any = null;
   let cachedUpKey: any = null, cachedBgUpA: any = null, cachedBgUpB: any = null;
   let cachedDecKey: any = null, cachedBgDec: any = null;
 
-  const makeHalfTex = () => device.createTexture({
-    size: [hw, hh, 1],
+  const makeTex = (tw: number, th: number) => device.createTexture({
+    size: [tw, th, 1],
     format: "rgba16float",
     usage: GPU_TEX_USAGE.TEXTURE_BINDING | GPU_TEX_USAGE.STORAGE_BINDING,
   });
 
   const allocScratch = () => {
     bufH0?.destroy(); bufH1?.destroy(); bufQ0?.destroy(); bufQT?.destroy(); bufQ1?.destroy();
-    rrGiAoTex?.destroy(); rrSsrTex?.destroy(); guideTex?.destroy(); latentA?.destroy(); latentB?.destroy();
+    rrGiAoTex?.destroy(); rrSsrTex?.destroy(); guideTex?.destroy();
+    latentA?.destroy(); latentB?.destroy(); accumA?.destroy(); accumB?.destroy();
 
     const halfBytes = Math.max(64, hw * hh * 2 * 16);
     const qBytes = Math.max(96, qw * qh * 3 * 16);
@@ -953,11 +1083,13 @@ export async function createWebGpuCdiNdlss2Runtime(
     bufQT = device.createBuffer({ size: qBytes, usage: GPU_BUFFER_USAGE.STORAGE });
     bufQ1 = device.createBuffer({ size: qBytes, usage: GPU_BUFFER_USAGE.STORAGE });
 
-    rrGiAoTex = makeHalfTex(); rrGiAoView = rrGiAoTex.createView();
-    rrSsrTex = makeHalfTex(); rrSsrView = rrSsrTex.createView();
-    guideTex = makeHalfTex(); guideView = guideTex.createView();
-    latentA = makeHalfTex(); latentAView = latentA.createView();
-    latentB = makeHalfTex(); latentBView = latentB.createView();
+    rrGiAoTex = makeTex(hw, hh); rrGiAoView = rrGiAoTex.createView();
+    rrSsrTex = makeTex(hw, hh); rrSsrView = rrSsrTex.createView();
+    guideTex = makeTex(hw, hh); guideView = guideTex.createView();
+    latentA = makeTex(hw, hh); latentAView = latentA.createView();
+    latentB = makeTex(hw, hh); latentBView = latentB.createView();
+    accumA = makeTex(w, h); accumAView = accumA.createView();
+    accumB = makeTex(w, h); accumBView = accumB.createView();
     hasHistory = false;
     pendingCut = true;
 
@@ -1015,6 +1147,7 @@ export async function createWebGpuCdiNdlss2Runtime(
         { binding: 3, resource: { buffer: paramsBuf } },
       ],
     });
+    cachedTaauKey = null; cachedBgTaauA = null; cachedBgTaauB = null;
     cachedEncKey = null; cachedBgEncA = null; cachedBgEncB = null;
     cachedUpKey = null; cachedBgUpA = null; cachedBgUpB = null;
     cachedDecKey = null; cachedBgDec = null;
@@ -1033,7 +1166,7 @@ export async function createWebGpuCdiNdlss2Runtime(
         fetch("/models/cdi-ndlss2-meta.json").catch(() => null),
       ]);
       if (disposed || !binRes.ok) return;
-      const parsed = parseNds2V4Bin(await binRes.arrayBuffer());
+      const parsed = parseNds2V5Bin(await binRes.arrayBuffer());
       if (!parsed || disposed) return;
       device.queue.writeBuffer(weightsBuf, 0, parsed);
       weightsLoaded = true;
@@ -1042,7 +1175,7 @@ export async function createWebGpuCdiNdlss2Runtime(
     } catch { /* keep fallback */ }
   })();
 
-  const paramsView = new ArrayBuffer(48);
+  const paramsView = new ArrayBuffer(64);
   const paramsU32 = new Uint32Array(paramsView);
   const paramsF32 = new Float32Array(paramsView);
 
@@ -1055,9 +1188,7 @@ export async function createWebGpuCdiNdlss2Runtime(
     get weightsLoaded() { return weightsLoaded; },
     get weightsSource() { return weightsSource; },
     get meta() { return meta; },
-    notifySceneCut() {
-      pendingCut = true;
-    },
+    notifySceneCut() { pendingCut = true; },
     setWeightsOverride(weights: Float32Array) {
       if (weights.length !== CDI_NDLSS2_PARAM_COUNT) return;
       const u16 = new Uint16Array(UNIFORM_VEC4_COUNT * 8);
@@ -1096,6 +1227,7 @@ export async function createWebGpuCdiNdlss2Runtime(
       const mrTex = inputs.metalRoughGpuTex ?? fallbackBlackGpu;
       const vTex = inputs.velGpuTex ?? fallbackBlackGpu;
       const rTex = inputs.revealageGpuTex ?? fallbackWhiteGpu;
+      const useNeuralTaau = Boolean(inputs.neuralTaauEnabled);
 
       const isCut = pendingCut || inputs.cameraCut || !hasHistory;
       pendingCut = false;
@@ -1107,18 +1239,50 @@ export async function createWebGpuCdiNdlss2Runtime(
       paramsF32[9] = Math.max(inputs.nearPlane + 1, inputs.farPlane);
       paramsF32[10] = Math.max(0, Math.min(1, inputs.reactiveStrength));
       paramsF32[11] = Math.max(0.1, Math.min(1.5, inputs.styleGain));
+      paramsF32[12] = inputs.jitterX ?? 0;
+      paramsF32[13] = inputs.jitterY ?? 0;
+      paramsF32[14] = inputs.internalScale ?? 0.62;
+      paramsF32[15] = useNeuralTaau ? 1.0 : 0.0;
       device.queue.writeBuffer(paramsBuf, 0, paramsView);
 
+      if (useNeuralTaau) {
+        if (!cachedTaauKey || cachedTaauKey.inTex !== inTex || cachedTaauKey.vTex !== vTex || cachedTaauKey.dTex !== dTex || cachedTaauKey.mrTex !== mrTex) {
+          cachedTaauKey = { inTex, vTex, dTex, mrTex };
+          const makeTaauBg = (prevView: any, curView: any) => device.createBindGroup({
+            layout: pTaau.getBindGroupLayout(0),
+            entries: [
+              { binding: 0, resource: inTex.createView() },
+              { binding: 1, resource: prevView },
+              { binding: 2, resource: vTex.createView() },
+              { binding: 3, resource: dTex.createView({ aspect: "depth-only" }) },
+              { binding: 4, resource: mrTex.createView() },
+              { binding: 5, resource: linearSampler },
+              { binding: 6, resource: { buffer: weightsBuf } },
+              { binding: 7, resource: curView },
+              { binding: 8, resource: { buffer: paramsBuf } },
+            ],
+          });
+          cachedBgTaauA = makeTaauBg(accumAView, accumBView);
+          cachedBgTaauB = makeTaauBg(accumBView, accumAView);
+        }
+      }
+
+      const effInA = useNeuralTaau ? accumB : inTex;
+      const effInB = useNeuralTaau ? accumA : inTex;
+      const effInViewA = useNeuralTaau ? accumBView : inTex.createView();
+      const effInViewB = useNeuralTaau ? accumAView : inTex.createView();
+
       if (
-        !cachedEncKey || cachedEncKey.inTex !== inTex || cachedEncKey.giTex !== giTex ||
-        cachedEncKey.aoTex !== aoTex || cachedEncKey.ssrTex !== ssrTex || cachedEncKey.albTex !== albTex ||
-        cachedEncKey.dTex !== dTex || cachedEncKey.nTex !== nTex || cachedEncKey.mrTex !== mrTex || cachedEncKey.vTex !== vTex
+        !cachedEncKey || cachedEncKey.taau !== useNeuralTaau || cachedEncKey.inTex !== inTex ||
+        cachedEncKey.giTex !== giTex || cachedEncKey.aoTex !== aoTex || cachedEncKey.ssrTex !== ssrTex ||
+        cachedEncKey.albTex !== albTex || cachedEncKey.dTex !== dTex || cachedEncKey.nTex !== nTex ||
+        cachedEncKey.mrTex !== mrTex || cachedEncKey.vTex !== vTex
       ) {
-        cachedEncKey = { inTex, giTex, aoTex, ssrTex, albTex, dTex, nTex, mrTex, vTex };
-        const makeEncBg = (prevLatView: any) => device.createBindGroup({
+        cachedEncKey = { taau: useNeuralTaau, inTex, giTex, aoTex, ssrTex, albTex, dTex, nTex, mrTex, vTex };
+        const makeEncBg = (rgbView: any, prevLatView: any) => device.createBindGroup({
           layout: pEnc.getBindGroupLayout(0),
           entries: [
-            { binding: 0, resource: inTex.createView() },
+            { binding: 0, resource: rgbView },
             { binding: 1, resource: giTex.createView() },
             { binding: 2, resource: aoTex.createView() },
             { binding: 3, resource: ssrTex.createView() },
@@ -1134,8 +1298,8 @@ export async function createWebGpuCdiNdlss2Runtime(
             { binding: 13, resource: { buffer: paramsBuf } },
           ],
         });
-        cachedBgEncA = makeEncBg(latentAView);
-        cachedBgEncB = makeEncBg(latentBView);
+        cachedBgEncA = makeEncBg(effInViewA, latentAView);
+        cachedBgEncB = makeEncBg(effInViewB, latentBView);
       }
 
       if (!cachedUpKey || cachedUpKey.giTex !== giTex || cachedUpKey.aoTex !== aoTex || cachedUpKey.ssrTex !== ssrTex) {
@@ -1162,19 +1326,21 @@ export async function createWebGpuCdiNdlss2Runtime(
         cachedBgUpB = makeUpBg(latentAView);
       }
 
+      const activeDecIn = pingPong === 0 ? effInA : effInB;
       if (
-        !cachedDecKey || cachedDecKey.inTex !== inTex || cachedDecKey.albTex !== albTex ||
-        cachedDecKey.dTex !== dTex || cachedDecKey.mrTex !== mrTex || cachedDecKey.rTex !== rTex || cachedDecKey.outTex !== outGpuTex
+        !cachedDecKey || cachedDecKey.taau !== useNeuralTaau || cachedDecKey.inTex !== inTex ||
+        cachedDecKey.albTex !== albTex || cachedDecKey.dTex !== dTex || cachedDecKey.mrTex !== mrTex ||
+        cachedDecKey.rTex !== rTex || cachedDecKey.outTex !== outGpuTex
       ) {
-        cachedDecKey = { inTex, albTex, dTex, mrTex, rTex, outTex: outGpuTex };
-        cachedBgDec = device.createBindGroup({
+        cachedDecKey = { taau: useNeuralTaau, inTex, albTex, dTex, mrTex, rTex, outTex: outGpuTex };
+        const makeDecBg = (rgbView: any) => device.createBindGroup({
           layout: pDecSynth.getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: rrGiAoView },
             { binding: 1, resource: rrSsrView },
             { binding: 2, resource: guideView },
             { binding: 3, resource: linearSampler },
-            { binding: 4, resource: inTex.createView() },
+            { binding: 4, resource: rgbView },
             { binding: 5, resource: albTex.createView() },
             { binding: 6, resource: dTex.createView({ aspect: "depth-only" }) },
             { binding: 7, resource: mrTex.createView() },
@@ -1184,10 +1350,14 @@ export async function createWebGpuCdiNdlss2Runtime(
             { binding: 11, resource: { buffer: paramsBuf } },
           ],
         });
+        cachedBgDec = [makeDecBg(effInViewA), makeDecBg(effInViewB)];
       }
+      void activeDecIn;
 
+      const bgTaau = pingPong === 0 ? cachedBgTaauA : cachedBgTaauB;
       const bgEnc = pingPong === 0 ? cachedBgEncA : cachedBgEncB;
       const bgUp = pingPong === 0 ? cachedBgUpA : cachedBgUpB;
+      const bgDec = cachedBgDec[pingPong];
       pingPong = 1 - pingPong;
 
       const gx16 = Math.ceil(w / 16), gy16 = Math.ceil(h / 16);
@@ -1195,7 +1365,7 @@ export async function createWebGpuCdiNdlss2Runtime(
       const hgx8 = Math.ceil(hw / 8), hgy8 = Math.ceil(hh / 8);
       const qgx8 = Math.ceil(qw / 8), qgy8 = Math.ceil(qh / 8);
 
-      const enc = device.createCommandEncoder({ label: "cdi-ndlss22-rr-f16" });
+      const enc = device.createCommandEncoder({ label: "cdi-ndlss22-v5-f16" });
       const pt = inputs.passTimer;
       const runPass = (pipeline: any, bg: any, x: number, y = 1, z = 1, first = false, last = false) => {
         let tw: any = undefined;
@@ -1208,7 +1378,12 @@ export async function createWebGpuCdiNdlss2Runtime(
         cp.setPipeline(pipeline); cp.setBindGroup(0, bg); cp.dispatchWorkgroups(x, y, z); cp.end();
       };
 
-      runPass(pEnc, bgEnc, hgx16, hgy16, 1, true, false);
+      if (useNeuralTaau) {
+        runPass(pTaau, bgTaau, gx16, gy16, 1, true, false);
+        runPass(pEnc, bgEnc, hgx16, hgy16, 1);
+      } else {
+        runPass(pEnc, bgEnc, hgx16, hgy16, 1, true, false);
+      }
       runPass(pR1a, bgR1a, hgx8, hgy8, 1);
       runPass(pDown4, bgDown4, qgx8, qgy8, 1);
       runPass(pQ1a, bgQ1a, qgx8, qgy8, 1);
@@ -1216,7 +1391,7 @@ export async function createWebGpuCdiNdlss2Runtime(
       runPass(pSeSum, bgSeSum, seGroups);
       runPass(pSeMlp, bgSeMlp, 1);
       runPass(pUpFuse, bgUp, hgx16, hgy16, 1);
-      runPass(pDecSynth, cachedBgDec, gx16, gy16, 1, false, true);
+      runPass(pDecSynth, bgDec, gx16, gy16, 1, false, true);
 
       if (pt) pt.commit(enc);
       device.queue.submit([enc.finish()]);
@@ -1227,7 +1402,7 @@ export async function createWebGpuCdiNdlss2Runtime(
       disposed = true;
       bufH0?.destroy(); bufH1?.destroy(); bufQ0?.destroy(); bufQT?.destroy(); bufQ1?.destroy();
       rrGiAoTex?.destroy(); rrSsrTex?.destroy(); guideTex?.destroy();
-      latentA?.destroy(); latentB?.destroy();
+      latentA?.destroy(); latentB?.destroy(); accumA?.destroy(); accumB?.destroy();
       bufSePartials.destroy(); bufSeScale.destroy();
       weightsBuf.destroy(); paramsBuf.destroy();
       fallbackBlackGpu.destroy(); fallbackWhiteGpu.destroy(); fallbackDepthGpu.destroy();

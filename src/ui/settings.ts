@@ -14,7 +14,8 @@ export type UpscalerPresetId =
   | "cdi-ndlss-quality"
   | "cdi-ndlss-balanced"
   | "cdi-ndlss-performance"
-  | "cdi-ndlss-ultra-performance";
+  | "cdi-ndlss-ultra-performance"
+  | "cdi-ndlss-extreme";
 export type UiLanguage = "en" | "zh-CN";
 export type FailureRateSettingPreset = "off" | "low" | "realistic" | "high" | "custom";
 
@@ -84,6 +85,8 @@ export function presetIdToUpscalerSelection(preset: UpscalerPresetId): {
       return { mode: "cdi-ndlss", scale: 0.54, drs: false };
     case "cdi-ndlss-ultra-performance":
       return { mode: "cdi-ndlss", scale: 0.45, drs: false };
+    case "cdi-ndlss-extreme":
+      return { mode: "cdi-ndlss", scale: 0.33, drs: false };
     case "taau-2.0":
       return { mode: "taau", scale: 2.0, drs: false };
     case "taau-1.5":
@@ -113,7 +116,8 @@ export function upscalerSelectionToPresetId(
     if (scale >= 0.67) return "cdi-ndlss-quality";
     if (scale >= 0.58) return "cdi-ndlss-balanced";
     if (scale >= 0.49) return "cdi-ndlss-performance";
-    return "cdi-ndlss-ultra-performance";
+    if (scale >= 0.40) return "cdi-ndlss-ultra-performance";
+    return "cdi-ndlss-extreme";
   }
   if (mode === "fsr1") return "fsr1";
   if (mode === "traa") return "traa";
@@ -161,7 +165,7 @@ export function loadUserSettings(): UserSettings {
           ? "cdi-ndlss"
           : "traa";
     const rawScale = Number(parsed.upscalerScale);
-    const upscalerScale = Number.isFinite(rawScale) ? Math.max(0.45, Math.min(2.0, rawScale)) : 0.75;
+    const upscalerScale = Number.isFinite(rawScale) ? Math.max(0.33, Math.min(2.0, rawScale)) : 0.75;
     const fgModeRaw = (parsed as Partial<UserSettings>).ndlssFgMode;
     const legacyFgBool = Boolean(rawLegacy.ndlssFgEnabled ?? rawLegacy.navalFgEnabled);
     const ndlssFgMode: CdiNdlssFgMode =

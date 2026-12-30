@@ -67,7 +67,7 @@ import type { WebGpuCdiNdlssFgRuntime } from "./webgpu-cdi-ndlss-fg";
 export const OPAQUE_HULL_LAYER = 1;
 
 export interface CdiNcdiNdlssBudget {
-  readonly tier: "NATIVE" | "QUALITY" | "BALANCED" | "PERFORMANCE" | "ULTRA_PERF";
+  readonly tier: "NATIVE" | "QUALITY" | "BALANCED" | "PERFORMANCE" | "ULTRA_PERF" | "EXTREME";
   readonly ssgiScale: number;
   readonly ssgiSlices: number;
   readonly ssgiSteps: number;
@@ -146,6 +146,21 @@ export function resolveCdiNcdiNdlssBudget(
       shadowInterval: 3,
     };
   }
+  if (scale < 0.40) {
+    return {
+      tier: "EXTREME",
+      ssgiScale: isEpic ? 0.35 : 0.25,
+      ssgiSlices: isEpic ? 2 : 1,
+      ssgiSteps: 4,
+      ssrScale: isEpic ? 0.35 : 0.28,
+      denoiseScale: 0.4,
+      godraysScale: 0.28,
+      godraysSteps: 16,
+      planarScale: 0.32,
+      planarInterval: 4,
+      shadowInterval: 4,
+    };
+  }
   return {
     tier: "ULTRA_PERF",
     ssgiScale: isEpic ? 0.35 : 0.3,
@@ -190,6 +205,7 @@ export interface NativeWebGpuPostPipeline {
   readonly cdiNdlssSrWeightsSource: string;
   readonly cdiNdlssParamCount: number;
   readonly cdiNdlssRrActive: boolean;
+  readonly cdiNdlssNeuralTaauActive: boolean;
   readonly cdiNdlssStyle: CdiNdlssStyle;
   captureAlignedDatasetFrame?(): Promise<{
     width: number;
@@ -409,10 +425,10 @@ export function resolveInitialUpscaler(
   const rawScale = Number(params.get("scale"));
   const defaultScale = mode === "traa" ? 1.0 : settingsScale;
   const scale = Number.isFinite(rawScale)
-    ? THREE.MathUtils.clamp(rawScale, 0.45, maxScale)
+    ? THREE.MathUtils.clamp(rawScale, 0.33, maxScale)
     : mode === "traa"
       ? 1.0
-      : THREE.MathUtils.clamp(defaultScale, 0.45, maxScale);
+      : THREE.MathUtils.clamp(defaultScale, 0.33, maxScale);
   return { mode, scale };
 }
 
@@ -510,8 +526,26 @@ export function createNativeWebGpuPostPipeline(
     : "off";
   let cdiNdlssFgEnabled = cdiNdlssFgMode !== "off";
   const rrBypass = params.get("rrBypass") === "1";
+  const taauFallback = params.get("taauFallback") === "1";
   let cdiNdlssStyle: CdiNdlssStyle = options?.initialCdiNdlssStyle ?? "enhanced";
   let rrPendingCut = true;
+  let jitterIdx = 0;
+  const halton = (index: number, base: number): number => {
+    let f = 1;
+    let r = 0;
+    let i = index;
+    while (i > 0) {
+      f /= base;
+      r += f * (i % base);
+      i = Math.floor(i / base);
+    }
+    return r;
+  };
+  const nextHaltonJitter = (): [number, number] => {
+    jitterIdx = (jitterIdx + 1) % 16;
+    const idx = jitterIdx + 1;
+    return [(halton(idx, 2) - 0.5) * 0.75, (halton(idx, 3) - 0.5) * 0.75];
+  };
   const oitEnabled = isEpic && params.get("oit") !== "off";
   const ssrFlag = params.get("ssr");
   const ssrEnabled = ssrFlag === "off"
@@ -573,9 +607,9 @@ export function createNativeWebGpuPostPipeline(
     }
     const tierCap = isEpic ? 2.0 : 1.0;
     const hwCap = Math.floor((maxTextureDim / Math.max(1, outW, outH)) * 100) / 100;
-    const maxAllowedScale = Math.max(0.45, Math.min(tierCap, hwCap));
-    const reqClamped = THREE.MathUtils.clamp(requested, 0.45, tierCap);
-    const effectiveScale = THREE.MathUtils.clamp(reqClamped, 0.45, maxAllowedScale);
+    const maxAllowedScale = Math.max(0.33, Math.min(tierCap, hwCap));
+    const reqClamped = THREE.MathUtils.clamp(requested, 0.33, tierCap);
+    const effectiveScale = THREE.MathUtils.clamp(reqClamped, 0.33, maxAllowedScale);
     const internalWidth = Math.max(1, Math.round(outW * effectiveScale));
     const internalHeight = Math.max(1, Math.round(outH * effectiveScale));
     return {
@@ -1034,13 +1068,17 @@ export function createNativeWebGpuPostPipeline(
     }
 
     // Evaluate upscaler FIRST so TRAA/TAAU claims renderPipelineState.viewOffsetOwner before TemporalReprojectNode.
-    const upscaledColor: any = mode === "cdi-ndlss"
-      ? taauBaseNode.getTextureNode()
-      : mode === "taau"
-        ? taauColorNode
-        : mode === "fsr1"
-          ? fsr1ColorNode
-          : traaColorNode;
+    // When Neural TAAU is active, bypass Three.js TAAUNode completely so post-effects run at internal res!
+    const useNeuralTaauHere = mode === "cdi-ndlss" && Boolean(cdiNdlss2) && !taauFallback;
+    const upscaledColor: any = useNeuralTaauHere
+      ? colorTex
+      : mode === "cdi-ndlss"
+        ? taauBaseNode.getTextureNode()
+        : mode === "taau"
+          ? taauColorNode
+          : mode === "fsr1"
+            ? fsr1ColorNode
+            : traaColorNode;
 
     const rrActive = mode === "cdi-ndlss" && Boolean(cdiNdlss2) && !rrBypass;
     let shadedBase: any;
@@ -1384,6 +1422,9 @@ export function createNativeWebGpuPostPipeline(
     get cdiNdlssRrActive() {
       return activeMode === "cdi-ndlss" && Boolean(cdiNdlss2) && !rrBypass;
     },
+    get cdiNdlssNeuralTaauActive() {
+      return activeMode === "cdi-ndlss" && Boolean(cdiNdlss2) && !taauFallback;
+    },
     get cdiNdlssStyle() {
       return cdiNdlssStyle;
     },
@@ -1504,8 +1545,8 @@ export function createNativeWebGpuPostPipeline(
       drsEmaMs = drsEmaMs === 0 ? frameMs : drsEmaMs * 0.82 + frameMs * 0.18;
       if (nowMs - lastDrsAdjustMs < 600) return false;
       let nextScale = activeScale;
-      if (drsEmaMs > 17.5 && activeScale > 0.45) {
-        nextScale = Math.max(0.45, Number((activeScale - 0.04).toFixed(2)));
+      if (drsEmaMs > 17.5 && activeScale > 0.33) {
+        nextScale = Math.max(0.33, Number((activeScale - 0.04).toFixed(2)));
       } else if (drsEmaMs < 13.5 && activeScale < 1.0) {
         nextScale = Math.min(1.0, Number((activeScale + 0.04).toFixed(2)));
       }
@@ -1535,7 +1576,12 @@ export function createNativeWebGpuPostPipeline(
       if (cdiNdlssSr) void cdiNdlssSr.resize(scaleState.outputWidth, scaleState.outputHeight);
       if (cdiNdlss2) void cdiNdlss2.resize(scaleState.outputWidth, scaleState.outputHeight);
       if (cdiNdlssFg) void cdiNdlssFg.resize(scaleState.outputWidth, scaleState.outputHeight);
-      if (fgCaptureRT) fgCaptureRT.setSize(scaleState.outputWidth, scaleState.outputHeight);
+      if (fgCaptureRT) {
+        const useNt = activeMode === "cdi-ndlss" && Boolean(cdiNdlss2) && !taauFallback;
+        const cw = useNt ? scaleState.internalWidth : scaleState.outputWidth;
+        const ch = useNt ? scaleState.internalHeight : scaleState.outputHeight;
+        fgCaptureRT.setSize(cw, ch);
+      }
     },
     setSsgiEnabled(enabled) {
       const next = ssgiSupported && enabled;
@@ -1806,9 +1852,13 @@ export function createNativeWebGpuPostPipeline(
         postProcessing.outputColorTransform = false;
         postProcessing.needsUpdate = true;
       }
-      if (fgCaptureRT && (fgCaptureRT.width !== scaleState.outputWidth || fgCaptureRT.height !== scaleState.outputHeight)) {
-        fgCaptureRT.setSize(scaleState.outputWidth, scaleState.outputHeight);
+      const useNeuralTaau = useSr && Boolean(cdiNdlss2) && !taauFallback;
+      const targetCapW = useNeuralTaau ? scaleState.internalWidth : scaleState.outputWidth;
+      const targetCapH = useNeuralTaau ? scaleState.internalHeight : scaleState.outputHeight;
+      if (fgCaptureRT && (fgCaptureRT.width !== targetCapW || fgCaptureRT.height !== targetCapH)) {
+        fgCaptureRT.setSize(targetCapW, targetCapH);
       }
+      const [jx, jy] = useNeuralTaau ? nextHaltonJitter() : [0, 0];
 
       if (useFg) {
         // Detect camera cut (position jump or sudden forward-vector snap)
@@ -1824,8 +1874,15 @@ export function createNativeWebGpuPostPipeline(
 
         const prevRt = renderer.getRenderTarget();
         renderer.setRenderTarget(fgCaptureRT!);
-        await postProcessing.renderAsync();
-        renderer.setRenderTarget(prevRt);
+        if (useNeuralTaau) {
+          camera.setViewOffset(targetCapW, targetCapH, jx, jy, targetCapW, targetCapH);
+        }
+        try {
+          await postProcessing.renderAsync();
+        } finally {
+          if (useNeuralTaau) camera.clearViewOffset();
+          renderer.setRenderTarget(prevRt);
+        }
 
         const backend = renderer.backend as unknown as { get: (tex: unknown) => { texture?: any } };
         const revGpuTex = oitRevealageTexture ? (backend.get(oitRevealageTexture)?.texture ?? null) : null;
@@ -1858,6 +1915,10 @@ export function createNativeWebGpuPostPipeline(
               reactiveStrength: isEpic ? 1.0 : 0.0,
               styleGain: cdiNdlssStyle === "neutral" ? 0.62 : 1.0,
               cameraCut: camJump || rrPendingCut,
+              neuralTaauEnabled: useNeuralTaau,
+              jitterX: jx,
+              jitterY: jy,
+              internalScale: activeScale,
               passTimer: srPassTimer,
             })) {
               rrPendingCut = false;
@@ -1899,8 +1960,15 @@ export function createNativeWebGpuPostPipeline(
       maybeScheduleGodrayShadow();
       const prevRt = renderer.getRenderTarget();
       renderer.setRenderTarget(fgCaptureRT!);
-      await postProcessing.renderAsync();
-      renderer.setRenderTarget(prevRt);
+      if (useNeuralTaau) {
+        camera.setViewOffset(targetCapW, targetCapH, jx, jy, targetCapW, targetCapH);
+      }
+      try {
+        await postProcessing.renderAsync();
+      } finally {
+        if (useNeuralTaau) camera.clearViewOffset();
+        renderer.setRenderTarget(prevRt);
+      }
 
       const backend = renderer.backend as unknown as { get: (tex: unknown) => { texture?: any } };
       const revGpuTex = oitRevealageTexture ? (backend.get(oitRevealageTexture)?.texture ?? null) : null;
@@ -1932,6 +2000,10 @@ export function createNativeWebGpuPostPipeline(
             reactiveStrength: isEpic ? 1.0 : 0.0,
             styleGain: cdiNdlssStyle === "neutral" ? 0.62 : 1.0,
             cameraCut: srCamJump || rrPendingCut,
+            neuralTaauEnabled: useNeuralTaau,
+            jitterX: jx,
+            jitterY: jy,
+            internalScale: activeScale,
             passTimer: srPassTimer,
           })) {
             rrPendingCut = false;

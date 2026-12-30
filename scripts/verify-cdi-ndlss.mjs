@@ -369,7 +369,7 @@ report.passed =
   pageErrors.length === 0 &&
   report.telemetry.srBalanced?.cdiNdlss === "active" &&
   report.telemetry.srBalanced?.cdiNdlssVer === "v2" &&
-  report.telemetry.srBalanced?.cdiNdlssParams === 4768 &&
+  report.telemetry.srBalanced?.cdiNdlssParams === 4896 &&
   report.telemetry.srBalanced?.cdiNdlssWeights === "trained-f16-bin" &&
   report.telemetry.srAutoDrs?.cdiNdlssDrs === "on" &&
   report.telemetry.fgAfterCut?.cdiNdlssFg === "on" &&

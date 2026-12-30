@@ -5,6 +5,48 @@ the latest released version.
 
 ## Unreleased
 
+## 1.23.0 - 2026-12-31
+
+### Added
+
+- **Dual-Track Super-Resolution & Observatory Cinematography** (`#159`): dual-track scaling on `EPIC` supporting up to **`2.0× SSAA`** ground-truth reference alongside real-time upscalers and Observatory camera/framing upgrades.
+- **EPIC Round 1 Physical Optics** (`#160`):
+  - **Stochastic GGX SSR** driven by per-pixel `metalRough` MRT for physically varied wet-deck, matte-steel, and polished-radome reflections.
+  - **2-bounce SSGI** fed by `ReprojectedBeautyNode` previous-frame reprojected beauty buffer.
+  - **3D shadow ray-marched Godrays** (`GodraysNode` + `BilateralBlurNode` + `depthAwareBlend`) casting volumetric shafts through radar trusses even when the sun is off-screen.
+  - **Weighted Blended OIT (`OITPassNode`) & depth Soft Particles**, eliminating smoke/plume sorting flicker and hard ship-hull intersections.
+- **`CDI-nDLSS 1`** (`#161`): native FP16 residual AI-SR with OIT Reactive Mask, Smart DRS (`cdi-ndlss-auto`), optical-flow `FG 2×`, 5-tier scaling, and **`3×–5.5×` EPIC FPS optimization**.
+- **`High-WebGPU Base` Tier** (`#163`): automatically enables hardware WebGPU for `high-quality` when a non-fallback adapter is present (SwiftShader/CI remains safely on WebGL2), retaining `metalRough` MRT + `0.35×` mirror SSR + `CDI-nDLSS` / `MFG` while bypassing heavy `EPIC`-only passes.
+- **`CDI-nDLSS 2 / 2.1 / 2.2` Neural Rendering Stack** (`#163`):
+  - **`NDS2 v3` (`2.1`)**: half-res 16ch spatial-major DW-Sep U-Net (`2,692` params) with native WGSL `enable f16;`, hardware-bilinear 8ch guide textures, cached bind groups, **`7.6×–9.6×` faster SR** (`1080p`: `11.48 → 1.32–1.39 ms`), and **`MFG 2×/3×/4×`**.
+  - **`2.2-A` Albedo-Demodulated Temporal Ray Reconstruction (`NDS2 v4`)**: demodulates raw `SSGINode`/`SSRNode` probes with albedo, adds `neutral | enhanced` style presets (`#sbCdiNdlssStyle`, `?ndlssStyle=`, `?rrBypass=1`), and applies a **5-tap Karis/neighborhood SSR firefly clamp** eliminating dark-deck 1-spp specular speckles.
+  - **`2.2-B` Learned FP16 Neural TAAU + `Extreme 0.33×` (`NDS2 v5`, `4,896` params / `9,824 B`)**: adds `cdi-ndlss-extreme` (`0.33×`), `Halton(2,3)` `±0.375 px` camera jitter, internal-res `fgCaptureRT`, **5-tap Catmull-Rom** resampling, `3×3` YCoCg variance clamp, learned `12→8→2` gate, and subtle hull edge micro-sharpening (`?taauFallback=1`). Live `Extreme 0.33×` (`20.64 dB`) beats fallback TAAU `0.45×` (`19.10 dB`) by **`+1.54 dB`**.
+  - **`2.2-C` Decoupled Engine-Guided Neural MFG (`NFG1 v1`, `1,600` params / `3,232 B`)**: half-res flow/occlusion net + full-res synthesis (`?mfgMode=classic` A/B switch), tightened **`±0.012`** residual flow clamp, exact `prevDepth`/`curDepth` disocclusion guard, luminance-dominated residual (`0.14`), and chroma-difference loss (`0.20 * c_loss`). Beats classic velocity warp by **`+0.864 dB`** avg across `t ∈ {0.25, 0.50, 0.75}` (`+1.243 dB` at `t=0.50`).
+
+### Changed
+
+- **Phase 1 Performance Upgrades** (`#163`): converted `CG-57` `Mk 41` VLS wells to merged static meshes + dirty-checked `InstancedMesh` lids wired to `launcher-runtime.ts` and `ship-damage-system.ts`; added dynamic planar reflection exclusion (`setPlanarExclusionCollector`) skipping high-altitude aircraft (`y > 35`), missiles (`y > 40`), and distant ship `highDetail` (`> 220 m`).
+- **Overhauled `README.md` / `README_EN.md`**: replaced legacy `v1.20` / `Kh-22` prose blocks with a modern `v1.23.0` overview, fresh UI-hidden `EPIC + CDI-nDLSS 2.2` hero screenshot (`readme-epic-ndlss22-hero.png`), `40 CU RDNA 3.5` benchmark tables, and fixed `Kisara-Lab/game-coldwar-intercept` release links.
+- Bumped `package.json` and HUD/About metadata (`index.html`) from `1.22.0` to **`1.23.0`**.
+
+### Fixed
+
+- Eliminated `F-14A` jagged black silhouette border caused by `normalize(vec3(0))` NaNs in zero-cleared sky/ocean texels (`safeNormalizeNormal`, NaN sanitization, background depth-jump guard, `#163`).
+- Fixed `TAAU` pale ocean blotch haze over animated waves by raising low-scale `currentFrameWeight` (`#163`).
+- Wired `LABEL_PAIR.ndlssFg` timestamp readback in `src/visual/webgpu-profiler.ts` to report real `gpuNdlssFgMs` (`#163`).
+- Updated `scripts/verify-cdi-ndlss.mjs` to assert `cdiNdlssRr="on"`, `cdiNdlssTaau="neural"`, `cdiNdlssFgBackend="neural-nfg1"`, and exact `srExtreme` (`upscaler="cdi-ndlss"`, `scale="0.33"`) telemetry keys.
+
+### Documentation
+
+- Added bilingual **`CDI-nDLSS 2.2`** encyclopedia pages: `wiki/MECHANICS/CDI_NDLSS.md` and `wiki/en/MECHANICS/CDI_NDLSS.md` (with Mermaid compute graph, `40 CU RDNA 3.5` benchmarks, and 3 staged comparison images in `wiki/assets/rendering/`).
+- Upgraded `wiki/MECHANICS/RENDERING_AND_ENVIRONMENT.md`, `wiki/en/MECHANICS/RENDERING_AND_ENVIRONMENT.md`, and `docs/WEBGPU_ULTRA.md` with EPIC Physical Optics, Dual-Track `2.0× SSAA`, and `High-WebGPU Base`.
+- Updated `wiki/README.md`, `wiki/en/README.md`, `wiki/MECHANICS/README.md`, `wiki/en/MECHANICS/README.md`, `wiki/VERSIONING.md`, and `wiki/en/VERSIONING.md` to `v1.23.0`.
+
+### Verification
+
+- **`40 CU RDNA 3.5` GPU Budgets**: `gpuNdlssSrMs` `720p: 0.69–0.89 ms` / `1080p: 1.60–1.95 ms` (`≤ 2.5 ms`) / `1440p: 3.03–3.16 ms` (`≤ 4.5 ms`); `gpuNdlssFgMs` `720p: 0.40–0.47 ms` / `1080p: 0.93–1.22 ms` (`≤ 1.5 ms`) / `1440p: 1.79–2.28 ms` (`≤ 2.5 ms`).
+- `npm run build` (`tsc && vite build && verify:seo:built`), `npm run verify:seo`, `npm run verify:docs`, `npm run verify:app-smoke`, `npm run verify:cdi-ndlss` (`passed: true`, 0 console/page errors).
+
 ## 1.22.0 - 2026-12-27
 
 ### Added

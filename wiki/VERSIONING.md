@@ -1,6 +1,12 @@
 # Wiki 版本说明
 
-当前 `package.json` 与 HUD 为 **`1.22.0`**（核对日期：2026-12-27）。完整发布记录见 [CHANGELOG](../CHANGELOG.md)。机制、武器与舰船页均以当前源码为准；参数均为游戏化值，历史装备名称不代表现实部署状态。
+当前 `package.json` 与 HUD 为 **`1.23.0`**（核对日期：2026-12-31）。完整发布记录见 [CHANGELOG](../CHANGELOG.md)。机制、武器与舰船页均以当前源码为准；参数均为游戏化值，历史装备名称不代表现实部署状态。
+
+## v1.23.0 新增里程碑
+
+- **自研神经渲染栈 [`CDI-nDLSS 2.2`](MECHANICS/CDI_NDLSS.md)**（`#161` / `#163`）：从 `CDI-nDLSS 1.0` 演进至 **`NDS2 v5`**（`4,896` 参数，反照率解调光线重构 + 5-tap Karis 去萤火虫 + FP16 神经 TAAU + `Extreme 0.33×`）与 **`NFG1 v1`**（`1,600` 参数，深度保护神经 MFG `2×/3×/4×`，较经典速度插值平均 `+0.864 dB`）。
+- **EPIC 第一轮物理光学与双轨超分**（`#159` / `#160`）：Stochastic GGX SSR（逐像素 `metalRough` MRT）、2-bounce SSGI、3D 阴影射线步进 `GodraysNode`、Weighted Blended OIT + 深度软粒子，参考轨最高支持 **`2.0× SSAA`**。
+- **轻量 `High-WebGPU Base` 与 Phase 1 优化**（`#163`）：硬件 WebGPU 环境下 `high-quality` 自动启用轻量原生 WebGPU（无支持/CI 安全回退 WebGL2）；修复 `F-14A` 零法线黑边、`CG-57` `Mk 41` VLS 井盖 `InstancedMesh` 合批、动态平面水反剔除与 `gpuNdlssFgMs` 探针回读。
 
 ## v1.22.0 新增里程碑
 

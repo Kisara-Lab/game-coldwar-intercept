@@ -1,6 +1,12 @@
 # Wiki Versioning
 
-The package and HUD are now **`1.22.0`** (reviewed 2026-12-27). See [CHANGELOG](../../CHANGELOG.md) for the complete release record. Values are game-scaled, not real-world deployment data. Update both languages when mechanisms change.
+The package and HUD are now **`1.23.0`** (reviewed 2026-12-31). See [CHANGELOG](../../CHANGELOG.md) for the complete release record. Values are game-scaled, not real-world deployment data. Update both languages when mechanisms change.
+
+## v1.23.0 highlights
+
+- **In-house neural rendering stack [`CDI-nDLSS 2.2`](MECHANICS/CDI_NDLSS.md)** (`#161` / `#163`): evolved from `CDI-nDLSS 1.0` to **`NDS2 v5`** (`4,896` params, albedo-demodulated Ray Reconstruction + 5-tap Karis SSR clamp + FP16 Neural TAAU + `Extreme 0.33×`) and **`NFG1 v1`** (`1,600` params, depth-guarded Neural MFG `2×/3×/4×`, `+0.864 dB` avg over classic velocity warp).
+- **EPIC Round 1 Physical Optics & Dual-Track Super-Resolution** (`#159` / `#160`): Stochastic GGX SSR (`metalRough` MRT), 2-bounce SSGI, 3D shadow ray-marched `GodraysNode`, Weighted Blended OIT + Soft Particles, and up to **`2.0× SSAA`** reference scaling.
+- **Lightweight `High-WebGPU Base` & Phase 1 Optimizations** (`#163`): automatic hardware WebGPU on `high-quality` (safe WebGL2 fallback), `F-14A` safe normals fix, `CG-57` `Mk 41` VLS `InstancedMesh` lids, dynamic planar reflection culling, and real `gpuNdlssFgMs` profiler readback.
 
 ## v1.22.0 highlights
 

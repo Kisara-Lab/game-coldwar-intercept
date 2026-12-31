@@ -216,7 +216,15 @@ export function extractAarBdaEntries(
         reason: "Seeker seduced by chaff/decoy or active ECM jamming",
         raw: t,
       });
-    } else if (/MISS|DECOY|JAMMED|LOST/i.test(t) && /SAM|RIM|SM-2|HARPOON|AIM|MISSILE/i.test(t)) {
+    } else if (/IMPACT/i.test(t)) {
+      entries.push({
+        time: event.time,
+        weapon: "THREAT",
+        outcome: "DAMAGE",
+        reason: "Leaker penetrated outer & point defenses",
+        raw: t,
+      });
+    } else if (/\bMISS\b|DECOY|JAMMED|LOST/i.test(t) && /SAM|RIM|SM-2|HARPOON|AIM|MISSILE/i.test(t)) {
       entries.push({
         time: event.time,
         weapon: t.match(/^(RIM-67|SM-2MR|SM-2ER|RGM-84|AIM-\d+[A-Z]?)/i)?.[1] ?? "MISSILE",
@@ -226,14 +234,6 @@ export function extractAarBdaEntries(
           : /CHAFF|DECOY/i.test(t)
             ? "Terminal seeker captured by countermeasures"
             : "Kinematic/illumination envelope lost before intercept",
-        raw: t,
-      });
-    } else if (/IMPACT/i.test(t)) {
-      entries.push({
-        time: event.time,
-        weapon: "THREAT",
-        outcome: "DAMAGE",
-        reason: "Leaker penetrated outer & point defenses",
         raw: t,
       });
     }

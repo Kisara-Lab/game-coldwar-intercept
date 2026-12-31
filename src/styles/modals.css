@@ -1154,7 +1154,7 @@
   pointer-events: auto;
   display: flex;
   flex-direction: column;
-  max-height: 100%;
+  max-height: calc(100dvh - 40px);
   overflow: hidden;
   border-radius: 8px;
   border: 1px solid rgba(98, 203, 196, 0.28);
@@ -1174,7 +1174,6 @@
 .lobby-advanced-drawer {
   width: min(468px, calc(100vw - 456px));
   align-self: flex-start;
-  max-height: 100%;
 }
 
 .lobby-advanced-drawer[hidden] {

@@ -1798,8 +1798,11 @@ function settleEngagement(
   interceptor.mesh.userData.engagementSettled = true;
   const ownerId = interceptor.mesh.userData.launchShipId as string | undefined;
   const owner = ownerId ? fleetIntegration?.force.ships.get(ownerId) : undefined;
+  const ownerKey =
+    (interceptor.mesh.userData.launchLocalTrackId as string | undefined) ??
+    String(defenseSourceForTarget(interceptor.target));
   const state = owner
-    ? resolveEngagement(owner.engagements, defenseSourceForTarget(interceptor.target), result, elapsed)
+    ? resolveEngagement(owner.engagements, ownerKey, result, elapsed)
     : resolveShot(engagements, defenseSourceForTarget(interceptor.target), result, elapsed);
   if (!state) return;
   if (
@@ -2122,6 +2125,7 @@ function launchInterceptor(
   railDirection: THREE.Vector3,
   launchShip?: ShipCombatantInstance,
   launchTrack?: ShipTrackEstimate,
+  launchLocalTrackId?: string,
 ) {
   const misfire = failureRuntime.rollInstantFailure(
     launchShip?.id ?? activeShip.hullNumber,
@@ -2221,6 +2225,7 @@ function launchInterceptor(
   } as Interceptor;
   g.userData.launchSerial = interceptors.length + 1;
   g.userData.launchShipId = launchShip?.id;
+  g.userData.launchLocalTrackId = launchLocalTrackId ?? launchTrack?.targetId;
   g.userData.departureOrigin = origin.clone();
   g.userData.departureShipDistance = launchShip ? origin.distanceTo(launchShip.position) : origin.distanceTo(defender.position);
   g.userData.launcherLabel = launcherLabel;
@@ -3331,6 +3336,7 @@ function rebuildFleetIntegration() {
         event.direction,
         event.ship,
         event.order.track,
+        event.order.localTrackId,
       );
     },
     launchEffect: createVlsLaunchEffect,
@@ -5757,10 +5763,10 @@ function updateActiveScenarioSystems() {
           observeScenarioGuidance({ type: "objective-state", objectiveId: act.objectiveId, state: act.state });
         }
         const text = `TRIGGER [${dispatch.triggerId}] / OBJECTIVE ${act.objectiveId} -> ${act.state.toUpperCase()}`;
-        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+        log(text);
       } else if (act.type === "guidance-cue") {
         const text = `TRIGGER [${dispatch.triggerId}] / ${act.title}: ${act.message}`;
-        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+        log(text);
         alertManager.pushToast(
           `${act.title}: ${act.message}`,
           act.level === "critical" ? "warning" : "info",
@@ -5772,7 +5778,7 @@ function updateActiveScenarioSystems() {
         const wave = activeCompiledScenario?.threatWaves.find((w) => w.id === act.waveId);
         const launched = wave ? spawnScenarioThreatWave(wave, elapsed) : 0;
         const text = `TRIGGER [${dispatch.triggerId}] / ACTIVATE THREAT WAVE ${act.waveId} (${launched} LAUNCHED)`;
-        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+        log(text);
       } else if (act.type === "unit-state") {
         const force = activeScenarioDocument.forces.find((f) => f.id === act.unitId);
         if (act.ecmEnabled !== undefined) {
@@ -5797,29 +5803,29 @@ function updateActiveScenarioSystems() {
           }
         }
         const text = `TRIGGER [${dispatch.triggerId}] / UNIT STATE ${act.unitId}${act.radarState ? ` RADAR=${act.radarState}` : ""}${act.ecmEnabled !== undefined ? ` ECM=${act.ecmEnabled}` : ""}`;
-        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+        log(text);
       } else if (act.type === "space-weather-phase") {
         triggerWeatherPhaseOverride = {
           phase: act.phase as import("./space-weather/types").SpaceWeatherPhase,
           setAt: elapsed,
         };
         const text = `TRIGGER [${dispatch.triggerId}] / SPACE WEATHER -> ${act.phase.toUpperCase()}`;
-        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+        log(text);
       } else if (act.type === "comms-window") {
         triggerCommsWindowOverride = {
           endTime: elapsed + act.durationSeconds,
           strength: act.strength,
         };
         const text = `TRIGGER [${dispatch.triggerId}] / COMMS WINDOW ${act.strength} FOR ${act.durationSeconds}s`;
-        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+        log(text);
       } else if (act.type === "command-message") {
         const msgDef = activeScenarioDocument.commandMessages?.find((m) => m.id === act.commandMessageId);
         const result = msgDef ? executeScenarioCommandMessage(msgDef) : { outcome: "rejected" as const, reason: "message-not-found" };
         const text = `TRIGGER [${dispatch.triggerId}] / COMMAND MESSAGE ${act.commandMessageId} / ${result.outcome.toUpperCase()} / ${result.reason}`;
-        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+        log(text);
       } else if (act.type === "flag") {
         const text = `TRIGGER [${dispatch.triggerId}] / FLAG ${act.flag} ${act.op.toUpperCase()}${act.value !== undefined ? ` ${act.value}` : ""}`;
-        log(text); aarEvents.push({ time: elapsed, category: "system", text });
+        log(text);
       }
     }
   }
@@ -5837,12 +5843,12 @@ function updateActiveScenarioSystems() {
   for (const message of commandUpdates?.queued ?? []) {
     const text = `COMMAND MESSAGE QUEUED / ${message.id} / ${message.senderId} -> ${message.recipientIds.join(",")}`;
     scenarioCommandAudit.push(`${elapsed.toFixed(1)}:${text}`);
-    log(text); aarEvents.push({ time:elapsed, category:"system", text });
+    log(text);
   }
   for (const delivery of commandUpdates?.deliveries ?? []) {
     const text = `COMMAND MESSAGE DELIVERED / ${delivery.definition.id} / ${delivery.outcome.toUpperCase()} / ${delivery.reason}`;
     scenarioCommandAudit.push(`${elapsed.toFixed(1)}:${text}`);
-    log(text); aarEvents.push({ time:elapsed, category:"system", text });
+    log(text);
   }
   const objectiveTransitions = activeObjectiveRuntime?.evaluate({
     time: elapsed,
@@ -5855,7 +5861,6 @@ function updateActiveScenarioSystems() {
     if (transition.state !== "pending")
       observeScenarioGuidance({ type:"objective-state", objectiveId:transition.objectiveId, state:transition.state });
     log(`SCENARIO OBJECTIVE / ${transition.objectiveId} / ${transition.state.toUpperCase()} / ${transition.assessment?.toUpperCase() ?? "UNSCORED"} / SCORE ${transition.score ?? 0} / ${transition.reason}`);
-    aarEvents.push({ time:elapsed, category:"system", text:`SCENARIO OBJECTIVE ${transition.state.toUpperCase()} / ${transition.objectiveId} / ${transition.assessment?.toUpperCase() ?? "UNSCORED"} / SCORE ${transition.score ?? 0} / ${transition.reason}` });
   }
   const weatherFrontSnapshots = activeCompiledScenario?.weatherFronts.snapshotsAt(elapsed) ?? [];
   highQualityEnvironment.setWeatherFronts(weatherFrontSnapshots);

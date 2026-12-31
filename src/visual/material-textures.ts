@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { getShipDetailProfile } from "../models/ship-detail-config";
+import { getShipDetailProfile } from "../models/ship-detail-config.js";
 
 export type SurfaceFinish =
   | "painted-metal"

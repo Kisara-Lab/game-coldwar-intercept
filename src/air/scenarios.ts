@@ -97,7 +97,7 @@ function strikeScenarioSpawns(): AirSpawn[] {
 }
 function seadScenarioSpawns(): AirSpawn[] {
   const spawns = pair({ platformId:"A-6E", side:"blue", formationId:"SEAD-1", position:new THREE.Vector3(-80,28,-420), heading:new THREE.Vector3(.12,0,-1) });
-  for (const spawn of spawns) { spawn.mission = "sead"; spawn.initialLoadout = { "AGM-45A": 1, "AGM-88A": 1 }; }
+  for (const spawn of spawns) { spawn.mission = "sead"; spawn.initialLoadout = { "AGM-84A": 0, "AGM-45A": 1, "AGM-88A": 1 }; }
   return spawns;
 }
 function sovietSeadScenarioSpawns(): AirSpawn[] {

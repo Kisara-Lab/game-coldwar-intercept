@@ -195,7 +195,7 @@ try {
       && existing.frames.length === SEQ_FRAMES
       && existing.frames.every((fr) => reqTiers.every((k) => Boolean(fr[k]))),
     );
-    if (existing?.complete || hasAllRequested) {
+    if (hasAllRequested) {
       console.log(`Skip already captured ${dom.id} (tiers: ${reqTiers.join(",")})`);
       continue;
     }

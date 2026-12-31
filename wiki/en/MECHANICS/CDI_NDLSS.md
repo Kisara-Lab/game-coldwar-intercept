@@ -2,7 +2,7 @@
 
 > Data stamp: `v1.23.0` · 2026-12-31 · Benchmark GPU: **`40 CU RDNA 3.5`** · Full pipeline reference: [docs/WEBGPU_ULTRA.md](../../../docs/WEBGPU_ULTRA.md).
 
-[Mechanics index](README.md) · [Rendering & Environment](RENDERING_AND_ENVIRONMENT.md) · [中文](../../MECHANICS/CDI_NDLSS.md)
+[Mechanics index](README.md) · [Rendering & Environment](RENDERING_AND_ENVIRONMENT.md) · [🤗 Weights (Hugging Face)](https://huggingface.co/Kisara-Lab/CDI-nDLSS-2.2) · [中文](../../MECHANICS/CDI_NDLSS.md)
 
 **CDI-nDLSS** (Coldwar Intercept neural DLSS) is the project's in-house real-time neural rendering stack built on native WebGPU and WGSL `shader-f16`. It unifies **super-resolution (SR)**, **albedo-demodulated temporal Ray Reconstruction (RR)**, **FP16 Neural TAAU (down to `0.33× Extreme`)**, and **decoupled engine-guided Neural Multi-Frame Generation (`NFG1` MFG `2×/3×/4×`)**.
 

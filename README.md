@@ -11,7 +11,7 @@
 
 无需安装，推荐使用桌面版 Edge 或 Chrome；首次加载及着色器编译需数秒。性能有限时使用 High 画质，WebGPU Ultra 与 EPIC 属于实验性高负载路径（支持自动安全回退至 WebGL2）。
 
-[English](README_EN.md) · [中文 Wiki](wiki/README.md) · [English Wiki](wiki/en/README.md) · [Latest Release](https://github.com/Kisara-Lab/game-coldwar-intercept/releases/latest) · [变更清单](CHANGELOG.md)
+[English](README_EN.md) · [中文 Wiki](wiki/README.md) · [English Wiki](wiki/en/README.md) · [🤗 Hugging Face (CDI-nDLSS 2.2)](https://huggingface.co/Kisara-Lab/CDI-nDLSS-2.2) · [Latest Release](https://github.com/Kisara-Lab/game-coldwar-intercept/releases/latest) · [变更清单](CHANGELOG.md)
 
 ![USS Long Beach CGN-9 EPIC + CDI-nDLSS 2.2](readme-epic-ndlss22-hero.png)
 

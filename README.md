@@ -21,7 +21,8 @@
 
 ## v1.23.0 核心升级
 
-- **自研神经渲染栈 [`CDI-nDLSS 2.2`](wiki/MECHANICS/CDI_NDLSS.md)**（`#161` / `#163`）
+- **自研神经渲染栈 [`CDI-nDLSS 3.0-SR / 2.2`](wiki/MECHANICS/CDI_NDLSS.md)**（`#161` / `#163` / 本轮）
+  - **3.0-SR（`NDS3 v1`，`131,800` FP16 参数，`263,632 B`）**：WebGPU `STORAGE` 缓冲、4 层 `8×8` 移位窗口 FlashAttention Transformer（向量化 `vec4<f32>`、`≤ 16 KB` 共享内存）+ 全分辨率 G-Buffer SPADE/FiLM 亮度等比色度安全合成头，打通 `High-WebGPU / Ultra / EPIC` 三档并新增 **`0.25× Hyper-Extreme`** 与单权重 **`Generative / Faithful`** 切换（保留 `2.2` 作为轻量极速档/回退）。
   - **2.2-A 光线重构（RR）**：反照率解调 `SSGINode`/`SSRNode` 探针 + 5-tap Karis SSR 萤火虫钳制，消除暗甲板孤立白点噪声，支持 `neutral / enhanced` 风格。
   - **2.2-B FP16 神经 TAAU + `Extreme 0.33×`（`NDS2 v5`，`4,896` 参数）**：5-tap Catmull-Rom 重采样、`3×3` YCoCg 方差钳制、`12→8→2` 学习门控与 Halton(2,3) 抖动；实机 `Extreme 0.33×` 较回退 TAAU `0.45×` 高 **`+1.54 dB`**。
   - **2.2-C 解耦神经多帧生成 `NFG1 v1`（`1,600` 参数，`2×/3×/4×`）**：精确深度遮挡保护、`±0.012` 残差流钳制与亮度主控色差约束；验证集三相位平均较经典速度插值 **`+0.864 dB`**（`t=0.50` **`+1.243 dB`**）。

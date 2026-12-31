@@ -32,16 +32,18 @@ export class FleetSurfaceWarfareCoordinator {
 
   update(force: NavalForceRuntime, now: number) {
     for (const [id, assignment] of force.surfaceAssignments) {
-      if (assignment.status !== "assigned" || now - assignment.assignedAt <= ASSIGNMENT_LIFE) continue;
-      assignment.status = "expired";
-      assignment.rejectionReason = "ASSIGNMENT_TIMEOUT";
+      if ((assignment.status !== "assigned" && assignment.status !== "accepted") || now - assignment.assignedAt <= ASSIGNMENT_LIFE) continue;
+      if (assignment.status === "assigned") {
+        assignment.status = "expired";
+        assignment.rejectionReason = "ASSIGNMENT_TIMEOUT";
+      }
       force.surfaceAssignments.delete(id);
     }
     const asuwc = force.commandRoles.get("asuwc");
     const candidates = [...force.picture.entries()]
       .filter(([, track]) => track.classification === "ship")
       .map(([targetId, track]) => ({ targetId, track }))
-      .filter(({ targetId }) => ![...force.surfaceAssignments.values()].some((assignment) => assignment.targetId === targetId && assignment.status === "assigned"));
+      .filter(({ targetId }) => ![...force.surfaceAssignments.values()].some((assignment) => assignment.targetId === targetId && (assignment.status === "assigned" || assignment.status === "accepted")));
     for (const candidate of candidates) {
       const shooters = [...force.ships.values()]
         .map((ship) => eligibleShooter(force, ship, candidate.track))

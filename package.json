@@ -33,6 +33,7 @@
     "verify:blackout-ultra-visual": "node scripts/verify-blackout-ultra-visual.mjs",
     "verify:blackout-quality-parity": "node scripts/verify-blackout-quality-mechanism-parity.mjs",
     "verify:docs": "node scripts/verify-doc-links.mjs",
+    "verify:issue-fixes": "tsc src/ui/aar-ui.ts src/cec/fusion-runtime.ts src/cec/measurement-runtime.ts src/defense/engagement.ts src/ships/weapon-runtime.ts src/fleet/air-defense-coordinator.ts src/fleet/scenarios.ts src/fleet/surface-warfare-coordinator.ts src/fleet/force-runtime.ts src/fleet/scene-integration.ts --rootDir src --outDir dist-test-issues --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && npx esbuild src/air/scenarios.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-test-issues/air-scenarios-bundle.mjs && node scripts/verify-issue-fixes.mjs",
     "verify:seo": "node scripts/verify-seo.mjs",
     "verify:seo:built": "node scripts/verify-seo.mjs --built",
     "verify:cg57": "node scripts/verify-cg57.mjs",

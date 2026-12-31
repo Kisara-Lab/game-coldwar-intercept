@@ -140,6 +140,7 @@ import {
   presetIdToUpscalerSelection,
   saveUserSettings,
   upscalerSelectionToPresetId,
+  type AcommanderSettingMode,
   type CdiNdlssFgMode,
   type CdiNdlssStyle,
   type GraphicsTier,
@@ -304,6 +305,11 @@ type SubsystemState = {
   position: THREE.Vector3;
 };
 const initialSettings: UserSettings = loadUserSettings();
+const acommanderUrlParam = new URLSearchParams(location.search).get("acommander");
+let activeAcommanderMode: AcommanderSettingMode =
+  acommanderUrlParam === "off" || acommanderUrlParam === "tactical" || acommanderUrlParam === "ruthless"
+    ? acommanderUrlParam
+    : initialSettings.acommanderMode;
 const initialCanvas = document.querySelector("#scene") as HTMLCanvasElement;
 const bootedRenderer = await bootstrapRenderer(initialCanvas, initialSettings.graphicsTier, {
   epicRiskAccepted: initialSettings.epicRiskAccepted,
@@ -759,6 +765,7 @@ const applyWaterReflEnabled = (enabled: boolean) => {
 // launcher rules; sharing the bus only shares measurements and delivery state.
 const cecRuntime = new CecRuntime({ enabled: false, maxParticipants: 3, maxRange: 2500, baseDelay: 0.12, reliability: 0.98 }, 0xCEC);
 const airCombat = new AirCombatSystem(scene, cecRuntime);
+airCombat.setAcommanderMode(activeAcommanderMode);
 // Declared before the observer is constructed because its initial snapshot is sampled immediately.
 let fleetIntegration: FleetSceneIntegration | null = null;
 const datalinkAarRecorder = new DatalinkAarRecorder();
@@ -3761,6 +3768,21 @@ sovietCommandField.className = "sandbox-toggle";
 sovietCommandField.innerHTML = '<input id="sbSovietCommand" type="checkbox" checked> SOVIET COMMAND & TARGETING ENABLED';
 sandbox.insertBefore(sovietCommandField, sandbox.querySelector("#sbStart"));
 const sovietCommandInput = sovietCommandField.querySelector("input") as HTMLInputElement;
+const acommanderModeField = document.createElement("label");
+acommanderModeField.className = "sandbox-field";
+acommanderModeField.innerHTML = `<span>ACOMMANDER (OPFOR NEURAL C2)</span><select id="sbAcommanderMode"><option value="off">OFF (Classic Soviet C2)</option><option value="tactical">TACTICAL (Balanced Joint-TOT)</option><option value="ruthless">RUTHLESS (Aggressive Saturation)</option></select>`;
+sandbox.insertBefore(acommanderModeField, sandbox.querySelector("#sbStart"));
+const acommanderModeInput = acommanderModeField.querySelector("select") as HTMLSelectElement;
+acommanderModeInput.value = activeAcommanderMode;
+acommanderModeInput.addEventListener("change", () => {
+  activeAcommanderMode = acommanderModeInput.value as AcommanderSettingMode;
+  userSettings.acommanderMode = activeAcommanderMode;
+  saveUserSettings(userSettings);
+  airCombat.setAcommanderMode(activeAcommanderMode);
+  const cfgEl = document.querySelector<HTMLSelectElement>("#cfgAcommanderMode");
+  if (cfgEl) cfgEl.value = activeAcommanderMode;
+  log(`ACOMMANDER / MODE ${activeAcommanderMode.toUpperCase()}`);
+});
 const tacviewExportField = document.createElement("label");
 tacviewExportField.className = "sandbox-toggle";
 tacviewExportField.innerHTML =
@@ -4994,6 +5016,7 @@ c2Pane.append(
   link16Field,
   sovietCommandEraField,
   sovietCommandField,
+  acommanderModeField,
   tacviewExportField,
 );
 
@@ -7609,6 +7632,13 @@ settingsModal.innerHTML = `<div class="restart-confirm-card settings-card">
       </select>
     </label>
     <label>CUSTOM FAILURE % <input id="cfgFailureCustom" type="number" min="0" max="100" step="0.5" value="0"></label>
+    <label>ACOMMANDER (OPFOR AI)
+      <select id="cfgAcommanderMode">
+        <option value="off">OFF (Classic Soviet C2)</option>
+        <option value="tactical">TACTICAL (Balanced Joint-TOT)</option>
+        <option value="ruthless">RUTHLESS (Aggressive Saturation)</option>
+      </select>
+    </label>
   </div>
   <div class="restart-confirm-actions">
     <button type="button" class="hud-btn" id="cfgResetBtn">${t("settings.reset")}</button>
@@ -7699,6 +7729,7 @@ const cfgMute = settingsModal.querySelector("#cfgMute") as HTMLInputElement;
 const cfgLanguage = settingsModal.querySelector("#cfgLanguage") as HTMLSelectElement;
 const cfgFailurePreset = settingsModal.querySelector("#cfgFailurePreset") as HTMLSelectElement;
 const cfgFailureCustom = settingsModal.querySelector("#cfgFailureCustom") as HTMLInputElement;
+const cfgAcommanderMode = settingsModal.querySelector("#cfgAcommanderMode") as HTMLSelectElement;
 
 function syncSettingsUiFromState() {
   cfgGraphicsTier.value = userSettings.graphicsTier;
@@ -7735,6 +7766,8 @@ function syncSettingsUiFromState() {
   cfgFailurePreset.value = userSettings.failureRatePreset;
   cfgFailureCustom.value = String(userSettings.failureRateCustomPercent);
   cfgFailureCustom.disabled = userSettings.failureRatePreset !== "custom";
+  cfgAcommanderMode.value = activeAcommanderMode;
+  acommanderModeInput.value = activeAcommanderMode;
   tacviewAutoExportInput.checked = userSettings.tacviewAutoExport;
 }
 syncSettingsUiFromState();
@@ -7756,6 +7789,14 @@ cfgFailureCustom.addEventListener("change", () => {
     resolveFailureRate(userSettings.failureRatePreset, userSettings.failureRateCustomPercent),
     activeScenarioDocument?.simulation.seed ?? 198601,
   );
+});
+cfgAcommanderMode.addEventListener("change", () => {
+  activeAcommanderMode = cfgAcommanderMode.value as AcommanderSettingMode;
+  userSettings.acommanderMode = activeAcommanderMode;
+  saveUserSettings(userSettings);
+  acommanderModeInput.value = activeAcommanderMode;
+  airCombat.setAcommanderMode(activeAcommanderMode);
+  log(`ACOMMANDER / MODE ${activeAcommanderMode.toUpperCase()}`);
 });
 
 cfgGraphicsTier.addEventListener("change", () => {
@@ -12728,6 +12769,14 @@ function tick(now: number) {
       }
       missiles.forEach((m) => updateIncomingMissile(m, 0.05));
       updatePlatformFirePlan();
+      const acmdObs = airCombat.acommanderObservation(elapsed);
+      telemetryBridge.set("acommanderMode", acmdObs.mode);
+      telemetryBridge.set("acommanderWeightsLoaded", String(acmdObs.weightsLoaded));
+      telemetryBridge.set("acommanderDecisions", String(acmdObs.decisionCount));
+      telemetryBridge.set("acommanderDegraded", String(acmdObs.degraded));
+      telemetryBridge.set("acommanderFocusTarget", acmdObs.focusTargetId ?? "");
+      telemetryBridge.set("acommanderJointTot", acmdObs.jointArrivalAt !== null ? acmdObs.jointArrivalAt.toFixed(1) : "");
+      telemetryBridge.set("acommanderActiveOrders", String(acmdObs.activeOrders.length));
       captureAarSnapshot();
       simAccumulator -= 0.05;
       substeps++;

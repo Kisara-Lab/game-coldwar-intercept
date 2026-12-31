@@ -113,6 +113,8 @@ import { sovietPlatformAvailable, sovietWeaponAvailable } from "../soviet-c2/era
 import { StrikeWaveRuntime } from "./strike-wave-runtime.js";
 import { SOVIET_GCI_CONTROLLER_POSITION } from "../soviet-c2/gci-network.js";
 import type { SovietC2Observation } from "../soviet-c2/observability.js";
+import { AcommanderRuntime } from "../acommander/runtime.js";
+import type { AcommanderBlueTrackInput, AcommanderMode, AcommanderRedUnitInput } from "../acommander/types.js";
 import { aewOrbitDirection, updateAewModelAnimation } from "./aew/mission.js";
 import { AewCommandNetwork } from "./aew/command-network.js";
 import {
@@ -406,6 +408,8 @@ export class AirCombatSystem {
   private readonly seenFleetOrders = new Set<string>();
   private readonly sovietSalvoCoordinator = new SovietSalvoCoordinator();
   private readonly sovietSead = new SovietSeadRuntime();
+  private readonly acommander = new AcommanderRuntime("off");
+  private acommanderInitialRedCount = 1;
   private readonly strikeWaveRuntime = new StrikeWaveRuntime();
   private readonly recordedStrikeWaveStates = new Map<string, string>();
   private readonly seenSalvoPlans = new Set<string>();
@@ -489,6 +493,8 @@ export class AirCombatSystem {
     this.seenFleetOrders.clear();
     this.sovietSalvoCoordinator.reset();
     this.sovietSead.reset();
+    this.acommander.reset();
+    this.acommanderInitialRedCount = 1;
     // `ArmEmitterRuntime.clear()` and this activity map were the only registry state that
     // survived a scenario reset: the frame loop re-registers an emitter only when the id is
     // absent, so the previous mission's instances - active flag, health, mode, lastActivatedAt -
@@ -1103,8 +1109,10 @@ export class AirCombatSystem {
           estimatedPosition: cue.estimatedPosition,
         } : undefined,
         weaponSpeed: AIR_WEAPONS["KSR-5"].speed,
+        desiredArrivalOverride: this.acommander.orderFor(leader.id, time)?.jointTotAt ?? undefined,
       });
     }
+    this.updateAcommander(time, context);
     for (const aircraft of this.aircraft) {
       const plan = this.sovietSalvoCoordinator.planFor(aircraft.id, time);
       if (!plan || this.seenSalvoPlans.has(plan.id)) continue;
@@ -1416,6 +1424,155 @@ export class AirCombatSystem {
     return this.sovietSead.assignmentFor(participantId, time);
   }
 
+  setAcommanderMode(mode: AcommanderMode) {
+    this.acommander.setMode(mode);
+    if (mode !== "off") void this.acommander.ensureWeightsLoaded();
+  }
+
+  acommanderMode(): AcommanderMode {
+    return this.acommander.getMode();
+  }
+
+  acommanderObservation(time = this.currentTime) {
+    return this.acommander.observation(time);
+  }
+
+  private updateAcommander(time: number, context: AirScenarioContext) {
+    if (this.acommander.getMode() === "off") return;
+    const redAir = this.aircraft.filter((a) => a.side === "red" && a.alive);
+    const totalRedInit = Math.max(this.acommanderInitialRedCount, redAir.length + (context.redShip ? 1 : 0));
+    this.acommanderInitialRedCount = totalRedInit;
+
+    const redUnits: AcommanderRedUnitInput[] = [];
+    if (context.redShip && context.redShip.alive) {
+      redUnits.push({
+        id: context.redShip.id,
+        kind: "ship",
+        roleCapability: { antiShip: 1, sead: 0, escort: 0, aew: 0 },
+        position: [context.redShip.position.x, context.redShip.position.y, context.redShip.position.z],
+        velocity: [context.redShip.velocity.x, context.redShip.velocity.y, context.redShip.velocity.z],
+        maxWeaponRange: 760,
+        missileSpeed: 9.2,
+        antiShipAmmoRatio: 1,
+        armAmmoRatio: 0,
+        aaAmmoRatio: 1,
+        ammoCount: 1,
+        health: 1,
+        speed: context.redShip.velocity.length(),
+        radarSilent: false,
+        launcherReady: true,
+        weaponsHoldUntil: 0,
+        aiControl: "acommander",
+        lockedRole: "none",
+      });
+    }
+    for (const a of redAir) {
+      const ksr = a.ammo.get("KSR-5") ?? 0;
+      const arm = a.ammo.get("Kh-31P-C") ?? 0;
+      const aa = (a.ammo.get("R-27R") ?? 0) + (a.ammo.get("R-73") ?? 0);
+      const isAew = a.definition.id === "TU-126";
+      const isSead = a.definition.id === "MIG-29A-SEAD";
+      const isStrike = a.definition.id === "TU-16K";
+      const isEscort = a.definition.id === "MIG-29A";
+      const lockedRole = isAew ? "aew" : a.mission === "egress" ? "egress" : a.mission === "return" ? "return" : "none";
+      redUnits.push({
+        id: a.id,
+        kind: "air",
+        roleCapability: { antiShip: isStrike ? 1 : 0, sead: isSead ? 1 : 0, escort: isEscort ? 1 : 0, aew: isAew ? 1 : 0 },
+        position: [a.position.x, a.position.y, a.position.z],
+        velocity: [a.velocity.x, a.velocity.y, a.velocity.z],
+        maxWeaponRange: isStrike ? 680 : isSead ? 520 : isEscort ? 320 : 0,
+        missileSpeed: isStrike ? AIR_WEAPONS["KSR-5"].speed : isSead ? 14.2 : 12.0,
+        antiShipAmmoRatio: isStrike ? Math.min(1, ksr / 2) : 0,
+        armAmmoRatio: isSead ? Math.min(1, arm / 2) : 0,
+        aaAmmoRatio: isEscort ? Math.min(1, aa / 4) : 0,
+        ammoCount: ksr + arm + aa,
+        health: Math.max(0, Math.min(1, (a.subsystemHealth.get("structure") ?? 100) / 100)),
+        speed: a.velocity.length(),
+        radarSilent: this.radarStandbyParticipants.has(a.id),
+        launcherReady: a.hardpoints.some((hp) => hp.state === "ready"),
+        weaponsHoldUntil: a.scenarioWeaponsHoldUntil ?? 0,
+        aiControl: "acommander",
+        lockedRole,
+        formationId: a.formationId,
+      });
+    }
+
+    // STRICTLY Red-observed fog-of-war tracks (maritime areas + GCI commands + passive ESM tracks)
+    const blueTrackMap = new Map<string, AcommanderBlueTrackInput>();
+    for (const a of redAir) {
+      const cue = this.sovietMaritimeTargeting.cueFor(a.id, time);
+      if (cue && !blueTrackMap.has(cue.reportTrackId)) {
+        blueTrackMap.set(cue.reportTrackId, {
+          trackId: cue.reportTrackId,
+          estimatedPosition: [cue.estimatedPosition.x, cue.estimatedPosition.y, cue.estimatedPosition.z],
+          estimatedVelocity: [0, 0, 0],
+          classification: "ship",
+          quality: cue.quality,
+          uncertainty: cue.uncertaintyMajor,
+          esmStrength: cue.source === "legenda" ? 0.85 : 0.65,
+          observedSamDensity: 0,
+          ageSeconds: Math.max(0, time - cue.observedAt),
+        });
+      }
+      const gci = this.sovietGci.commandFor(a.id, time);
+      if (gci && !blueTrackMap.has(gci.controllerTrackId)) {
+        blueTrackMap.set(gci.controllerTrackId, {
+          trackId: gci.controllerTrackId,
+          estimatedPosition: [gci.interceptPoint.x, gci.interceptPoint.y, gci.interceptPoint.z],
+          estimatedVelocity: [0, 0, 0],
+          classification: "aircraft",
+          quality: gci.quality,
+          uncertainty: gci.uncertainty,
+          esmStrength: 0.45,
+          observedSamDensity: 0,
+          ageSeconds: Math.max(0, time - gci.observedAt),
+        });
+      }
+      for (const pTrack of a.passiveTracks.values()) {
+        if (!blueTrackMap.has(pTrack.targetId)) {
+          blueTrackMap.set(pTrack.targetId, {
+            trackId: pTrack.targetId,
+            estimatedPosition: [pTrack.position.x, pTrack.position.y, pTrack.position.z],
+            estimatedVelocity: [0, 0, 0],
+            classification: "ship",
+            quality: pTrack.quality,
+            uncertainty: pTrack.uncertainty,
+            esmStrength: 0.9,
+            observedSamDensity: 0.5,
+            ageSeconds: Math.max(0, time - pTrack.lastUpdate),
+          });
+        }
+      }
+    }
+
+    const fleetDiag = this.sovietFleetCommand.diagnostics(time);
+    const eraKey = this.sovietCommandEra ?? "ntu-1980s";
+    const eraRank = eraKey === "early-cold-war" ? 0 : eraKey === "ocean-navy" ? 1 : eraKey === "ntu-1980s" ? 2 : 3;
+    const baseRel = eraKey === "early-cold-war" ? 0.62 : eraKey === "ocean-navy" ? 0.8 : eraKey === "ntu-1980s" ? 0.88 : 0.92;
+    const nodeAlive = context.redShip ? context.redShip.alive : fleetDiag.nodeAlive;
+    const redAliveNow = redAir.length + (context.redShip?.alive ? 1 : 0);
+
+    this.acommander.update({
+      redUnits,
+      blueTracks: [...blueTrackMap.values()],
+      context: {
+        time,
+        worldUnitsPerKm: this.worldUnitsPerKm ?? 10,
+        commsReliability: fleetDiag.enabled ? baseRel : 0.08,
+        commsDelaySeconds: Math.max(1.5, fleetDiag.meanDelay || 2.5),
+        commandNodeAlive: nodeAlive,
+        commandNodeHealth: nodeAlive ? 1 : 0,
+        spaceWeatherAttenuation: 0,
+        eraIndex: eraRank,
+        redForceRatio: Math.min(1, redAliveNow / Math.max(1, totalRedInit)),
+        mode: this.acommander.getMode(),
+        exclusionZones: [],
+        weatherFronts: [],
+      },
+    });
+  }
+
   sovietC2Observation(time = this.currentTime): SovietC2Observation {
     const context = this.group.userData.context as AirScenarioContext | undefined;
     const fleet = this.sovietFleetCommand.diagnostics(time);
@@ -1510,6 +1667,7 @@ export class AirCombatSystem {
       maritimeAreas,
       fleetOrders,
       salvoAssignments,
+      acommander: this.acommander.observation(time),
       events: this.events.flatMap((event, index) => {
         const layer = event.text.includes("GCI COMMAND") ? "gci" as const
           : event.text.includes("TARGET AREA RECEIVED") ? "maritime" as const

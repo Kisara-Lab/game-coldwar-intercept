@@ -441,3 +441,19 @@ html, body {
   transition: opacity 0.18s;
 }
 .ed-toast.show { opacity: 1; }
+.ed-quicksim-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--ed-font-mono);
+  font-size: 11px;
+}
+.ed-quicksim-table th, .ed-quicksim-table td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--ed-border);
+}
+.ed-quicksim-table th {
+  color: var(--ed-accent);
+  font-size: 10px;
+  text-transform: uppercase;
+}

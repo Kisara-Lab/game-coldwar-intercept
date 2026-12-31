@@ -1,6 +1,7 @@
 import type * as THREE from "three";
 import type { SovietCommandEra } from "./era.js";
 import type { SovietMaritimeSource } from "./maritime-targeting.js";
+import type { AcommanderObservation } from "../acommander/types.js";
 
 export interface SovietC2NodeView {
   id: string;
@@ -83,4 +84,5 @@ export interface SovietC2Observation {
   fleetOrders: readonly SovietFleetOrderView[];
   salvoAssignments: readonly SovietSalvoAssignmentView[];
   events: readonly SovietC2EventView[];
+  acommander?: AcommanderObservation;
 }

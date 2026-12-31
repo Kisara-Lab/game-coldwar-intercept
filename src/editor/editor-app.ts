@@ -44,6 +44,9 @@ import { FLEET_FORMATION_OPTIONS, defaultFormationStation } from "../fleet/forma
 import type { FleetFormation } from "../fleet/types.js";
 import { getLanguage, setLanguage } from "../i18n/index.js";
 import { EditorHistory } from "./history.js";
+import { loadAcommanderWeights, type AcommanderWeights } from "../acommander/model.js";
+import type { HeadlessComparisonSummary } from "../sim/battle-metrics.js";
+import { runHeadlessComparison } from "../sim/headless-battle-sim.js";
 import {
   createBlankScenarioDocument,
   createDraftSlotId,
@@ -71,6 +74,7 @@ type DrawerTab =
   | "commands"
   | "briefing"
   | "validation"
+  | "quickSim"
   | "json";
 type MutableDoc = { -readonly [K in keyof ScenarioDocument]: ScenarioDocument[K] };
 
@@ -113,6 +117,7 @@ const LABELS = {
     commands: "Commands",
     briefing: "Briefing",
     validation: "Validation",
+    quickSim: "⚡ Quick Sim",
     json: "JSON",
     addTrigger: "+ Trigger",
     addCond: "+ Cond",
@@ -175,6 +180,7 @@ const LABELS = {
     commands: "指挥消息",
     briefing: "作战简报",
     validation: "校验结果",
+    quickSim: "⚡ 快速推演",
     json: "JSON 源码",
     addTrigger: "+ 新建触发器",
     addCond: "+ 条件",
@@ -340,6 +346,9 @@ export class ScenarioEditorApp {
   private canvasCtrl!: TacticalCanvasController;
   private toastTimer: number | null = null;
   private autoSaveTimer: number | null = null;
+  private acommanderWeights: AcommanderWeights | null = null;
+  private quickSimResults: HeadlessComparisonSummary[] | null = null;
+  private quickSimRunning = false;
 
   // Continuous placement preset state
   private placeShipPreset = { side: "blue" as "blue" | "red", platformId: "ticonderoga", headingDeg: 0, speedKnots: 18 };
@@ -1079,6 +1088,14 @@ export class ScenarioEditorApp {
       this.renderAll();
     };
 
+    const quickSimBtn = el("button", { class: "ed-btn", id: "edQuickSimBtn" }, L.quickSim);
+    quickSimBtn.onclick = () => {
+      this.drawerTab = "quickSim";
+      this.drawerCollapsed = false;
+      this.renderDrawer();
+      void this.runQuickSim();
+    };
+
     const playBtn = el("button", { class: "ed-btn primary" }, L.play);
     playBtn.disabled = !validation.valid;
     playBtn.onclick = () => {
@@ -1093,7 +1110,7 @@ export class ScenarioEditorApp {
       el("div", { class: "ed-sep" }),
       importBtn, fileInput, exportBtn,
       el("div", { class: "ed-spacer" }),
-      badge, langBtn, playBtn,
+      badge, quickSimBtn, langBtn, playBtn,
     );
   }
 
@@ -1680,6 +1697,9 @@ export class ScenarioEditorApp {
     this.inspectorEl.append(
       this.field("Route", this.selectInput(force.routeId ?? "", ["", ...this.doc.routes.map((r) => r.id)], (v) => updateForce({ routeId: v || undefined }))),
       this.field("Radar State", this.selectInput(force.radarState ?? "active", ["active", "silent"], (v) => updateForce({ radarState: v as "active" | "silent" }))),
+      ...(force.side === "red"
+        ? [this.field("AI Control", this.selectInput(force.aiControl ?? "acommander", ["acommander", "scripted"], (v) => updateForce({ aiControl: v as "acommander" | "scripted" })))]
+        : []),
       this.field("Lost Comms Doctrine", this.selectInput(force.lostCommsDoctrineId ?? "", ["", ...Object.keys(LOST_COMMS_DOCTRINES)], (v) => updateForce({ lostCommsDoctrineId: v || undefined }))),
     );
     const ecmWrap = el("label", { class: "ed-check" });
@@ -1902,6 +1922,7 @@ export class ScenarioEditorApp {
       ["commands", `${L.commands} (${(this.doc.commandMessages ?? []).length})`],
       ["briefing", L.briefing],
       ["validation", `${L.validation} (${validation.issues.length})`],
+      ["quickSim", L.quickSim],
       ["json", L.json],
     ];
     for (const [id, label] of tabList) {
@@ -1930,6 +1951,7 @@ export class ScenarioEditorApp {
     else if (this.drawerTab === "commands") this.renderCommandsTab(body);
     else if (this.drawerTab === "briefing") this.renderBriefingTab(body);
     else if (this.drawerTab === "validation") this.renderValidationTab(body);
+    else if (this.drawerTab === "quickSim") this.renderQuickSimTab(body);
     else if (this.drawerTab === "json") this.renderJsonTab(body);
   }
 
@@ -2465,6 +2487,83 @@ export class ScenarioEditorApp {
       list.append(row);
     }
     container.append(list);
+  }
+
+  private async runQuickSim(): Promise<void> {
+    if (this.quickSimRunning) return;
+    this.quickSimRunning = true;
+    this.renderDrawer();
+    try {
+      if (!this.acommanderWeights) {
+        this.acommanderWeights = await loadAcommanderWeights("./models/acommander-v1-f16.bin", "./models/acommander-v1-meta.json");
+      }
+      await new Promise<void>((r) => {
+        setTimeout(() => {
+          r();
+        }, 10);
+      });
+      this.quickSimResults = runHeadlessComparison(this.doc, {
+        seeds: [101, 202, 303, 404, 505],
+        modes: ["off", "tactical", "ruthless"],
+        weights: this.acommanderWeights,
+      });
+    } catch (err) {
+      this.toast(`Quick Sim error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.quickSimRunning = false;
+      if (this.drawerTab === "quickSim") this.renderDrawer();
+    }
+  }
+
+  private renderQuickSimTab(container: HTMLElement): void {
+    const head = el("div", { class: "ed-card-head", style: "margin-bottom:8px;" });
+    const runBtn = el("button", { class: "ed-btn primary", id: "edQuickSimRunBtn" }, this.quickSimRunning ? "Running..." : "▶ Run 5-Seed Headless Sim");
+    runBtn.disabled = this.quickSimRunning;
+    runBtn.onclick = () => { void this.runQuickSim(); };
+    const modelTag = el("span", { class: "ed-badge ok" }, this.acommanderWeights ? `NN: ${this.acommanderWeights.meta.model}` : "NN: Auto-load on run");
+    head.append(runBtn, modelTag, el("span", { class: "ed-hint" }, "Classic C2 vs Acommander Tactical vs Ruthless (zero Three.js)"));
+    container.append(head);
+
+    if (!this.quickSimResults) {
+      container.append(el("div", { class: "ed-hint" }, "Click Run to benchmark this campaign's balance across 5 deterministic seeds."));
+      return;
+    }
+
+    const table = el("table", { class: "ed-quicksim-table", id: "edQuickSimTable" });
+    const thead = el("thead");
+    const headRow = el("tr");
+    for (const h of [
+      "Mode", "Blue Surv %", "Blue Hull %", "Red Win %",
+      "AShM Hits", "SEAD Hits", "Peak Incoming", "Sat (s)",
+      "Red Losses", "Score", "Sim ms",
+    ]) {
+      headRow.append(el("th", {}, h));
+    }
+    thead.append(headRow);
+    table.append(thead);
+    const tbody = el("tbody");
+    for (const r of this.quickSimResults) {
+      const tr = el("tr");
+      const label = r.mode === "off" ? "Classic C2" : r.mode === "tactical" ? "Acommander Tactical" : "Acommander Ruthless";
+      const labelCell = el("td");
+      labelCell.append(el("strong", {}, label));
+      tr.append(
+        labelCell,
+        el("td", {}, `${r.blueSurvivalRatePct.toFixed(1)}%`),
+        el("td", {}, `${r.blueHullRemainingPct.toFixed(1)}%`),
+        el("td", {}, `${r.redWinRatePct.toFixed(0)}%`),
+        el("td", {}, r.avgAntiShipHits.toFixed(1)),
+        el("td", {}, r.avgSeadHits.toFixed(1)),
+        el("td", {}, r.avgPeakIncoming.toFixed(1)),
+        el("td", {}, r.avgSaturationSeconds.toFixed(1)),
+        el("td", {}, r.avgRedLosses.toFixed(1)),
+        el("td", {}, r.avgCompositeRedScore.toFixed(1)),
+        el("td", {}, r.avgSimTimeMs.toFixed(1)),
+      );
+      tbody.append(tr);
+    }
+    table.append(tbody);
+    container.append(table);
   }
 
   private renderJsonTab(container: HTMLElement): void {

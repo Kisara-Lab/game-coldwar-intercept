@@ -90,6 +90,7 @@ npm run verify:docs          # 本地文档链接与图片校验
 | 目标 | 文档 |
 | --- | --- |
 | 自研神经超分、光线重构与神经多帧生成 | [CDI-nDLSS 2.2 百科](wiki/MECHANICS/CDI_NDLSS.md) · [WEBGPU_ULTRA.md](docs/WEBGPU_ULTRA.md) |
+| 红方神经协调指挥与无头推演引擎 | [Acommander v1 百科](wiki/MECHANICS/ACOMMANDER.md) |
 | 渲染画质、物理光学、24h 时间与星空/水反 | [渲染与环境百科](wiki/MECHANICS/RENDERING_AND_ENVIRONMENT.md) |
 | 立即试玩并了解镜头、控制和 AAR | [在线演示](https://kisara-lab.github.io/game-coldwar-intercept/) · [操作指南](docs/zh/OPERATIONS.md) |
 | 使用可视化场景编辑器与 JSON 想定 | [场景编辑器百科](wiki/SCENARIOS/SCENARIO_EDITOR.md) · [场景平台文档](docs/zh/SCENARIO_SYSTEM.md) |

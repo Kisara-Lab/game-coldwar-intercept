@@ -160,6 +160,7 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (force.routeId !== undefined && (!text(force.routeId) || !routeIds.has(force.routeId))) fail(`${path}.routeId`, `Unknown route ${String(force.routeId)}`);
     if (force.lostCommsDoctrineId !== undefined && (!text(force.lostCommsDoctrineId) || !(force.lostCommsDoctrineId in LOST_COMMS_DOCTRINES))) fail(`${path}.lostCommsDoctrineId`, `Unknown lost-comms doctrine ${String(force.lostCommsDoctrineId)}`);
     if (force.radarState !== undefined && force.radarState !== "active" && force.radarState !== "silent") fail(`${path}.radarState`, "radarState must be active or silent");
+    if (force.aiControl !== undefined && force.aiControl !== "acommander" && force.aiControl !== "scripted") fail(`${path}.aiControl`, "aiControl must be acommander or scripted");
     if (force.kind === "ship") {
       if (!text(force.forceId)) fail(`${path}.forceId`, "Ship forceId is required");
       else forceIds.add(force.forceId);

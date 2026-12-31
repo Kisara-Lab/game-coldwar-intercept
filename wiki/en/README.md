@@ -23,6 +23,7 @@ This Wiki documents the implemented 3D Cold War naval and air-intercept simulati
 
 ## Newly documented systems (v1.22.0–v1.23.0)
 
+- [Acommander v1: Neural Red-Side Coordinator & Headless Battle Sim](MECHANICS/ACOMMANDER.md) — `129,309` FP16 params (`264 KB`), strict fog-of-war Joint TOT & pincer coordination (`+44.7% / +89.5%` on Held-Out 100), and Scenario Editor `⚡ Quick Sim`.
 - [CDI-nDLSS 2.2: Neural SR, Ray Reconstruction & MFG](MECHANICS/CDI_NDLSS.md) — `NDS2 v5` (`4,896` params), albedo-demodulated RR, `Extreme 0.33×` Neural TAAU, `NFG1 v1` (`1,600` params) Neural MFG `2×/3×/4×`, and `40 CU RDNA 3.5` benchmarks.
 - [Rendering, 24h dynamic time & environment](MECHANICS/RENDERING_AND_ENVIRONMENT.md) — `High-WebGPU Base`, WebGPU Ultra, `EPIC • North Atlantic Observatory` physical optics, dual-track `2.0× SSAA`, planar water reflections, 4K Milky Way sky, and nocturnal lighting.
 - [Visual Scenario Editor](SCENARIOS/SCENARIO_EDITOR.md) — interactive tactical chart, 13 threats, `RIM-165` loadout sync, 8 time-of-day presets, triggers, and Play in Sim round-trip.

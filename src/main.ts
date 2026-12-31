@@ -267,7 +267,7 @@ import { createCiwsAirburst, createCiwsTracer } from "./ship-defense/defense-vis
 import { ThunderstormRuntime } from "./environment/thunderstorm-runtime";
 import { ScenarioFailureRuntime, resolveFailureRate } from "./scenario-system/failure-runtime";
 import {
-  resolveEngagement,
+  resolveShipEngagement,
   type EngagementRecord,
   type EngagementSourceId,
 } from "./defense/engagement.js";
@@ -1798,11 +1798,14 @@ function settleEngagement(
   interceptor.mesh.userData.engagementSettled = true;
   const ownerId = interceptor.mesh.userData.launchShipId as string | undefined;
   const owner = ownerId ? fleetIntegration?.force.ships.get(ownerId) : undefined;
-  const ownerKey =
-    (interceptor.mesh.userData.launchLocalTrackId as string | undefined) ??
-    String(defenseSourceForTarget(interceptor.target));
   const state = owner
-    ? resolveEngagement(owner.engagements, ownerKey, result, elapsed)
+    ? resolveShipEngagement(
+        owner.engagements,
+        interceptor.mesh.userData.launchLocalTrackId as string | undefined,
+        defenseSourceForTarget(interceptor.target),
+        result,
+        elapsed,
+      )
     : resolveShot(engagements, defenseSourceForTarget(interceptor.target), result, elapsed);
   if (!state) return;
   if (

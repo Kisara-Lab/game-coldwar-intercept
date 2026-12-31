@@ -43,16 +43,34 @@ jobs:
       - name: Verify documentation links
         run: npm run verify:docs
 
-      - name: Core domain and issue regression tests
+      - name: Core domain, radar and fleet tests
         run: >-
           npm run verify:threat-models &&
           npm run verify:scenario-system &&
           npm run verify:world-scale &&
           npm run verify:acmi-export &&
           npm run verify:radar-model &&
+          npm run verify:radar-doppler &&
+          npm run verify:fleet-radar-scale &&
+          npm run verify:air-sensors &&
+          npm run verify:air-guidance &&
+          npm run verify:advanced-air-defense-axis &&
+          npm run verify:advanced-air-defense-side-band &&
           npm run verify:cec-runtime &&
           npm run verify:fleet-air-defense &&
-          npm run verify:fleet-surface-warfare &&
+          npm run verify:fleet-surface-warfare
+
+      - name: ARM, SEAD and issue regression tests
+        run: >-
+          npm run verify:arm-emitter-health &&
+          npm run verify:arm-runtime &&
+          node scripts/verify-catalog-record.mjs &&
+          node scripts/verify-arm-ballistics.mjs &&
+          npm run verify:arm-lifecycle &&
+          npm run verify:arm-track-policy &&
+          npm run verify:arm-sead &&
+          npm run verify:air-engagement-settlement &&
+          npm run verify:soviet-sead-era &&
           npm run verify:issue-fixes
 
   domain-verification:

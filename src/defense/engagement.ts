@@ -52,6 +52,17 @@ export function resolveEngagement<T>(
   return state;
 }
 
+export function resolveShipEngagement(
+  engagements: Map<string, EngagementRecord>,
+  launchLocalTrackId: string | undefined,
+  fallbackTargetId: EngagementSourceId,
+  result: "hit" | "miss" | "cancel",
+  time: number,
+): EngagementRecord | undefined {
+  const key = launchLocalTrackId ?? String(fallbackTargetId);
+  return resolveEngagement(engagements, key, result, time);
+}
+
 export function hasCommittedEngagement<T>(
   engagements: ReadonlyMap<T, EngagementRecord>,
   target: T,

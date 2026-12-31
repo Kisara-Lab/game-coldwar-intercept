@@ -60,7 +60,7 @@ export interface FleetSceneIntegrationOptions {
     ship: ShipCombatantInstance;
     assignment: SurfaceStrikeAssignment;
     rounds: number;
-  }) => boolean | void;
+  }) => number;
 }
 
 export class FleetSceneIntegration {
@@ -172,11 +172,14 @@ export class FleetSceneIntegration {
       const shooter = this.force.ships.get(assignment.shooterId);
       if (!shooter?.alive || shooter.magazines.surfaceStrike <= 0 || assignment.requestedWeapons <= 0) continue;
       const rounds = Math.min(assignment.requestedWeapons, shooter.magazines.surfaceStrike);
-      const launched = this.options.executeSurfaceStrike({ ship: shooter, assignment, rounds });
-      if (launched === false) continue;
-      shooter.magazines.surfaceStrike -= rounds;
+      const rawLaunched = this.options.executeSurfaceStrike({ ship: shooter, assignment, rounds });
+      const launched = typeof rawLaunched === "number" && Number.isFinite(rawLaunched)
+        ? Math.min(rounds, Math.max(0, Math.floor(rawLaunched)))
+        : 0;
+      if (launched <= 0) continue;
+      shooter.magazines.surfaceStrike -= launched;
       assignment.status = "accepted";
-      this.options.log?.(`${shooter.definition.name} ASUW STRIKE / ${rounds}x RGM-84 -> ${assignment.targetId}`);
+      this.options.log?.(`${shooter.definition.name} ASUW STRIKE / ${launched}x RGM-84 -> ${assignment.targetId}`);
     }
     const independentlyRouted = new Set([...this.externalShips, ...this.scenarioRoutes.keys()]);
     updateFleetFormation({

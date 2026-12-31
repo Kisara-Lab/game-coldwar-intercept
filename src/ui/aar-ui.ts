@@ -216,7 +216,11 @@ export function extractAarBdaEntries(
         reason: "Seeker seduced by chaff/decoy or active ECM jamming",
         raw: t,
       });
-    } else if (/IMPACT/i.test(t)) {
+    } else if (
+      event.category !== "system" &&
+      !/^TRIGGER\b/i.test(t) &&
+      /\bIMPACT\s*\/\s*\d+%\s*DAMAGE\b/i.test(t)
+    ) {
       entries.push({
         time: event.time,
         weapon: "THREAT",

@@ -8,15 +8,26 @@ import { airScenarioSpawns, AIR_SCENARIO_PRESETS } from "../dist-test-issues/air
 import { createNavalForceRuntime } from "../dist-test-issues/fleet/force-runtime.js";
 import { FleetSurfaceWarfareCoordinator } from "../dist-test-issues/fleet/surface-warfare-coordinator.js";
 import { FleetSceneIntegration } from "../dist-test-issues/fleet/scene-integration.js";
+import { FleetAirDefenseCoordinator } from "../dist-test-issues/fleet/air-defense-coordinator.js";
+import { NAVAL_FORCE_SCENARIOS } from "../dist-test-issues/fleet/scenarios.js";
+import { executeShipDefenseAssignment } from "../dist-test-issues/ships/weapon-runtime.js";
+import { resolveShipEngagement } from "../dist-test-issues/defense/engagement.js";
 
-// #146: IMPACT must precede MISS and "MISSILE" must not trigger MISS
-const bda = extractAarBdaEntries([
-  { time: 10, category: "damage", text: "AIR-LAUNCHED MISSILE IMPACT / 34% DAMAGE / PRIMARY / HULL 66%" },
-  { time: 12, category: "fire", text: "POINT DEFENSE / HARPOON MISS / SHOT 1" },
-]);
-assert.equal(bda.length, 2, "Expected 2 BDA entries");
-assert.equal(bda[0].outcome, "DAMAGE", "Air-launched missile impact must classify as DAMAGE");
-assert.equal(bda[1].outcome, "MISS", "Actual missile miss must classify as MISS");
+// #146: Require structured IMPACT / <N>% DAMAGE format and exclude guidance/trigger cues
+{
+  const bda = extractAarBdaEntries([
+    { time: 10, category: "damage", text: "AIR-LAUNCHED MISSILE IMPACT / 34% DAMAGE / PRIMARY / HULL 66%" },
+    { time: 11, category: "damage", text: "P-500 IMPACT / 42% DAMAGE / SAM 2.1s" },
+    { time: 12, category: "fire", text: "POINT DEFENSE / HARPOON MISS / SHOT 1" },
+    { time: 13, category: "system", text: "TRIGGER [t1] / WARNING: MISSILE IMPACT EXPECTED" },
+    { time: 14, category: "kill", text: "TRIGGER [t2] / MISSILE IMPACT EXPECTED SOON" },
+    { time: 15, category: "fire", text: "MISSILE LAUNCHED" },
+  ]);
+  assert.equal(bda.length, 3, `Expected exactly 3 BDA entries (2 DAMAGE + 1 MISS), got ${JSON.stringify(bda)}`);
+  assert.equal(bda[0].outcome, "DAMAGE", "Air-launched missile impact must classify as DAMAGE");
+  assert.equal(bda[1].outcome, "DAMAGE", "Surface threat missile impact must classify as DAMAGE");
+  assert.equal(bda[2].outcome, "MISS", "Actual missile miss must classify as MISS");
+}
 
 // #145: CecFusionRuntime quality must stay weighted average, never ratcheting to 1.0
 {
@@ -34,8 +45,7 @@ assert.equal(bda[1].outcome, "MISS", "Actual missile miss must classify as MISS"
       sourceMode: "surface-radar",
       quality: 0.15,
     });
-    const tracks = fusion.ingest([m], i);
-    lastQ = tracks[0].quality;
+    lastQ = fusion.ingest([m], i)[0].quality;
   }
   assert.ok(Math.abs(lastQ - 0.15) < 0.02, `Low-quality CEC track ratcheted to ${lastQ}`);
 
@@ -80,7 +90,7 @@ assert.equal(bda[1].outcome, "MISS", "Actual missile miss must classify as MISS"
   }
 }
 
-// #144: FleetSurfaceWarfareCoordinator suppresses & expires accepted assignments; FleetSceneIntegration skips unwired executor
+// #144: Strict numeric confirmed-launch contract for executeSurfaceStrike + accepted dedup/expiry
 {
   const def = (id) => ({
     id, name: id, hullNumber: id, era: "test", role: "test",
@@ -96,13 +106,16 @@ assert.equal(bda[1].outcome, "MISS", "Actual missile miss must classify as MISS"
     datalinkEra: "ntu-baseline", formation: "screen",
     ships: [{ instanceId: "asuwc", definitionId: "test", position: [0, 0, 0], heading: 0, formationRole: "picket", commandRoles: ["otc", "asuwc"] }],
   };
+  const makeTrack = () => ({
+    targetId: "red-cruiser", position: new THREE.Vector3(120, 0, 0), velocity: new THREE.Vector3(),
+    quality: 0.9, uncertainty: 10, classification: "ship", source: "local-radar", updatedAt: 1, weaponQuality: true,
+  });
+
+  // Coordinator suppresses accepted duplicates and expires them after ASSIGNMENT_LIFE
   const force = createNavalForceRuntime(scenario, new Map([["test", def("test")]]));
   const ship = force.ships.get("asuwc");
-  ship.localTracks.set("red-cruiser", {
-    targetId: "red-cruiser", position: new THREE.Vector3(120, 0, 0), velocity: new THREE.Vector3(),
-    quality: 0.86, uncertainty: 10, classification: "ship", source: "local-radar", updatedAt: 1, weaponQuality: true,
-  });
-  force.picture.set("red-cruiser", ship.localTracks.get("red-cruiser"));
+  ship.localTracks.set("red-cruiser", makeTrack());
+  force.picture.set("red-cruiser", makeTrack());
   const coord = new FleetSurfaceWarfareCoordinator();
   coord.update(force, 2);
   const a1 = [...force.surfaceAssignments.values()][0];
@@ -113,8 +126,7 @@ assert.equal(bda[1].outcome, "MISS", "Actual missile miss must classify as MISS"
   coord.update(force, 25);
   assert.equal(force.surfaceAssignments.has(a1.id), false, "Accepted assignment must expire after ASSIGNMENT_LIFE");
 
-  // FleetSceneIntegration without executeSurfaceStrike must not deduct ammo or mark accepted
-  const integration = new FleetSceneIntegration({
+  const makeIntegration = (executeSurfaceStrike, logs = []) => new FleetSceneIntegration({
     scene: new THREE.Scene(),
     scenario,
     definitions: new Map([["test", def("test")]]),
@@ -126,25 +138,98 @@ assert.equal(bda[1].outcome, "MISS", "Actual missile miss must classify as MISS"
       magazines: new Map(),
     }),
     applyFlagshipDamage: () => {},
+    executeSurfaceStrike,
+    log: (m) => logs.push(m),
   });
-  const intShip = integration.force.ships.get("asuwc");
-  const track = {
-    targetId: "red-cruiser", position: new THREE.Vector3(120, 0, 0), velocity: new THREE.Vector3(),
-    quality: 0.9, uncertainty: 10, classification: "ship", source: "local-radar", updatedAt: 1, weaponQuality: true,
-  };
-  intShip.localTracks.set("red-cruiser", track);
-  integration.force.picture.set("red-cruiser", track);
-  integration.update(2, 0.05);
-  assert.equal(intShip.magazines.surfaceStrike, 8, "Unwired executeSurfaceStrike must not consume Harpoon ammo");
+
+  // Case A: unwired callback -> 0 consumed, no strike log
+  {
+    const logs = [];
+    const it = makeIntegration(undefined, logs);
+    const s = it.force.ships.get("asuwc");
+    s.localTracks.set("red-cruiser", makeTrack());
+    it.force.picture.set("red-cruiser", makeTrack());
+    it.update(2, 0.05);
+    assert.equal(s.magazines.surfaceStrike, 8, "Unwired callback must not consume ammo");
+    assert.equal(logs.filter((l) => l.includes("ASUW STRIKE")).length, 0);
+  }
+  // Case B: callback returning 0 or undefined -> 0 consumed, stays assigned, no strike log
+  for (const ret of [0, undefined]) {
+    const logs = [];
+    const it = makeIntegration(() => ret, logs);
+    const s = it.force.ships.get("asuwc");
+    s.localTracks.set("red-cruiser", makeTrack());
+    it.force.picture.set("red-cruiser", makeTrack());
+    it.update(2, 0.05);
+    assert.equal(s.magazines.surfaceStrike, 8, `Callback returning ${String(ret)} must not consume ammo`);
+    assert.equal([...it.force.surfaceAssignments.values()][0].status, "assigned");
+    assert.equal(logs.filter((l) => l.includes("ASUW STRIKE")).length, 0);
+  }
+  // Case C: callback confirms 2 of 3 launched -> deducts exactly 2, marks accepted, logs 2x
+  {
+    const logs = [];
+    const it = makeIntegration(() => 2, logs);
+    const s = it.force.ships.get("asuwc");
+    s.localTracks.set("red-cruiser", makeTrack());
+    it.force.picture.set("red-cruiser", makeTrack());
+    it.update(2, 0.05);
+    assert.equal(s.magazines.surfaceStrike, 6, "Must deduct only confirmed launched rounds (2 of 3)");
+    assert.equal([...it.force.surfaceAssignments.values()][0].status, "accepted");
+    assert.ok(logs.some((l) => l.includes("2x RGM-84")), "Strike log must report confirmed launched count");
+  }
 }
 
-// #142 & #147: source-level invariants in src/main.ts
+// #147: Behavioral end-to-end test: string localTrackId != numeric defense target ID
+{
+  const shipDef = (id, launcher) => ({
+    id, name: id, hullNumber: id, era: "test", role: "test",
+    platform: { maxSpeedKnots: 30, cruiseSpeedKnots: 18, patrolSpeedKnots: 10, accelerationKnotsPerSecond: 1, decelerationKnotsPerSecond: 1, turnRateDeg: 2, decisionInterval: 1, standoffRange: 1, standoffTolerance: 1, significantHeightMeters: 20, radarRcs: 10 },
+    launcher: { kind: launcher, displayName: launcher, compatibleWeapons: launcher === "mk10" ? ["RIM-67"] : ["SM-2MR", "SM-2ER"], ...(launcher === "mk10" ? { azimuthRateDeg: 20, elevationRateDeg: 10, reloadSeconds: 8 } : { columns: 8, sequenceInterval: 0.5, exhaustClearance: 1, isolationStartsAt: 1, maximumIsolationFraction: 0.2, loadingPermutation: 1, gridSize: 8 }) },
+    sensors: [], ammo: { rim67: 8, sm2mr: 12, sm2er: 8, ciws: 1000, channels: 3, illuminators: 2 },
+    subsystemLabels: {}, subsystemPositions: {}, damageModel: { longitudinalLimit: 1, zones: [] },
+    build: () => new THREE.Group(),
+  });
+  const force = createNavalForceRuntime(NAVAL_FORCE_SCENARIOS["blue-ntu-screen"], new Map([
+    ["long-beach", shipDef("long-beach", "mk10")],
+    ["ticonderoga", shipDef("ticonderoga", "mk41")],
+  ]));
+  const picket = force.ships.get("blue-cg-57");
+  assert.ok(picket);
+  const track = {
+    targetId: "LOCAL-M1", position: new THREE.Vector3(-170, 12, -190), velocity: new THREE.Vector3(0, 0, 2.2),
+    quality: 0.78, uncertainty: 260, classification: "missile", source: "local-radar", updatedAt: 2, weaponQuality: true,
+  };
+  picket.localTracks.set("LOCAL-M1", track);
+  force.picture.set("FJ-THREAT", track);
+  const aawc = new FleetAirDefenseCoordinator();
+  aawc.update(force, 2);
+  const assignment = [...force.assignments.values()][0];
+  assert.equal(assignment.localTrackId, "LOCAL-M1");
+
+  const exec = executeShipDefenseAssignment({
+    force, ship: picket, now: 2,
+    reserveLauncher: () => ({ accepted: true }),
+    targetAvailable: () => true,
+  }, assignment);
+  assert.equal(exec.accepted, true);
+  assert.equal(exec.orders.length, 2);
+  assert.equal(picket.engagements.get("LOCAL-M1")?.pending, 2);
+
+  // Settle using numeric fallback defense target ID (3) alongside saved string launchLocalTrackId
+  const s1 = resolveShipEngagement(picket.engagements, exec.orders[0].localTrackId, 3, "miss", 5);
+  assert.equal(s1?.pending, 1, "First settlement must decrement pending 2 -> 1 using launchLocalTrackId");
+  const s2 = resolveShipEngagement(picket.engagements, exec.orders[1].localTrackId, 3, "hit", 6);
+  assert.equal(s2?.pending, 0, "Second settlement must decrement pending 1 -> 0 using launchLocalTrackId");
+  // Confirm numeric key 3 alone would NOT match and creates no phantom record
+  assert.equal(picket.engagements.has(3), false);
+}
+
+// #142: source-level invariant verifying no duplicate aarEvents.push after log(text)
 {
   const mainSrc = readFileSync("src/main.ts", "utf8");
   assert.ok(!/log\(text\);\s*aarEvents\.push\(/.test(mainSrc), "Duplicate aarEvents.push after log(text) must be removed (#142)");
   assert.ok(!/SCENARIO OBJECTIVE \$\{transition\.state/.test(mainSrc), "Duplicate SCENARIO OBJECTIVE push must be removed (#142)");
-  assert.ok(mainSrc.includes("g.userData.launchLocalTrackId = launchLocalTrackId ?? launchTrack?.targetId;"), "Interceptor must persist launchLocalTrackId (#147)");
-  assert.ok(mainSrc.includes("resolveEngagement(owner.engagements, ownerKey, result, elapsed)"), "settleEngagement must resolve owner.engagements by ownerKey (#147)");
+  assert.ok(mainSrc.includes("resolveShipEngagement("), "settleEngagement must route through resolveShipEngagement (#147)");
 }
 
 console.log(JSON.stringify({ ok: true, issuesVerified: [142, 143, 144, 145, 146, 147] }));

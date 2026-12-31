@@ -2,6 +2,8 @@
 
 `Acommander v1` 是项目自研的 **场景无关（Scenario-Agnostic）红方战术协调指挥模型**，运行于统一的无渲染 **`Headless Battle Sim`** 之上。它不替代底层物理发射闭环，而是在严格遵守**红方盲视野（Fog-of-War）**、**通信延迟/丢包/黑障退化**与**剧本约束**的前提下，统筹红方轰炸机、SEAD 反辐射编队、护航战斗机与水面舰发起多轴向集火与联合到靶时间（Joint TOT）饱和攻击。
 
+> **开源权重与技术报告**：[🤗 Hugging Face (`Kisara-Lab/Acommander-v1`)](https://huggingface.co/Kisara-Lab/Acommander-v1)（`Apache-2.0` · 官方 `model.safetensors` `129,309` FP16 参数 · 技术报告 `KL-TR-2026-02`）。
+
 > [!NOTE]
 > **权重复训标记**：当前仓库附带的 `acommander-v1-f16.bin` 为 PR #169 行内审查修复（空中航迹加噪/差分速度估计、RL 五档蓝方防御均匀采样、按战斗分组切分 BC 验证集）**之前**训练的首版权重，已在 `acommander-v1-meta.json` 中标记为 `pending-retrain-post-pr169-review`，计划在下一轮复训刷新。
 
@@ -32,6 +34,11 @@
   - 权重文件：[`public/models/acommander-v1-f16.bin`](../../public/models/acommander-v1-f16.bin)（**`264,322 B`**）
   - 元数据：[`public/models/acommander-v1-meta.json`](../../public/models/acommander-v1-meta.json)
   - PyTorch CUDA ↔ 纯 TypeScript `Float32Array` 前向最大误差：**`0.000113`**（远优于 `0.05` 阈值）
+  - Hugging Face 开源仓库（`safetensors` + 源码 + 训练脚本）：[`Kisara-Lab/Acommander-v1`](https://huggingface.co/Kisara-Lab/Acommander-v1)
+
+![Acommander v1 端到端架构与推理管线](../assets/acommander/fig3_architecture_pipeline.png)
+
+*图 1：Acommander v1 场景无关盲视野推理管线——从 `SovietC2Observation` 相对极坐标/能力编码、Edge-Biased Cross-Attention + FiLM 到约束掩码与物理 C2 下发。*
 
 ---
 
@@ -39,6 +46,10 @@
 
 - **Stage 1（行为克隆 BC 预热）**：使用统一 `Headless Battle Sim` 在程序化编辑器战役生成器上并行采样 **`3,600` 个随机战役 × `6` 候选策略 = `21,600` 局战斗**（`24,698` 条决策样本）；28 轮 BC 训练后 `train_loss 1.4267 → 0.4957`、`val_loss = 0.6523`、`ptr_acc = 89.5%`、`tac_acc = 95.0%`。
 - **Stage 2（在线优势加权 RL 微调）**：`6` 轮在线自推演（每轮 `160` 局，混合 BC 回放防遗忘），在 **从未见过的 100 个 Held-Out 随机编辑器战役** 上持续爬升（`off=78.92` → `tac=114.19` → `ruth=149.52`）。
+
+![Acommander v1 两阶段训练与迭代曲线](../assets/acommander/fig1_training_iteration_curve.png)
+
+*图 2：Acommander v1 Stage 1 行为克隆（28 Epoch）与 Stage 2 在线优势加权 RL（6 轮）训练及评估迭代曲线（Google Colab `Tesla T4`）。*
 
 | 指标（Held-Out 100 局随机战役） | Classic C2 (`off`) | `Acommander Tactical` | `Acommander Ruthless` |
 | --- | ---: | ---: | ---: |
@@ -50,6 +61,10 @@
 | **红方战损均值** | `2.43` | **`2.37`** | **`2.23` (−8.2%)** |
 | **蓝方剩余船体** | `88.34%` | `90.48%` | **`87.94%`** |
 | **盲视野违规 / 约束违规** | **`0 / 0`** | **`0 / 0`** | **`0 / 0`** |
+
+![Held-Out 100 局随机编辑器战役基准对比](../assets/acommander/fig2_heldout100_benchmarks.png)
+
+*图 3：在 100 个从未见过的程序化编辑器战役上，`Classic C2`、`Acommander Tactical` 与 `Acommander Ruthless` 的多维战术指标对比（0 盲视野违规 / 0 约束违规）。*
 
 ![战术网络视图中的 Acommander 实机运行](../assets/acommander/acommander-tactical-network.png)
 

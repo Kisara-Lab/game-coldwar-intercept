@@ -267,7 +267,8 @@ import { createCiwsAirburst, createCiwsTracer } from "./ship-defense/defense-vis
 import { ThunderstormRuntime } from "./environment/thunderstorm-runtime";
 import { ScenarioFailureRuntime, resolveFailureRate } from "./scenario-system/failure-runtime";
 import {
-  resolveShipEngagement,
+  attachInterceptorLaunchMetadata,
+  settleInterceptorEngagement,
   type EngagementRecord,
   type EngagementSourceId,
 } from "./defense/engagement.js";
@@ -1794,19 +1795,14 @@ function settleEngagement(
   interceptor: Interceptor,
   result: "hit" | "miss" | "cancel",
 ) {
-  if (interceptor.mesh.userData.engagementSettled) return;
-  interceptor.mesh.userData.engagementSettled = true;
-  const ownerId = interceptor.mesh.userData.launchShipId as string | undefined;
-  const owner = ownerId ? fleetIntegration?.force.ships.get(ownerId) : undefined;
-  const state = owner
-    ? resolveShipEngagement(
-        owner.engagements,
-        interceptor.mesh.userData.launchLocalTrackId as string | undefined,
-        defenseSourceForTarget(interceptor.target),
-        result,
-        elapsed,
-      )
-    : resolveShot(engagements, defenseSourceForTarget(interceptor.target), result, elapsed);
+  const state = settleInterceptorEngagement({
+    userData: interceptor.mesh.userData,
+    resolveOwner: (shipId) => fleetIntegration?.force.ships.get(shipId),
+    resolveFallbackTargetId: () => defenseSourceForTarget(interceptor.target),
+    settleFlagship: (targetId) => resolveShot(engagements, targetId, result, elapsed),
+    result,
+    time: elapsed,
+  });
   if (!state) return;
   if (
     doctrine === "SSLS" &&
@@ -2227,8 +2223,10 @@ function launchInterceptor(
     illuminationBeam,
   } as Interceptor;
   g.userData.launchSerial = interceptors.length + 1;
-  g.userData.launchShipId = launchShip?.id;
-  g.userData.launchLocalTrackId = launchLocalTrackId ?? launchTrack?.targetId;
+  attachInterceptorLaunchMetadata(g.userData, {
+    launchShipId: launchShip?.id,
+    launchLocalTrackId: launchLocalTrackId ?? launchTrack?.targetId,
+  });
   g.userData.departureOrigin = origin.clone();
   g.userData.departureShipDistance = launchShip ? origin.distanceTo(launchShip.position) : origin.distanceTo(defender.position);
   g.userData.launcherLabel = launcherLabel;

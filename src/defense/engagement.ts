@@ -63,6 +63,39 @@ export function resolveShipEngagement(
   return resolveEngagement(engagements, key, result, time);
 }
 
+export function attachInterceptorLaunchMetadata(
+  userData: Record<string, unknown>,
+  meta: { launchShipId?: string; launchLocalTrackId?: string },
+): void {
+  userData.launchShipId = meta.launchShipId;
+  userData.launchLocalTrackId = meta.launchLocalTrackId;
+}
+
+export function settleInterceptorEngagement(params: {
+  userData: Record<string, unknown>;
+  resolveOwner: (shipId: string) => { engagements: Map<string, EngagementRecord> } | undefined;
+  resolveFallbackTargetId: () => EngagementSourceId;
+  settleFlagship: (targetId: EngagementSourceId) => EngagementRecord | undefined;
+  result: "hit" | "miss" | "cancel";
+  time: number;
+}): EngagementRecord | undefined {
+  const { userData, resolveOwner, resolveFallbackTargetId, settleFlagship, result, time } = params;
+  if (userData.engagementSettled) return undefined;
+  const ownerId = userData.launchShipId as string | undefined;
+  const owner = ownerId ? resolveOwner(ownerId) : undefined;
+  if (owner) {
+    const savedKey = userData.launchLocalTrackId as string | undefined;
+    const key = savedKey ?? String(resolveFallbackTargetId());
+    const state = resolveEngagement(owner.engagements, key, result, time);
+    userData.engagementSettled = true;
+    return state;
+  }
+  const targetId = resolveFallbackTargetId();
+  const state = settleFlagship(targetId);
+  userData.engagementSettled = true;
+  return state;
+}
+
 export function hasCommittedEngagement<T>(
   engagements: ReadonlyMap<T, EngagementRecord>,
   target: T,

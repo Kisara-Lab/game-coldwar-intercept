@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as THREE from "three";
-import { extractAarBdaEntries } from "../dist-test-issues/ui/aar-ui.js";
+import { extractAarBdaEntries, exportAarAsJson, exportAarAsMarkdown } from "../dist-test-issues/ui/aar-ui.js";
 import { CecFusionRuntime } from "../dist-test-issues/cec/fusion-runtime.js";
 import { createCecMeasurement } from "../dist-test-issues/cec/measurement-runtime.js";
 import { airScenarioSpawns, AIR_SCENARIO_PRESETS } from "../dist-test-issues/air-scenarios-bundle.mjs";
@@ -11,22 +11,36 @@ import { FleetSceneIntegration } from "../dist-test-issues/fleet/scene-integrati
 import { FleetAirDefenseCoordinator } from "../dist-test-issues/fleet/air-defense-coordinator.js";
 import { NAVAL_FORCE_SCENARIOS } from "../dist-test-issues/fleet/scenarios.js";
 import { executeShipDefenseAssignment } from "../dist-test-issues/ships/weapon-runtime.js";
-import { resolveShipEngagement } from "../dist-test-issues/defense/engagement.js";
+import {
+  attachInterceptorLaunchMetadata,
+  recordEngagement,
+  settleInterceptorEngagement,
+} from "../dist-test-issues/defense/engagement.js";
 
-// #146: Require structured IMPACT / <N>% DAMAGE format and exclude guidance/trigger cues
+// #146: Ignore system/TRIGGER cues across ALL BDA branches (HIT/SOFT KILL/DAMAGE/MISS) & exports
 {
-  const bda = extractAarBdaEntries([
+  const events = [
     { time: 10, category: "damage", text: "AIR-LAUNCHED MISSILE IMPACT / 34% DAMAGE / PRIMARY / HULL 66%" },
     { time: 11, category: "damage", text: "P-500 IMPACT / 42% DAMAGE / SAM 2.1s" },
     { time: 12, category: "fire", text: "POINT DEFENSE / HARPOON MISS / SHOT 1" },
     { time: 13, category: "system", text: "TRIGGER [t1] / WARNING: MISSILE IMPACT EXPECTED" },
     { time: 14, category: "kill", text: "TRIGGER [t2] / MISSILE IMPACT EXPECTED SOON" },
-    { time: 15, category: "fire", text: "MISSILE LAUNCHED" },
-  ]);
+    { time: 15, category: "system", text: "TRIGGER [t3] / HARPOON MISS DETECTED" },
+    { time: 16, category: "system", text: "TRIGGER [t4] / INTERCEPT ADVISED" },
+    { time: 17, category: "system", text: "TRIGGER [t5] / SOFT KILL EXPECTED" },
+    { time: 18, category: "fire", text: "MISSILE LAUNCHED" },
+  ];
+  const bda = extractAarBdaEntries(events);
   assert.equal(bda.length, 3, `Expected exactly 3 BDA entries (2 DAMAGE + 1 MISS), got ${JSON.stringify(bda)}`);
   assert.equal(bda[0].outcome, "DAMAGE", "Air-launched missile impact must classify as DAMAGE");
   assert.equal(bda[1].outcome, "DAMAGE", "Surface threat missile impact must classify as DAMAGE");
   assert.equal(bda[2].outcome, "MISS", "Actual missile miss must classify as MISS");
+
+  const jsonOut = JSON.parse(exportAarAsJson("test", "ACTIVE", 0, events, bda));
+  assert.equal(jsonOut.bdaSummary.length, 3, "JSON export must exclude trigger/system pseudo-BDA entries");
+  const mdOut = exportAarAsMarkdown("test", "ACTIVE", 0, events, bda);
+  assert.ok(!mdOut.includes("HARPOON MISS DETECTED |"), "Markdown BDA table must exclude trigger pseudo-misses");
+  assert.ok(!mdOut.includes("INTERCEPT ADVISED |"), "Markdown BDA table must exclude trigger pseudo-hits");
 }
 
 // #145: CecFusionRuntime quality must stay weighted average, never ratcheting to 1.0
@@ -215,21 +229,69 @@ import { resolveShipEngagement } from "../dist-test-issues/defense/engagement.js
   assert.equal(exec.orders.length, 2);
   assert.equal(picket.engagements.get("LOCAL-M1")?.pending, 2);
 
-  // Settle using numeric fallback defense target ID (3) alongside saved string launchLocalTrackId
-  const s1 = resolveShipEngagement(picket.engagements, exec.orders[0].localTrackId, 3, "miss", 5);
-  assert.equal(s1?.pending, 1, "First settlement must decrement pending 2 -> 1 using launchLocalTrackId");
-  const s2 = resolveShipEngagement(picket.engagements, exec.orders[1].localTrackId, 3, "hit", 6);
-  assert.equal(s2?.pending, 0, "Second settlement must decrement pending 1 -> 0 using launchLocalTrackId");
-  // Confirm numeric key 3 alone would NOT match and creates no phantom record
+  // Route both interceptors through real launch metadata attachment + settlement helper
+  const intUserData1 = {};
+  const intUserData2 = {};
+  attachInterceptorLaunchMetadata(intUserData1, { launchShipId: exec.orders[0].shooterId, launchLocalTrackId: exec.orders[0].localTrackId });
+  attachInterceptorLaunchMetadata(intUserData2, { launchShipId: exec.orders[1].shooterId, launchLocalTrackId: exec.orders[1].localTrackId });
+
+  // Throwing fallback proves resolveFallbackTargetId is NOT evaluated when launchLocalTrackId is present
+  const s1 = settleInterceptorEngagement({
+    userData: intUserData1,
+    resolveOwner: (shipId) => force.ships.get(shipId),
+    resolveFallbackTargetId: () => { throw new Error("Fallback target lookup must stay lazy when launchLocalTrackId exists"); },
+    settleFlagship: () => undefined,
+    result: "miss",
+    time: 5,
+  });
+  assert.equal(s1?.pending, 1, "First settlement must decrement pending 2 -> 1 without touching target registry");
+
+  // Re-settling interceptor 1 while interceptor 2 is still pending must be a no-op
+  const s1Dup = settleInterceptorEngagement({
+    userData: intUserData1,
+    resolveOwner: (shipId) => force.ships.get(shipId),
+    resolveFallbackTargetId: () => { throw new Error("Fallback must not run on duplicate settle"); },
+    settleFlagship: () => undefined,
+    result: "miss",
+    time: 5.5,
+  });
+  assert.equal(s1Dup, undefined, "Duplicate settlement must return undefined");
+  assert.equal(picket.engagements.get("LOCAL-M1")?.pending, 1, "Duplicate settlement must NOT decrement pending again");
+
+  // Settling interceptor 2 decrements 1 -> 0
+  const s2 = settleInterceptorEngagement({
+    userData: intUserData2,
+    resolveOwner: (shipId) => force.ships.get(shipId),
+    resolveFallbackTargetId: () => { throw new Error("Fallback target lookup must stay lazy"); },
+    settleFlagship: () => undefined,
+    result: "hit",
+    time: 6,
+  });
+  assert.equal(s2?.pending, 0, "Second settlement must decrement pending 1 -> 0");
   assert.equal(picket.engagements.has(3), false);
+
+  // Fallback path (no launchLocalTrackId) evaluates resolveFallbackTargetId lazily and decrements "3"
+  recordEngagement(picket.engagements, "3");
+  const fallbackUserData = {};
+  attachInterceptorLaunchMetadata(fallbackUserData, { launchShipId: picket.id });
+  const sFallback = settleInterceptorEngagement({
+    userData: fallbackUserData,
+    resolveOwner: (shipId) => force.ships.get(shipId),
+    resolveFallbackTargetId: () => 3,
+    settleFlagship: () => undefined,
+    result: "hit",
+    time: 7,
+  });
+  assert.equal(sFallback?.pending, 0, "Fallback path must resolve numeric ID lazily as string key");
 }
 
-// #142: source-level invariant verifying no duplicate aarEvents.push after log(text)
+// #142 & #147: source-level invariant verifying production wiring in src/main.ts
 {
   const mainSrc = readFileSync("src/main.ts", "utf8");
   assert.ok(!/log\(text\);\s*aarEvents\.push\(/.test(mainSrc), "Duplicate aarEvents.push after log(text) must be removed (#142)");
   assert.ok(!/SCENARIO OBJECTIVE \$\{transition\.state/.test(mainSrc), "Duplicate SCENARIO OBJECTIVE push must be removed (#142)");
-  assert.ok(mainSrc.includes("resolveShipEngagement("), "settleEngagement must route through resolveShipEngagement (#147)");
+  assert.ok(mainSrc.includes("attachInterceptorLaunchMetadata("), "launchInterceptor must attach launch metadata via helper (#147)");
+  assert.ok(mainSrc.includes("settleInterceptorEngagement("), "settleEngagement must route through settleInterceptorEngagement (#147)");
 }
 
 console.log(JSON.stringify({ ok: true, issuesVerified: [142, 143, 144, 145, 146, 147] }));

@@ -198,6 +198,7 @@ export function extractAarBdaEntries(
   const entries: AarBdaEntry[] = [];
   for (const event of events) {
     const t = event.text;
+    if (event.category === "system" || /^TRIGGER\b/i.test(t)) continue;
     if (/INTERCEPT|CIWS KILL/i.test(t)) {
       entries.push({
         time: event.time,
@@ -216,11 +217,7 @@ export function extractAarBdaEntries(
         reason: "Seeker seduced by chaff/decoy or active ECM jamming",
         raw: t,
       });
-    } else if (
-      event.category !== "system" &&
-      !/^TRIGGER\b/i.test(t) &&
-      /\bIMPACT\s*\/\s*\d+%\s*DAMAGE\b/i.test(t)
-    ) {
+    } else if (/\bIMPACT\s*\/\s*\d+%\s*DAMAGE\b/i.test(t)) {
       entries.push({
         time: event.time,
         weapon: "THREAT",

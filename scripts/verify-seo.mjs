@@ -8,7 +8,7 @@ const robots = readFileSync(`${root}/robots.txt`, "utf8");
 const sitemap = readFileSync(`${root}/sitemap.xml`, "utf8");
 const llms = readFileSync(`${root}/llms.txt`, "utf8");
 const packageMetadata = JSON.parse(readFileSync("package.json", "utf8"));
-const siteUrl = "https://cwi.kisara.info/";
+const siteUrl = "https://kisara-lab.github.io/game-coldwar-intercept/";
 
 const count = (pattern) => [...html.matchAll(pattern)].length;
 assert.equal(count(/<title>/gi), 1, "Exactly one title is required");
@@ -41,11 +41,11 @@ if (verifyBuiltOutput) {
 assert.match(html, /<details class="project-info">/);
 assert.match(html, /数百项遥测字段/);
 assert.match(robots, /Allow:\s*\/(?:\s|$)/i);
-assert.match(robots, /Sitemap:\s*https:\/\/cwi\.kisara\.info\/sitemap\.xml(?:\s|$)/i);
-assert.match(sitemap, /<loc>\s*https:\/\/cwi\.kisara\.info\/\s*<\/loc>/i);
+assert.match(robots, /Sitemap:\s*https:\/\/kisara-lab\.github\.io\/game-coldwar-intercept\/sitemap\.xml(?:\s|$)/i);
+assert.match(sitemap, /<loc>\s*https:\/\/kisara-lab\.github\.io\/game-coldwar-intercept\/\s*<\/loc>/i);
 assert.match(sitemap, /<lastmod>\s*\d{4}-\d{2}-\d{2}\s*<\/lastmod>/i);
-assert.match(llms, /Live demo: https:\/\/cwi\.kisara\.info\//);
-assert.match(llms, /github\.com\/Sekai6\/game-coldwar-intercept/);
+assert.match(llms, /Live demo: https:\/\/kisara-lab\.github\.io\/game-coldwar-intercept\//);
+assert.match(llms, /github\.com\/Kisara-Lab\/game-coldwar-intercept/);
 assert.ok(existsSync(`${root}/og-cover.png`), "Missing Open Graph image");
 assert.ok(existsSync(`${root}/favicon.svg`), "Missing favicon");
 

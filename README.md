@@ -7,7 +7,7 @@
 
 ## 在线演示
 
-### [▶ 立即运行 NTU Intercept](https://cwi.kisara.info)
+### [▶ 立即运行 NTU Intercept](https://kisara-lab.github.io/game-coldwar-intercept/)
 
 无需安装，推荐使用桌面版 Edge 或 Chrome；首次加载及着色器编译需数秒。性能有限时使用 High 画质，WebGPU Ultra 与 EPIC 属于实验性高负载路径（支持自动安全回退至 WebGL2）。
 
@@ -91,7 +91,7 @@ npm run verify:docs          # 本地文档链接与图片校验
 | --- | --- |
 | 自研神经超分、光线重构与神经多帧生成 | [CDI-nDLSS 2.2 百科](wiki/MECHANICS/CDI_NDLSS.md) · [WEBGPU_ULTRA.md](docs/WEBGPU_ULTRA.md) |
 | 渲染画质、物理光学、24h 时间与星空/水反 | [渲染与环境百科](wiki/MECHANICS/RENDERING_AND_ENVIRONMENT.md) |
-| 立即试玩并了解镜头、控制和 AAR | [在线演示](https://cwi.kisara.info) · [操作指南](docs/zh/OPERATIONS.md) |
+| 立即试玩并了解镜头、控制和 AAR | [在线演示](https://kisara-lab.github.io/game-coldwar-intercept/) · [操作指南](docs/zh/OPERATIONS.md) |
 | 使用可视化场景编辑器与 JSON 想定 | [场景编辑器百科](wiki/SCENARIOS/SCENARIO_EDITOR.md) · [场景平台文档](docs/zh/SCENARIO_SYSTEM.md) |
 | 理解 OODA、传感器、制导、电子战和毁伤 | [机制手册](docs/zh/SIMULATION.md) · [机制 Wiki](wiki/MECHANICS/README.md) |
 | 查看舰船、飞机和每型导弹参数 | [平台目录](wiki/PLATFORMS/README.md) · [导弹参数总表](wiki/WEAPONS/MISSILE_PARAMETERS.md) |

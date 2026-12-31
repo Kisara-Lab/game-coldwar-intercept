@@ -103,7 +103,7 @@
     "soundtrack": {
       "id": "silent-meridian",
       "title": "静默子午线 / Silent Meridian",
-      "theme": { "title": "越过静默带 / Across the Silent Band", "file": "/audio/silent-meridian/across-the-silent-band.mp3", "durationSeconds": 300 }
+      "theme": { "title": "越过静默带 / Across the Silent Band", "file": "./audio/silent-meridian/across-the-silent-band.mp3", "durationSeconds": 300 }
     },
     "briefing": {
       "strategicBackground": ["1988年，挪威海与巴伦支海交界。异常太阳活动正在扰乱高纬度无线电传播。", "双方海空兵力仍按既定任务接近，但远程指挥与共享态势可能无法维持。"],

@@ -140,7 +140,7 @@ export class DynamicScoreRuntime {
       master.connect(context.destination);
       this.master = master;
       const buffers = await Promise.all(LAYERS.map(async layer => {
-        const response = await fetch(`/audio/${soundtrackId}/${layer}.wav`);
+        const response = await fetch(`./audio/${soundtrackId}/${layer}.wav`);
         if (!response.ok) throw new Error(`Dynamic score layer failed: ${layer} (${response.status})`);
         return [layer, await context.decodeAudioData(await response.arrayBuffer())] as const;
       }));

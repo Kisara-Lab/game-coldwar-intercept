@@ -2,10 +2,10 @@
 
 NTU Intercept is a free-to-access, browser-based 3D Cold War naval and joint-air combat simulation.
 
-Live demo: https://cwi.kisara.info/
-Source and README: https://github.com/Sekai6/game-coldwar-intercept
-Documentation wiki: https://github.com/Sekai6/game-coldwar-intercept/wiki
-V1.21 release: https://github.com/Sekai6/game-coldwar-intercept/releases/tag/v1.21.0
+Live demo: https://kisara-lab.github.io/game-coldwar-intercept/
+Source and README: https://github.com/Kisara-Lab/game-coldwar-intercept
+Documentation wiki: https://github.com/Kisara-Lab/game-coldwar-intercept/wiki
+Latest release: https://github.com/Kisara-Lab/game-coldwar-intercept/releases/tag/v1.23.0
 
 ## What the project models
 

@@ -1162,8 +1162,8 @@ export async function createWebGpuCdiNdlss2Runtime(
   void (async () => {
     try {
       const [binRes, metaRes] = await Promise.all([
-        fetch("/models/cdi-ndlss2-f16.bin"),
-        fetch("/models/cdi-ndlss2-meta.json").catch(() => null),
+        fetch("./models/cdi-ndlss2-f16.bin"),
+        fetch("./models/cdi-ndlss2-meta.json").catch(() => null),
       ]);
       if (disposed || !binRes.ok) return;
       const parsed = parseNds2V5Bin(await binRes.arrayBuffer());

@@ -5034,10 +5034,10 @@ lobbyUtilityBar.setAttribute("aria-label", "Lobby tools and galleries");
 lobbyUtilityBar.innerHTML = `<div class="lobby-dropdown-wrap">
   <button type="button" class="lobby-util-btn" id="lobbyToolsBtn" aria-expanded="false">TOOLS ▾</button>
   <div class="lobby-dropdown-menu" id="lobbyToolsMenu" hidden>
-    <a href="/surface-gallery.html" data-lobby-link="surface">SURFACE FLEET GALLERY <span>→</span></a>
-    <a href="/aircraft-gallery.html" data-lobby-link="aircraft">AIRCRAFT GALLERY <span>→</span></a>
+    <a href="./surface-gallery.html" data-lobby-link="surface">SURFACE FLEET GALLERY <span>→</span></a>
+    <a href="./aircraft-gallery.html" data-lobby-link="aircraft">AIRCRAFT GALLERY <span>→</span></a>
     <a href="./scenario-editor.html" data-lobby-link="editor">SCENARIO EDITOR <span>→</span></a>
-    <a href="/webgpu-lab.html" data-lobby-link="webgpu">WEBGPU LAB <span>→</span></a>
+    <a href="./webgpu-lab.html" data-lobby-link="webgpu">WEBGPU LAB <span>→</span></a>
     <button type="button" id="lobbyPhotoBtn">PHOTO STUDIO (P)</button>
   </div>
 </div>
@@ -7451,10 +7451,10 @@ const moreDivider = document.createElement("hr");
 moreDivider.className = "masthead-more-divider";
 flowMoreMenu.appendChild(moreDivider);
 for (const [href, label] of [
-  ["/surface-gallery.html", "SURFACE FLEET GALLERY"],
-  ["/aircraft-gallery.html", "AIRCRAFT GALLERY"],
+  ["./surface-gallery.html", "SURFACE FLEET GALLERY"],
+  ["./aircraft-gallery.html", "AIRCRAFT GALLERY"],
   ["./scenario-editor.html", "SCENARIO EDITOR"],
-  ["/webgpu-lab.html", "WEBGPU LAB"],
+  ["./webgpu-lab.html", "WEBGPU LAB"],
 ]) {
   const link = document.createElement("a");
   link.href = href;
@@ -7657,9 +7657,9 @@ helpModal.innerHTML = `<div class="restart-confirm-card help-card">
   </div>
   <div class="help-gallery-links">
     <a class="hud-btn" href="./scenario-editor.html">SCENARIO EDITOR</a>
-    <a class="hud-btn" href="/aircraft-gallery.html">AIRCRAFT GALLERY</a>
-    <a class="hud-btn" href="/surface-gallery.html">SURFACE FLEET GALLERY</a>
-    <a class="hud-btn" href="/webgpu-lab.html">WEBGPU LAB</a>
+    <a class="hud-btn" href="./aircraft-gallery.html">AIRCRAFT GALLERY</a>
+    <a class="hud-btn" href="./surface-gallery.html">SURFACE FLEET GALLERY</a>
+    <a class="hud-btn" href="./webgpu-lab.html">WEBGPU LAB</a>
   </div>
   <div class="restart-confirm-actions">
     <button type="button" class="hud-btn primary" id="helpCloseBtn">${t("help.close")}</button>

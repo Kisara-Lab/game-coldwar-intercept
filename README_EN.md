@@ -7,7 +7,7 @@
 
 ## Live Demo
 
-### [▶ Run NTU Intercept](https://cwi.kisara.info)
+### [▶ Run NTU Intercept](https://kisara-lab.github.io/game-coldwar-intercept/)
 
 No installation is required. Desktop Edge or Chrome is recommended; initial shader compilation may take several seconds. Use High quality on limited hardware; WebGPU Ultra and EPIC are experimental high-load paths with automatic fallback to WebGL2.
 
@@ -91,7 +91,7 @@ npm run verify:docs          # Local markdown link & image integrity check
 | --- | --- |
 | In-house neural SR, Ray Reconstruction & Neural MFG | [CDI-nDLSS 2.2 Wiki](wiki/en/MECHANICS/CDI_NDLSS.md) · [WEBGPU_ULTRA.md](docs/WEBGPU_ULTRA.md) |
 | Graphics tiers, physical optics, 24h time & sky/water | [Rendering & Environment Wiki](wiki/en/MECHANICS/RENDERING_AND_ENVIRONMENT.md) |
-| Run the demo and learn controls, cameras, and AAR | [Live demo](https://cwi.kisara.info) · [Operations guide](docs/zh/OPERATIONS.md) |
+| Run the demo and learn controls, cameras, and AAR | [Live demo](https://kisara-lab.github.io/game-coldwar-intercept/) · [Operations guide](docs/zh/OPERATIONS.md) |
 | Build scenarios visually and edit JSON | [Scenario Editor Wiki](wiki/en/SCENARIOS/SCENARIO_EDITOR.md) · [Scenario platform](wiki/en/SCENARIOS/SCENARIO_PLATFORM.md) |
 | OODA loop, sensors, guidance, EW, and damage | [Simulation manual](docs/zh/SIMULATION.md) · [Mechanics Wiki](wiki/en/MECHANICS/README.md) |
 | Ships, aircraft, and missile parameters | [Platforms](wiki/en/PLATFORMS/README.md) · [Missile parameters](wiki/en/WEAPONS/MISSILE_PARAMETERS.md) |

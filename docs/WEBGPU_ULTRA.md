@@ -92,15 +92,31 @@
 | GPU Particles | `131,072` indirect slots | `262,144` indirect slots |
 | Ship & Damage LOD | `1024px` PBR / `12` armor petals | `2048px` PBR / `14` armor petals + hanging wires |
 
-### Additional v1.22.0 `#scene` Diagnostics
+### Additional v1.22.0 / v1.23.0 `#scene` Diagnostics
 
 - `data-graphics-tier`: `standard`, `high-quality`, `webgpu-ultra`, or `webgpu-epic`
+- `data-web-gpu-high-base`: `idle` or `active` (`High-WebGPU Base` automatic hardware WebGPU path for `high-quality`)
 - `data-web-gpu-epic-observatory`: `off` or `active`
+- `data-web-gpu-epic-oit`: `off` or `on` (Weighted Blended OIT + Soft Particles)
+- `data-web-gpu-cdi-ndlss` / `data-web-gpu-cdi-ndlss-ver` (`v2`) / `data-web-gpu-cdi-ndlss-params` (`4896`) / `data-web-gpu-cdi-ndlss-weights` (`trained-f16-bin`)
+- `data-web-gpu-cdi-ndlss-rr` (`on` / `off`) / `data-web-gpu-cdi-ndlss-taau` (`neural` / `fallback`) / `data-web-gpu-cdi-ndlss-style` (`neutral` / `enhanced`)
+- `data-web-gpu-cdi-ndlss-fg-backend` (`neural-nfg1` / `classic` / `off`) / `data-web-gpu-cdi-ndlss-fg-mode` (`off` / `2x` / `3x` / `4x`)
+- `data-gpu-ndlss-sr-ms` / `data-gpu-ndlss-fg-ms` (live timestamp profiler readback)
 - `data-web-gpu-epic-risk-accepted` / `data-web-gpu-epic-risk-gate` / `data-web-gpu-epic-warnings`
 - `data-web-gpu-ultra-water-refl`: `OFF`, `SKY_LUT_ONLY`, `PLANAR_0.5X_SKY_LUT`, or `PLANAR_0.75X_5TAP_SKY_LUT`
 - `data-web-gpu-ultra-celestial-sky`: backend identifier for the astronomical Milky Way sky
 - `data-time-of-day-hour` / `data-time-of-day-phase` / `data-time-of-day-flow-rate` / `data-sun-altitude-deg` / `data-moon-altitude-deg` / `data-shadow-caster`
 - `data-launch-effects-spawned` / `data-enemy-damage-breaches`
+
+## v1.23.0: `High-WebGPU Base`, EPIC Physical Optics & `CDI-nDLSS 2.2`
+
+- **`High-WebGPU Base`**: when a non-fallback hardware WebGPU adapter is available, `high-quality` automatically activates native WebGPU (`metalRough` MRT + `0.35×` mirror SSR + `CDI-nDLSS 2.2` / `MFG`) while bypassing heavy `EPIC`-only passes (`oit`, `godrays3d`, `froxel`, `hizEffects`, `stochasticSsr`, full-res `ssgiPass` denoise). Unsupported/SwiftShader environments fall back transparently to WebGL2.
+- **EPIC Round 1 Physical Optics** (`#160`): Stochastic GGX SSR (`metalRough` MRT), 2-bounce SSGI (`ReprojectedBeautyNode`), 3D shadow ray-marched `GodraysNode` + `BilateralBlurNode` + `depthAwareBlend`, and Weighted Blended OIT (`OITPassNode`) + depth Soft Particles.
+- **Dual-Track Super-Resolution** (`#159`): reference track up to **`2.0× SSAA`** alongside real-time **`CDI-nDLSS 2.2`** (detailed architecture, training scripts, and full FPS matrix in [wiki/en/MECHANICS/CDI_NDLSS.md](../wiki/en/MECHANICS/CDI_NDLSS.md)).
+- **Latest `40 CU RDNA 3.5` Budgets (`CDI-nDLSS 2.2`, 0 errors)**:
+  - `gpuNdlssSrMs` (`NDS2 v5`, `4,896` params / `9,824 B`): `720p 0.69–0.89 ms` · `1080p 1.60–1.95 ms` (`≤ 2.5 ms`) · `1440p 3.03–3.16 ms` (`≤ 4.5 ms`)
+  - `gpuNdlssFgMs` (`NFG1 v1`, `1,600` params / `3,232 B`): `720p 0.40–0.47 ms` · `1080p 0.93–1.22 ms` (`≤ 1.5 ms`) · `1440p 1.79–2.28 ms` (`≤ 2.5 ms`)
+- **Additional Verification Commands**: `npm run verify:epic-superres`, `npm run verify:epic-round1`, `npm run verify:cdi-ndlss`.
 
 ### Latest Measured AMD RDNA-3 SSGI + TileShadow 4-Way A/B (1280×720, `TRAA 1.0x`, 0 errors)
 

@@ -53,6 +53,7 @@ export interface ScenarioShipDefinition {
   radarState?: "active" | "silent";
   ecmEnabled?: boolean;
   loadout?: Readonly<Record<string, number>>;
+  aiControl?: "acommander" | "scripted";
 }
 
 export interface ScenarioAirFormationDefinition {
@@ -76,6 +77,7 @@ export interface ScenarioAirFormationDefinition {
   radarState?: "active" | "silent";
   ecmEnabled?: boolean;
   loadout?: Readonly<Record<string, number>>;
+  aiControl?: "acommander" | "scripted";
   deployment?: {
     zoneId: string;
     groupId?: string;

@@ -90,6 +90,7 @@ npm run verify:docs          # Local markdown link & image integrity check
 | Topic | Document |
 | --- | --- |
 | In-house neural SR, Ray Reconstruction & Neural MFG | [CDI-nDLSS 2.2 Wiki](wiki/en/MECHANICS/CDI_NDLSS.md) · [WEBGPU_ULTRA.md](docs/WEBGPU_ULTRA.md) |
+| Neural Red-side coordinator & Headless Battle Sim | [Acommander v1 Wiki](wiki/en/MECHANICS/ACOMMANDER.md) |
 | Graphics tiers, physical optics, 24h time & sky/water | [Rendering & Environment Wiki](wiki/en/MECHANICS/RENDERING_AND_ENVIRONMENT.md) |
 | Run the demo and learn controls, cameras, and AAR | [Live demo](https://kisara-lab.github.io/game-coldwar-intercept/) · [Operations guide](docs/zh/OPERATIONS.md) |
 | Build scenarios visually and edit JSON | [Scenario Editor Wiki](wiki/en/SCENARIOS/SCENARIO_EDITOR.md) · [Scenario platform](wiki/en/SCENARIOS/SCENARIO_PLATFORM.md) |

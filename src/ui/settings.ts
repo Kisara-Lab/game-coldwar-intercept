@@ -18,6 +18,7 @@ export type UpscalerPresetId =
   | "cdi-ndlss-extreme";
 export type UiLanguage = "en" | "zh-CN";
 export type FailureRateSettingPreset = "off" | "low" | "realistic" | "high" | "custom";
+export type AcommanderSettingMode = "off" | "tactical" | "ruthless";
 
 export interface UserSettings {
   graphicsTier: GraphicsTier;
@@ -41,6 +42,7 @@ export interface UserSettings {
   failureRatePreset: FailureRateSettingPreset;
   failureRateCustomPercent: number;
   epicRiskAccepted: boolean;
+  acommanderMode: AcommanderSettingMode;
 }
 
 export const SETTINGS_STORAGE_KEY = "cwi.settings.v1";
@@ -67,6 +69,7 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   failureRatePreset: "off",
   failureRateCustomPercent: 0,
   epicRiskAccepted: false,
+  acommanderMode: "off",
 };
 
 export function presetIdToUpscalerSelection(preset: UpscalerPresetId): {
@@ -175,6 +178,10 @@ export function loadUserSettings(): UserSettings {
           ? "2x"
           : "off";
     const ndlssStyle: CdiNdlssStyle = parsed.ndlssStyle === "neutral" ? "neutral" : "enhanced";
+    const acommanderMode: AcommanderSettingMode =
+      parsed.acommanderMode === "tactical" || parsed.acommanderMode === "ruthless"
+        ? parsed.acommanderMode
+        : "off";
     return {
       graphicsTier: tier,
       upscalerMode,
@@ -209,6 +216,7 @@ export function loadUserSettings(): UserSettings {
       failureRatePreset,
       failureRateCustomPercent: Number.isFinite(customPct) ? Math.max(0, Math.min(100, customPct)) : 0,
       epicRiskAccepted: Boolean(parsed.epicRiskAccepted),
+      acommanderMode,
     };
   } catch {
     return { ...DEFAULT_USER_SETTINGS };

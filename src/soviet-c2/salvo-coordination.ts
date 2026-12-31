@@ -59,6 +59,7 @@ export class SovietSalvoCoordinator {
     participants: readonly SovietSalvoParticipant[];
     targetArea: SovietSalvoTargetArea | undefined;
     weaponSpeed: number;
+    desiredArrivalOverride?: number;
   }) {
     for (const [participantId, plan] of this.plans) {
       const participant = input.participants.find((p) => p.id === participantId);
@@ -76,10 +77,12 @@ export class SovietSalvoCoordinator {
     const flightTimes = eligible.map((participant) =>
       participant.position.distanceTo(input.targetArea!.estimatedPosition) / speed);
     const maximumFlightTime = Math.max(...flightTimes);
-    const desiredArrival = Math.max(
-      order.attackWindowStart + maximumFlightTime + 1,
-      input.time + maximumFlightTime + 1,
-    );
+    const desiredArrival = input.desiredArrivalOverride !== undefined
+      ? Math.max(input.time + maximumFlightTime + 0.5, input.desiredArrivalOverride)
+      : Math.max(
+          order.attackWindowStart + maximumFlightTime + 1,
+          input.time + maximumFlightTime + 1,
+        );
     const waveId = `SOVIET-SALVO-${++this.waveSerial}`;
     const plannedArrivals: number[] = [];
     for (let index = 0; index < eligible.length; index++) {

@@ -11,7 +11,7 @@
 
 No installation is required. Desktop Edge or Chrome is recommended; initial shader compilation may take several seconds. Use High quality on limited hardware; WebGPU Ultra and EPIC are experimental high-load paths with automatic fallback to WebGL2.
 
-[中文](README.md) · [English Wiki](wiki/en/README.md) · [Chinese Wiki](wiki/README.md) · [Latest Release](https://github.com/Kisara-Lab/game-coldwar-intercept/releases/latest) · [Changelog](CHANGELOG.md)
+[中文](README.md) · [English Wiki](wiki/en/README.md) · [Chinese Wiki](wiki/README.md) · [🤗 Hugging Face (CDI-nDLSS 2.2)](https://huggingface.co/Kisara-Lab/CDI-nDLSS-2.2) · [Latest Release](https://github.com/Kisara-Lab/game-coldwar-intercept/releases/latest) · [Changelog](CHANGELOG.md)
 
 ![USS Long Beach CGN-9 EPIC + CDI-nDLSS 2.2](readme-epic-ndlss22-hero.png)
 

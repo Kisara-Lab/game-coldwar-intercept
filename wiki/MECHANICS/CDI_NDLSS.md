@@ -2,7 +2,7 @@
 
 > 文档数据戳：`v1.23.0` · 2026-12-31 · 基准硬件：**`40 CU RDNA 3.5`** · 完整管线说明见 [docs/WEBGPU_ULTRA.md](../../docs/WEBGPU_ULTRA.md)。
 
-[返回机制目录](README.md) · [渲染与环境](RENDERING_AND_ENVIRONMENT.md) · [English](../en/MECHANICS/CDI_NDLSS.md)
+[返回机制目录](README.md) · [渲染与环境](RENDERING_AND_ENVIRONMENT.md) · [🤗 模型权重 (Hugging Face)](https://huggingface.co/Kisara-Lab/CDI-nDLSS-2.2) · [English](../en/MECHANICS/CDI_NDLSS.md)
 
 **CDI-nDLSS**（Coldwar Intercept neural DLSS）是项目在原生 WebGPU + WGSL `shader-f16` 管线上自研的实时神经渲染栈，覆盖**超分辨率（SR）**、**反照率解调时域光线重构（RR）**、**FP16 神经 TAAU（最低 `0.33× Extreme`）**与**解耦引擎引导神经多帧生成（`NFG1` MFG `2×/3×/4×`）**。
 

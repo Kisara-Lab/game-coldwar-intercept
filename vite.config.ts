@@ -5,6 +5,7 @@ import { defineConfig } from "vite";
 const packageMetadata = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as { version: string };
 
 export default defineConfig({
+  base: "./",
   plugins: [{
     name: "inject-app-version",
     transformIndexHtml(html) {

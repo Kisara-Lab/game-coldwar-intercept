@@ -1,6 +1,6 @@
 # NTU Intercept Wiki
 
-[English Wiki](en/README.md) · [在线演示](https://cwi.kisara.info/) · [导弹参数](WEAPONS/MISSILE_PARAMETERS.md)
+[English Wiki](en/README.md) · [在线演示](https://kisara-lab.github.io/game-coldwar-intercept/) · [导弹参数](WEAPONS/MISSILE_PARAMETERS.md)
 
 本 Wiki 记录项目当前真实执行的 3D 冷战海空拦截模拟。真实型号用于历史语境，性能数值经过游戏化缩放；源代码、验证命令和实体事件是机制说明的权威依据。
 

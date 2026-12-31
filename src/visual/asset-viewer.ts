@@ -36,10 +36,10 @@ export function mountViewerShell(options: ViewerShellOptions): {
   nav.setAttribute("aria-label", "Viewer navigation");
   nav.innerHTML = `
     <div class="viewer-nav-links">
-      <a class="return-sim" href="/index.html">← RETURN TO SIMULATION</a>
-      <a href="/aircraft-gallery.html" class="${options.activePage === "aircraft" ? "active" : ""}">AIRCRAFT</a>
-      <a href="/surface-gallery.html" class="${options.activePage === "surface" ? "active" : ""}">SURFACE FLEET</a>
-      <a href="/webgpu-lab.html" class="${options.activePage === "webgpu" ? "active" : ""}">WEBGPU LAB</a>
+      <a class="return-sim" href="./index.html">← RETURN TO SIMULATION</a>
+      <a href="./aircraft-gallery.html" class="${options.activePage === "aircraft" ? "active" : ""}">AIRCRAFT</a>
+      <a href="./surface-gallery.html" class="${options.activePage === "surface" ? "active" : ""}">SURFACE FLEET</a>
+      <a href="./webgpu-lab.html" class="${options.activePage === "webgpu" ? "active" : ""}">WEBGPU LAB</a>
     </div>
     <span>NTU INTERCEPT // ASSET &amp; RENDERER LAB</span>
   `;
@@ -82,7 +82,7 @@ export function showWebGpuFallbackCard(reason: string): void {
     <p><strong>Diagnostic:</strong> <span class="webgpu-diag"></span></p>
     <div class="webgpu-fallback-actions">
       <button type="button" id="webgpuRetryBtn">RETRY WEBGPU</button>
-      <a href="/index.html">LAUNCH WEBGL2 SIMULATION</a>
+      <a href="./index.html">LAUNCH WEBGL2 SIMULATION</a>
     </div>
   `;
   (card.querySelector(".webgpu-diag") as HTMLElement).textContent = reason;

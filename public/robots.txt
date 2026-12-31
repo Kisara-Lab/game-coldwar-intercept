@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://cwi.kisara.info/sitemap.xml
+Sitemap: https://kisara-lab.github.io/game-coldwar-intercept/sitemap.xml

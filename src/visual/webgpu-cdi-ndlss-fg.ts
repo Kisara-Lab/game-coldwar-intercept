@@ -502,7 +502,7 @@ export async function createWebGpuCdiNdlssFgRuntime(
   if (!forceClassic) {
     void (async () => {
       try {
-        const res = await fetch("/models/cdi-ndlss-fg-f16.bin");
+        const res = await fetch("./models/cdi-ndlss-fg-f16.bin");
         if (!res.ok || disposed) return;
         const parsed = parseNfg1Bin(await res.arrayBuffer());
         if (!parsed || disposed) return;

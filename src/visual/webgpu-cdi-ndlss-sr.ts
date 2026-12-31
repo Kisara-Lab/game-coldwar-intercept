@@ -494,8 +494,8 @@ export async function createWebGpuCdiNdlssSrRuntime(
   void (async () => {
     try {
       const [binRes, metaRes] = await Promise.all([
-        fetch("/models/cdi-ndlss-sr-f16.bin"),
-        fetch("/models/cdi-ndlss-sr-meta.json").catch(() => null),
+        fetch("./models/cdi-ndlss-sr-f16.bin"),
+        fetch("./models/cdi-ndlss-sr-meta.json").catch(() => null),
       ]);
       if (!binRes.ok || disposed) return;
       const parsed = parseWeightsBin(await binRes.arrayBuffer());

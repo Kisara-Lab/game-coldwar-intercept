@@ -3,9 +3,14 @@ export class ThemeTrackRuntime {
   private source = "";
 
   configure(source?: string) {
-    if (source === this.source) return;
+    const normalized = !source
+      ? ""
+      : /^(?:https?:)?\/\//.test(source) || source.startsWith("./") || source.startsWith("../")
+        ? source
+        : `./${source.replace(/^\/+/, "")}`;
+    if (normalized === this.source) return;
     this.stop();
-    this.source = source ?? "";
+    this.source = normalized;
   }
 
   isPlaying() { return Boolean(this.audio && !this.audio.paused); }

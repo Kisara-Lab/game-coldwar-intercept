@@ -390,9 +390,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   let yCur = rgbToYCoCg(cCur);
   let yPrev = rgbToYCoCg(cPrev);
-  let rawD = textureLoad(srcDepth, vec2<i32>(gid.xy), 0);
+  let depthDim = vec2<f32>(textureDimensions(srcDepth));
+  let depthPx = clamp(vec2<i32>(floor(uv * depthDim)), vec2<i32>(0), vec2<i32>(depthDim) - 1);
+  let rawD = textureLoad(srcDepth, depthPx, 0);
   let isHull = 1.0 - smoothstep(0.9985, 0.9998, rawD);
-  let mr = clean4(textureLoad(srcMR, vec2<i32>(gid.xy), 0), 0.0, 1.0);
+  let mrDim = vec2<f32>(textureDimensions(srcMR));
+  let mrPx = clamp(vec2<i32>(floor(uv * mrDim)), vec2<i32>(0), vec2<i32>(mrDim) - 1);
+  let mr = clean4(textureLoad(srcMR, mrPx, 0), 0.0, 1.0);
   let flowLen = clamp(length(flowUv) * 32.0, 0.0, 4.0);
 
   let x0 = vec4<f32>(min(abs(yCur - yPrev), vec3<f32>(4.0)), min(sigma.x, 4.0));
@@ -1047,7 +1051,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let alb = clean3(textureSampleLevel(srcAlb, samp, uv, 0.0).rgb, 0.0, 1.0);
   let norm = clean3(textureSampleLevel(srcNorm, samp, uv, 0.0).rgb, -1.0, 1.0);
   let mr = clean4(textureSampleLevel(srcMR, samp, uv, 0.0), 0.0, 1.0);
-  let rawD = textureLoad(srcDepth, vec2<i32>(gid.xy), 0);
+  let depthDim = vec2<f32>(textureDimensions(srcDepth));
+  let depthPx = clamp(vec2<i32>(floor(uv * depthDim)), vec2<i32>(0), vec2<i32>(depthDim) - 1);
+  let rawD = textureLoad(srcDepth, depthPx, 0);
   let isHull = 1.0 - smoothstep(0.9985, 0.9998, rawD);
   let dLin = linearizeDepth(rawD, P.nearP, P.farP);
   let rev = clamp(clean4(textureSampleLevel(srcRev, samp, uv, 0.0), 0.0, 1.0).r, 0.0, 1.0) * P.reactive;

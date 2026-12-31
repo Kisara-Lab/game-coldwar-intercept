@@ -49,7 +49,8 @@ def build_layout():
     off = 0
     def alloc(n: int) -> int:
         nonlocal off
-        assert n % 8 == 0, f"Size {n} not 8-element aligned"
+        if n % 8 != 0:
+            raise ValueError(f"Size {n} not 8-element aligned")
         cur = off
         off += n
         return cur
@@ -1001,7 +1002,7 @@ def main():
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                 r_preds = disc(targets[-1].detach())
                 f_preds = disc(outs[-1].detach())
-                ld = sum(F.relu(1.0 - r).mean() + F.relu(1.0 + f).mean() for r, f in zip(r_preds, f_preds)) * 0.5
+                ld = sum(F.relu(1.0 - r).mean() + F.relu(1.0 + f).mean() for r, f in zip(r_preds, f_preds, strict=True)) * 0.5
             ld.backward(); opt_d.step()
             d_loss_val = ld.item()
 
@@ -1012,7 +1013,7 @@ def main():
                 (0.55 * charbonnier(o, t) + 0.25 * ssim_loss(o, t) + 0.28 * sobel_loss(o, t) + 0.55 * chroma_loss(o, t) + 0.18 * delta_seam_tv_loss(o, c_acc))
                 if is_gen else
                 (charbonnier(o, t) + 0.25 * ssim_loss(o, t) + 0.38 * sobel_loss(o, t) + 0.55 * chroma_loss(o, t) + 0.18 * delta_seam_tv_loss(o, c_acc))
-                for o, t, c_acc in zip(outs, targets, accs)
+                for o, t, c_acc in zip(outs, targets, accs, strict=True)
             ) / len(outs)
             lg = l_rec + 0.25 * l_temp
             if is_gen:

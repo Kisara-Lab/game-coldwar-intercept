@@ -1994,7 +1994,6 @@ export function createNativeWebGpuPostPipeline(
             rrPendingCut = false;
             return cdiNdlss3.outputTexture;
           }
-          return null;
         }
         if (cdiNdlss2) {
           if (cdiNdlss2.dispatch({

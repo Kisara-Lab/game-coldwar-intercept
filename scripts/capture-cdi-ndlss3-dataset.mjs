@@ -186,30 +186,43 @@ try {
   page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(m.text()); });
   page.on("pageerror", (e) => pageErrors.push(String(e)));
 
+  const reqTiers = TIER_FILTER === "all" ? ["epic", "ultra", "high"] : [TIER_FILTER];
   for (const dom of DOMAINS) {
-    if (manifest.domains.some((d) => d.id === dom.id && d.complete)) {
-      console.log(`Skip already captured ${dom.id}`);
+    const existing = manifest.domains.find((d) => d.id === dom.id);
+    const hasAllRequested = Boolean(
+      existing
+      && Array.isArray(existing.frames)
+      && existing.frames.length === SEQ_FRAMES
+      && existing.frames.every((fr) => reqTiers.every((k) => Boolean(fr[k]))),
+    );
+    if (existing?.complete || hasAllRequested) {
+      console.log(`Skip already captured ${dom.id} (tiers: ${reqTiers.join(",")})`);
       continue;
     }
     const domDir = path.join(outDir, dom.id);
     fs.mkdirSync(domDir, { recursive: true });
-    const entry = { id: dom.id, hour: dom.hour, isCombat: dom.isCombat, frames: [], complete: false };
+    const entry = existing && Array.isArray(existing.frames) && existing.frames.length === SEQ_FRAMES
+      ? { ...existing, frames: existing.frames.map((fr) => ({ ...fr })), complete: false }
+      : { id: dom.id, hour: dom.hour, isCombat: dom.isCombat, frames: [], complete: false };
 
     const t0 = Date.now();
     // Pass A: GT = EPIC 2.0x SSAA (with full 4x16 SSGI + 0.75x Stochastic SSR + dual RecurrentDenoise)
-    await page.goto(
-      `${origin}/?tier=webgpu-epic&epicForce=1&rrBypass=1&upscaler=taau&scale=2.0&ndlssFg=off&timeOfDayHour=${dom.hour}&timeFlowRate=0`,
-      { waitUntil: "domcontentloaded", timeout: 45_000 },
-    );
-    await page.waitForFunction(() => document.querySelector("#scene")?.dataset.webGpuUltraStatus === "active", null, { timeout: 90_000 });
-    await setupCamera(page, dom);
-    await waitFrames(page, 6);
-    for (let t = 0; t < SEQ_FRAMES; t++) {
-      await orbitStep(page, dom, t);
-      const f = await page.evaluate(() => window.__captureCdiNdlss2Frame?.());
-      if (!f) throw new Error(`Missing GT frame ${dom.id} t=${t}`);
-      saveTex(domDir, `gt_rgb_t${t}.bin`, f.rgbB64);
-      entry.frames.push({ t, near: f.near, far: f.far, gtW: f.width, gtH: f.height });
+    if (entry.frames.length !== SEQ_FRAMES) {
+      entry.frames = [];
+      await page.goto(
+        `${origin}/?tier=webgpu-epic&epicForce=1&rrBypass=1&upscaler=taau&scale=2.0&ndlssFg=off&timeOfDayHour=${dom.hour}&timeFlowRate=0`,
+        { waitUntil: "domcontentloaded", timeout: 45_000 },
+      );
+      await page.waitForFunction(() => document.querySelector("#scene")?.dataset.webGpuUltraStatus === "active", null, { timeout: 90_000 });
+      await setupCamera(page, dom);
+      await waitFrames(page, 6);
+      for (let t = 0; t < SEQ_FRAMES; t++) {
+        await orbitStep(page, dom, t);
+        const f = await page.evaluate(() => window.__captureCdiNdlss2Frame?.());
+        if (!f) throw new Error(`Missing GT frame ${dom.id} t=${t}`);
+        saveTex(domDir, `gt_rgb_t${t}.bin`, f.rgbB64);
+        entry.frames.push({ t, near: f.near, far: f.far, gtW: f.width, gtH: f.height });
+      }
     }
 
     // Pass B: EPIC 0.62x raw probes (tierCond = 1.0)
@@ -260,11 +273,12 @@ try {
       }
     }
 
-    entry.complete = true;
+    entry.complete = entry.frames.length === SEQ_FRAMES
+      && entry.frames.every((fr) => Boolean(fr.epic && fr.ultra && fr.high));
     manifest.domains = manifest.domains.filter((d) => d.id !== dom.id);
     manifest.domains.push(entry);
     saveManifest();
-    console.log(`[${manifest.domains.length}/${ALL_DOMAINS.length}] Captured ${dom.id} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    console.log(`[${manifest.domains.length}/${ALL_DOMAINS.length}] Captured ${dom.id} (complete=${entry.complete}) in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
   }
 
   console.log(JSON.stringify({ ok: true, captured: manifest.domains.length, consoleErrors: consoleErrors.length, pageErrors: pageErrors.length }));

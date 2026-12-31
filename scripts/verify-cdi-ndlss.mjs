@@ -78,10 +78,18 @@ const grabCanvasB64 = async (page) => {
   return buf.toString("base64");
 };
 
+const execPath = process.env.CHROME_PATH || (fs.existsSync("C:/Program Files/Google/Chrome/Application/chrome.exe") ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : undefined);
+const useLinuxVulkan = process.env.WEBGPU_ANGLE === "vulkan";
 const browser = await chromium.launch({
   headless: true,
-  executablePath: process.env.CHROME_PATH ?? "C:/Program Files/Google/Chrome/Application/chrome.exe",
-  args: ["--enable-unsafe-webgpu", "--disable-gpu-sandbox", "--renderer-process-limit=1"],
+  executablePath: execPath,
+  args: useLinuxVulkan
+    ? [
+        "--headless=new", "--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage",
+        "--enable-unsafe-webgpu", "--ignore-gpu-blocklist", "--use-gl=angle", "--use-angle=vulkan",
+        "--enable-features=Vulkan", "--disable-vulkan-surface", "--enable-gpu-rasterization",
+      ]
+    : ["--enable-unsafe-webgpu", "--disable-gpu-sandbox", "--renderer-process-limit=1"],
 });
 
 const consoleErrors = [];
@@ -149,6 +157,16 @@ try {
   await selectPreset(page, "cdi-ndlss-extreme");
   await waitFrames(page, 6);
   report.telemetry.srExtreme = await readTelemetry(page);
+
+  await selectPreset(page, "cdi-ndlss-hyper-extreme");
+  await waitFrames(page, 6);
+  report.telemetry.srHyperExtreme = await readTelemetry(page);
+
+  await page.evaluate(() => window.__setCdiNdlssGen?.("2"));
+  await waitFrames(page, 6);
+  report.telemetry.srV2Fallback = await readTelemetry(page);
+  await page.evaluate(() => window.__setCdiNdlssGen?.("3"));
+  await waitFrames(page, 4);
 
   await selectPreset(page, "cdi-ndlss-auto");
   await waitFrames(page, 6);
@@ -376,13 +394,17 @@ report.passed =
   consoleErrors.length === 0 &&
   pageErrors.length === 0 &&
   report.telemetry.srBalanced?.cdiNdlss === "active" &&
-  report.telemetry.srBalanced?.cdiNdlssVer === "v2" &&
-  report.telemetry.srBalanced?.cdiNdlssParams === 4896 &&
+  report.telemetry.srBalanced?.cdiNdlssVer === "v3" &&
+  report.telemetry.srBalanced?.cdiNdlssParams === 131800 &&
   report.telemetry.srBalanced?.cdiNdlssWeights === "trained-f16-bin" &&
   report.telemetry.srBalanced?.cdiNdlssRr === "on" &&
   report.telemetry.srBalanced?.cdiNdlssTaau === "neural" &&
   report.telemetry.srExtreme?.upscaler === "cdi-ndlss" &&
   report.telemetry.srExtreme?.scale === "0.33" &&
+  report.telemetry.srHyperExtreme?.upscaler === "cdi-ndlss" &&
+  report.telemetry.srHyperExtreme?.scale === "0.25" &&
+  report.telemetry.srV2Fallback?.cdiNdlssVer === "v2" &&
+  report.telemetry.srV2Fallback?.cdiNdlssParams === 4896 &&
   report.telemetry.srAutoDrs?.cdiNdlssDrs === "on" &&
   report.telemetry.fgAfterCut?.cdiNdlssFg === "on" &&
   report.telemetry.fgAfterCut?.cdiNdlssFgBackend === "neural-nfg1" &&

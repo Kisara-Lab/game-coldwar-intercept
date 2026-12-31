@@ -1,7 +1,8 @@
 export type GraphicsTier = "standard" | "high-quality" | "webgpu-ultra" | "webgpu-epic";
 export type UpscalerMode = "traa" | "taau" | "fsr1" | "cdi-ndlss";
+export type CdiNdlssGen = "3" | "2";
 export type CdiNdlssFgMode = "off" | "2x" | "3x" | "4x";
-export type CdiNdlssStyle = "neutral" | "enhanced";
+export type CdiNdlssStyle = "generative" | "faithful" | "neutral" | "enhanced";
 export type UpscalerPresetId =
   | "taau-2.0"
   | "taau-1.5"
@@ -15,7 +16,8 @@ export type UpscalerPresetId =
   | "cdi-ndlss-balanced"
   | "cdi-ndlss-performance"
   | "cdi-ndlss-ultra-performance"
-  | "cdi-ndlss-extreme";
+  | "cdi-ndlss-extreme"
+  | "cdi-ndlss-hyper-extreme";
 export type UiLanguage = "en" | "zh-CN";
 export type FailureRateSettingPreset = "off" | "low" | "realistic" | "high" | "custom";
 export type AcommanderSettingMode = "off" | "tactical" | "ruthless";
@@ -25,6 +27,7 @@ export interface UserSettings {
   upscalerMode: UpscalerMode;
   upscalerScale: number;
   ndlssDrsEnabled: boolean;
+  ndlssGen: CdiNdlssGen;
   ndlssFgEnabled: boolean;
   ndlssFgMode: CdiNdlssFgMode;
   ndlssStyle: CdiNdlssStyle;
@@ -52,9 +55,10 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   upscalerMode: "traa",
   upscalerScale: 0.75,
   ndlssDrsEnabled: false,
+  ndlssGen: "3",
   ndlssFgEnabled: false,
   ndlssFgMode: "off",
-  ndlssStyle: "enhanced",
+  ndlssStyle: "generative",
   epicCinematography: true,
   ssgiEnabled: true,
   tileShadowEnabled: true,
@@ -90,6 +94,8 @@ export function presetIdToUpscalerSelection(preset: UpscalerPresetId): {
       return { mode: "cdi-ndlss", scale: 0.45, drs: false };
     case "cdi-ndlss-extreme":
       return { mode: "cdi-ndlss", scale: 0.33, drs: false };
+    case "cdi-ndlss-hyper-extreme":
+      return { mode: "cdi-ndlss", scale: 0.25, drs: false };
     case "taau-2.0":
       return { mode: "taau", scale: 2.0, drs: false };
     case "taau-1.5":
@@ -120,7 +126,8 @@ export function upscalerSelectionToPresetId(
     if (scale >= 0.58) return "cdi-ndlss-balanced";
     if (scale >= 0.49) return "cdi-ndlss-performance";
     if (scale >= 0.40) return "cdi-ndlss-ultra-performance";
-    return "cdi-ndlss-extreme";
+    if (scale >= 0.29) return "cdi-ndlss-extreme";
+    return "cdi-ndlss-hyper-extreme";
   }
   if (mode === "fsr1") return "fsr1";
   if (mode === "traa") return "traa";
@@ -168,7 +175,8 @@ export function loadUserSettings(): UserSettings {
           ? "cdi-ndlss"
           : "traa";
     const rawScale = Number(parsed.upscalerScale);
-    const upscalerScale = Number.isFinite(rawScale) ? Math.max(0.33, Math.min(2.0, rawScale)) : 0.75;
+    const upscalerScale = Number.isFinite(rawScale) ? Math.max(0.25, Math.min(2.0, rawScale)) : 0.75;
+    const ndlssGen: CdiNdlssGen = parsed.ndlssGen === "2" ? "2" : "3";
     const fgModeRaw = (parsed as Partial<UserSettings>).ndlssFgMode;
     const legacyFgBool = Boolean(rawLegacy.ndlssFgEnabled ?? rawLegacy.navalFgEnabled);
     const ndlssFgMode: CdiNdlssFgMode =
@@ -177,7 +185,10 @@ export function loadUserSettings(): UserSettings {
         : legacyFgBool
           ? "2x"
           : "off";
-    const ndlssStyle: CdiNdlssStyle = parsed.ndlssStyle === "neutral" ? "neutral" : "enhanced";
+    const ndlssStyle: CdiNdlssStyle =
+      parsed.ndlssStyle === "faithful" || parsed.ndlssStyle === "neutral"
+        ? "faithful"
+        : "generative";
     const acommanderMode: AcommanderSettingMode =
       parsed.acommanderMode === "tactical" || parsed.acommanderMode === "ruthless"
         ? parsed.acommanderMode
@@ -187,6 +198,7 @@ export function loadUserSettings(): UserSettings {
       upscalerMode,
       upscalerScale,
       ndlssDrsEnabled: Boolean(rawLegacy.ndlssDrsEnabled ?? rawLegacy.navalDrsEnabled),
+      ndlssGen,
       ndlssFgEnabled: ndlssFgMode !== "off",
       ndlssFgMode,
       ndlssStyle,

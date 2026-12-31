@@ -214,6 +214,7 @@
     "verify:epic-round1": "node scripts/verify-epic-round1-physics.mjs",
     "train:cdi-ndlss": "node scripts/train-cdi-ndlss.mjs",
     "verify:cdi-ndlss": "node scripts/verify-cdi-ndlss.mjs",
+    "verify:cdi-ndlss3": "node scripts/verify-cdi-ndlss3.mjs",
     "verify:ship-models-lod": "node scripts/verify-ship-models-lod.mjs",
     "verify:launch-effects": "node scripts/verify-launch-effects.mjs",
     "verify:lobby-ui": "node scripts/verify-lobby-ui.mjs",

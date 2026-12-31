@@ -74,6 +74,8 @@
 - `npm run verify:night-sky-milkyway` (verifies procedural astronomical starfield & Milky Way dome)
 - `npm run verify:time-of-day` (verifies 24-hour dynamic lighting, nocturnal lights & searchlight toggle)
 - `npm run verify:webgpu-epic-observatory` (verifies EPIC risk-gate persistence, 8K shadows, 128² 3-cascade FFT ocean, 4K sky, 262K particles)
+- `npm run verify:cdi-ndlss3` (verifies **`CDI-nDLSS 3.0-SR` `NDS3 v1`** 4-layer Transformer across `High-WebGPU`, `Ultra`, `EPIC 0.25×/0.62×`, and `Generative / Faithful`)
+- `npm run verify:cdi-ndlss` (verifies `v3` default + `v2` fallback + `NFG1 v1` MFG `2×/3×/4×` + `cutGuard` + `High-WebGPU`)
 - `npm run bench:webgpu` (serial A/B benchmark across `TRAA 1.0x`, `TAAU 0.75x`, `FSR1 0.75x`, `f16`/`subgroups` off baseline, and `/webgpu-lab.html` Hi-Z culling)
 
 ## `EPIC • North Atlantic Observatory` Tier (v1.22.0)

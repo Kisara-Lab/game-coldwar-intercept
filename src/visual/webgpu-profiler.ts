@@ -55,7 +55,7 @@ export interface WebGpuProfiler {
     cdiNdlssFgRealFrames?: number;
     cdiNdlssFgGenFrames?: number;
     cdiNdlssFgCuts?: number;
-    cdiNdlssVersion?: "v1" | "v2" | "none";
+    cdiNdlssVersion?: "v1" | "v2" | "v3" | "none";
     ssgiEnabled: boolean;
     ssgiSupported: boolean;
     tileShadowEnabled: boolean;

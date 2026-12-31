@@ -1,12 +1,12 @@
-# CDI-nDLSS 2.2 自研神经超分、光线重构与多帧生成
+# CDI-nDLSS 3.0-SR / 2.2 自研神经超分、光线重构与多帧生成
 
-> 文档数据戳：`v1.23.0` · 2026-12-31 · 基准硬件：**`40 CU RDNA 3.5`** · 完整管线说明见 [docs/WEBGPU_ULTRA.md](../../docs/WEBGPU_ULTRA.md)。
+> 文档数据戳：`v1.23.0` + **`CDI-nDLSS 3.0-SR (NDS3 v1)`** · 2027-01-01 · 参考基准硬件：**`40 CU RDNA 3.5`**（本地） & **`NVIDIA Tesla T4`**（Colab 真实硬件 Vulkan WebGPU，无 `shader-f16` 路径验证） · 完整管线说明见 [docs/WEBGPU_ULTRA.md](../../docs/WEBGPU_ULTRA.md)。
 
 [返回机制目录](README.md) · [渲染与环境](RENDERING_AND_ENVIRONMENT.md) · [🤗 模型权重 (Hugging Face)](https://huggingface.co/Kisara-Lab/CDI-nDLSS-2.2) · [English](../en/MECHANICS/CDI_NDLSS.md)
 
 **CDI-nDLSS**（Coldwar Intercept neural DLSS）是项目在原生 WebGPU + WGSL `shader-f16` 管线上自研的实时神经渲染栈，覆盖**超分辨率（SR）**、**反照率解调时域光线重构（RR）**、**FP16 神经 TAAU（最低 `0.33× Extreme`）**与**解耦引擎引导神经多帧生成（`NFG1` MFG `2×/3×/4×`）**。
 
-## 演进路线：`1.0 → 2.2`
+## 演进路线：`1.0 → 3.0-SR`
 
 | 代际 | 核心架构 | 参数量 / 权重体积 | 关键突破 |
 | --- | --- | --- | --- |
@@ -15,6 +15,42 @@
 | **2.2-A** (`#163`) | `NDS2 v4` 反照率解调时域光线重构 | 迭代升级 | 解调原始 `SSGINode`/`SSRNode` 探针，5-tap Karis SSR 萤火虫钳制消除暗甲板白点 |
 | **2.2-B** (`#163`) | **`NDS2 v5` FP16 神经 TAAU + `Extreme 0.33×`** | **`4,896` / `9,824 B`** | 5-tap Catmull-Rom + `3×3` YCoCg 方差钳制 + `12→8→2` 学习门控 + Halton(2,3) 抖动 |
 | **2.2-C** (`#163`) | **`NFG1 v1` 解耦神经 MFG (`2×/3×/4×`)** | **`1,600` / `3,232 B`** | 半分辨率光流/遮挡细化 + 全分辨率深度保护合成 + 亮度主控残差与色差约束 |
+| **3.0-SR** (本轮) | **`NDS3 v1` 4 层移位窗口 FlashAttention Transformer + SPADE/FiLM** | **`131,800` / `263,632 B`** | WebGPU `STORAGE` 缓冲、向量化 `8×8` 窗口注意力（`≤ 16 KB` 共享内存）、`0.25× Hyper-Extreme`、全 WebGPU 三档打通、`Generative / Faithful` 双风格单权重切换 |
+
+---
+
+## `CDI-nDLSS 3.0-SR`（`NDS3 v1`，对标 DLSS 4.5 第二代 Transformer）
+
+- **源码与权重**：`src/visual/webgpu-cdi-ndlss3.ts`、`public/models/cdi-ndlss3-f16.bin`（**`263,632 B`**，**`131,800` FP16 参数**）、`public/models/cdi-ndlss3-meta.json`
+- **共存与回退**：默认启用 `3.0-SR`（`?ndlssGen=3`），保留 `2.2`（`NDS2 v5`，`4,896` 参数，`?ndlssGen=2`）作为轻量极速档与自动回退；MFG 沿用现有 `NFG1 v1`（`2×/3×/4×`）。
+- **核心架构**：
+  1. **Pass 0（`NEURAL_TAAU`）**：5-tap Catmull-Rom + `3×3` YCoCg 方差钳制 + `12→16→2` 学习门控，新增 **`cdi-ndlss-hyper-extreme` (`0.25×`，`93.75%` AI 像素)** 档位。
+  2. **Pass 1–2（半/四分之一分辨率编码）**：`28 → 32`（`Direct HDR + 反照率解调 GI/AO + 5-tap Karis SSR + Albedo + Normal + metalRough + LinDepth + Velocity + Revealage + PrevLatent + [tierCond, styleCond]`）+ `3×3` DW-Sep 残差块 + 降采样至 `1/4`。
+  3. **Pass 3–4（4 层 `8×8` 移位窗口 FlashAttention Transformer）**：`1/4` 分辨率 `2× (D=48, 4 Heads, d_h=12, FF=96)` + `1/8` 分辨率 `2× (D=64, 4 Heads, d_h=16, FF=128)`，交替 `(0,0)/(4,4)` 移位跨块通信；采用 `var<workgroup>` 打包 FP16 KV（严格 `≤ 16 KB` 核心上限）与 **向量化 `vec4<f32>` 在线 Softmax**（`Tesla T4` 无 `f16` 下实测耗时从 `31.36 ms` 腰斩至 **`14.18–23.09 ms`**）。
+  4. **Pass 5（解码与多头输出）**：`1/8 → 1/4 → 1/2` 跳跃融合 + 拆分为 `4 + 1` 张存储纹理输出（严格兼容核心上限 `maxStorageTexturesPerShaderStage = 4`）。
+  5. **Pass 6（全分辨率 G-Buffer SPADE/FiLM 亮度等比色度安全合成头）**：针对 `High/Ultra`（1 级联 `64²` FFT）与 `EPIC`（3 级联 `128²` FFT）海浪异相场景，采用**亮度等比缩放 + 比例色度安全钳制**（`maxChroma = min(0.032, liftedLum * 0.12)`）与 `sharpDelta × 1.35`，从数学上杜绝深水波谷 `G` 通道压负产生的品红斑。
+- **训练与数据管线（全程 Colab `Tesla T4` 真实硬件 Vulkan WebGPU）**：
+  - 采集脚本：`scripts/capture-cdi-ndlss3-dataset.mjs`（20 个多档对齐场景域 × 4 帧 × 3 档 = **240 组对齐序列**，覆盖全 24h 天光、三舰近景/雷达桁架/甲板、`F-14A` 与地平线，0 报错）。
+  - 训练脚本：`scripts/train-cdi-ndlss3.py`（Stage 1 `1,000` 步重构/时域/色度/窗口接缝 TV 预热 + Stage 2 `1,000` 步 **G-Buffer 物理微细节教师 + 真实 `VGG19` 感知损失 + 多尺度 Spectral-Norm PatchGAN + Faithful 锚点**）。
+- **Colab `Tesla T4`（`arch: "turing"`, `f16: false`）实机 WebGPU 验证数据**：
+
+| 测试维度 | 对比基线 | **`CDI-nDLSS 3.0-SR`** | 备注 |
+| --- | ---: | ---: | --- |
+| `High-WebGPU 0.62×` → `EPIC 2.0×` | Native `19.33 dB` / `2.2` `19.95 dB` | **`19.90 dB`**（`+0.57 dB` vs Native） | 零品红斑、零 `8×8` 窗口缝；受 `0.62×` 与比例色度保护影响，远景高光略软于原生 |
+| `EPIC 0.62×` → `EPIC 2.0×` | `2.2` `21.76 dB` | Faithful **`22.23 dB`** / Gen **`22.55 dB`**（**`+0.79 dB`** vs `2.2`） | 黄昏海面曝光与质感显著贴近 `GT` |
+| `EPIC 0.25× Hyper-Extreme` | TAAU `0.25×` 满屏摩尔纹 | **`3.0-SR Gen` 零棋盘格/摩尔纹** | `93.75%` AI 像素重绘海面与舰体 |
+| 留出验证集 (`stage2`, `high/ultra/epic`) | Raw `21.156 / 24.278 / 26.113` | **`21.416 / 24.259 / 26.153 dB`** | 全部 3 档 `0.25×–0.62×` 正向收敛（`epic` 全正，`high` 全 `+0.26~+0.30 dB`） |
+| 回归验证（`verify-cdi-ndlss3.mjs` / `verify-cdi-ndlss.mjs`） | 0 报错门禁 | **`passed: true`（0 console/page errors）** | 验证 `v3` 默认 `131,800`、`v2` 回退 `4,896`、`0.25×`、`MFG 2×/3×/4×`、`cutGuard` |
+
+![CDI-nDLSS 3.0-SR 低档升舱对比 (High-WebGPU -> EPIC 2.0x SSAA)](../assets/rendering/cdi-ndlss3-lowtier-lift.png)
+
+![CDI-nDLSS 3.0-SR Ultra 升舱与 0.25x Hyper-Extreme 对比](../assets/rendering/cdi-ndlss3-ultra-and-hyper.png)
+
+![CDI-nDLSS 3.0-SR 2.2 vs Faithful vs Generative 对比](../assets/rendering/cdi-ndlss3-style-ab.png)
+
+![CDI-nDLSS 3.0-SR 2.5x 桅杆桁架与海面细节特写](../assets/rendering/cdi-ndlss3-zoom-detail.png)
+
+---
 
 ## 端到端计算图
 
@@ -115,6 +151,6 @@ flowchart LR
 
 ## URL A/B 开关、遥测键与验证命令
 
-- **URL 参数**：`?upscaler=cdi-ndlss|traa|taau|fsr1`、`?scale=0.33~1.0`、`?ndlssFg=off|2x|3x|4x`、`?ndlssStyle=neutral|enhanced`、`?rrBypass=1`、`?taauFallback=1`、`?mfgMode=classic`、`?gpuStats=on`
-- **关键 `#scene` dataset 遥测**：`data-web-gpu-cdi-ndlss`、`data-web-gpu-cdi-ndlss-ver` (`v2`)、`data-web-gpu-cdi-ndlss-params` (`4896`)、`data-web-gpu-cdi-ndlss-weights` (`trained-f16-bin`)、`data-web-gpu-cdi-ndlss-rr` (`on`)、`data-web-gpu-cdi-ndlss-taau` (`neural`)、`data-web-gpu-cdi-ndlss-style`、`data-web-gpu-cdi-ndlss-fg-backend` (`neural-nfg1 | classic | off`)、`data-web-gpu-cdi-ndlss-fg-mode`、`data-gpu-ndlss-sr-ms`、`data-gpu-ndlss-fg-ms`
-- **验证命令**：`npm run verify:cdi-ndlss`（断言 `4896` 参数、`rr=on`、`taau=neural`、`fgBackend=neural-nfg1`、`srExtreme` `scale=0.33`、`fgCutGuardTriggered=true` 与零报错）。
+- **URL 参数**：`?upscaler=cdi-ndlss|traa|taau|fsr1`、`?ndlssGen=3|2`、`?scale=0.25~1.0`、`?ndlssFg=off|2x|3x|4x`、`?ndlssStyle=generative|faithful`（兼容 `enhanced|neutral`）、`?rrBypass=1`、`?taauFallback=1`、`?mfgMode=classic`、`?gpuStats=on`
+- **关键 `#scene` dataset 遥测**：`data-web-gpu-cdi-ndlss`、`data-web-gpu-cdi-ndlss-ver` (`v3 | v2`)、`data-web-gpu-cdi-ndlss-gen` (`3 | 2`)、`data-web-gpu-cdi-ndlss-params` (`131800 | 4896`)、`data-web-gpu-cdi-ndlss-weights` (`trained-f16-bin`)、`data-web-gpu-cdi-ndlss-rr` (`on`)、`data-web-gpu-cdi-ndlss-taau` (`neural`)、`data-web-gpu-cdi-ndlss-style` (`generative | faithful`)、`data-web-gpu-cdi-ndlss-fg-backend` (`neural-nfg1 | classic | off`)、`data-web-gpu-cdi-ndlss-fg-mode`、`data-gpu-ndlss-sr-ms`、`data-gpu-ndlss-fg-ms`
+- **验证命令**：`npm run verify:cdi-ndlss3`（生成 4 张无遮挡对比图与 PSNR 报告）及 `npm run verify:cdi-ndlss`（断言 `v3` 默认 `131800`、`v2` 回退 `4896`、`0.25×` Hyper-Extreme、`MFG 2×/3×/4×`、`fgCutGuardTriggered=true` 与零报错）。

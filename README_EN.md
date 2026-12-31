@@ -21,7 +21,8 @@ No installation is required. Desktop Edge or Chrome is recommended; initial shad
 
 ## v1.23.0 Highlights
 
-- **In-House Neural Rendering Stack [`CDI-nDLSS 2.2`](wiki/en/MECHANICS/CDI_NDLSS.md)** (`#161` / `#163`)
+- **In-House Neural Rendering Stack [`CDI-nDLSS 3.0-SR / 2.2`](wiki/en/MECHANICS/CDI_NDLSS.md)** (`#161` / `#163` / new)
+  - **3.0-SR (`NDS3 v1`, `131,800` FP16 params, `263,632 B`)**: WebGPU `STORAGE` buffer, 4-layer `8×8` Shifted-Window FlashAttention Transformer (vectorized `vec4<f32>`, `≤ 16 KB` workgroup memory) + full-res G-Buffer SPADE/FiLM luminance-proportional chroma-safe synthesis across `High-WebGPU / Ultra / EPIC`, adding **`0.25× Hyper-Extreme`** and single-weight **`Generative / Faithful`** modes (keeping `2.2` as fast CNN fallback).
   - **2.2-A Ray Reconstruction (RR)**: albedo-demodulated `SSGINode`/`SSRNode` probes with a 5-tap Karis SSR firefly clamp that removes dark-deck 1-spp sparkles, supporting `neutral | enhanced` styles.
   - **2.2-B FP16 Neural TAAU + `Extreme 0.33×` (`NDS2 v5`, `4,896` params)**: 5-tap Catmull-Rom resampling, `3×3` YCoCg variance clamping, learned `12→8→2` temporal gate, and Halton(2,3) jitter; live `Extreme 0.33×` beats fallback TAAU `0.45×` by **`+1.54 dB`**.
   - **2.2-C Decoupled Neural MFG `NFG1 v1` (`1,600` params, `2×/3×/4×`)**: exact depth-guarded disocclusion warp, `±0.012` residual flow clamp, and luminance-dominated chroma-safe residual; beats classic velocity warp by **`+0.864 dB`** avg across `t ∈ {0.25, 0.50, 0.75}` (`+1.243 dB` at `t=0.50`).

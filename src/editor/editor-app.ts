@@ -2497,7 +2497,11 @@ export class ScenarioEditorApp {
       if (!this.acommanderWeights) {
         this.acommanderWeights = await loadAcommanderWeights("./models/acommander-v1-f16.bin", "./models/acommander-v1-meta.json");
       }
-      await new Promise((r) => setTimeout(r, 10));
+      await new Promise<void>((r) => {
+        setTimeout(() => {
+          r();
+        }, 10);
+      });
       this.quickSimResults = runHeadlessComparison(this.doc, {
         seeds: [101, 202, 303, 404, 505],
         modes: ["off", "tactical", "ruthless"],
@@ -2526,16 +2530,36 @@ export class ScenarioEditorApp {
     }
 
     const table = el("table", { class: "ed-quicksim-table", id: "edQuickSimTable" });
-    table.innerHTML = `<thead><tr>
-      <th>Mode</th><th>Blue Surv %</th><th>Blue Hull %</th><th>Red Win %</th>
-      <th>AShM Hits</th><th>SEAD Hits</th><th>Peak Incoming</th><th>Sat (s)</th>
-      <th>Red Losses</th><th>Score</th><th>Sim ms</th>
-    </tr></thead>`;
+    const thead = el("thead");
+    const headRow = el("tr");
+    for (const h of [
+      "Mode", "Blue Surv %", "Blue Hull %", "Red Win %",
+      "AShM Hits", "SEAD Hits", "Peak Incoming", "Sat (s)",
+      "Red Losses", "Score", "Sim ms",
+    ]) {
+      headRow.append(el("th", {}, h));
+    }
+    thead.append(headRow);
+    table.append(thead);
     const tbody = el("tbody");
     for (const r of this.quickSimResults) {
       const tr = el("tr");
       const label = r.mode === "off" ? "Classic C2" : r.mode === "tactical" ? "Acommander Tactical" : "Acommander Ruthless";
-      tr.innerHTML = `<td><strong>${label}</strong></td><td>${r.blueSurvivalRatePct.toFixed(1)}%</td><td>${r.blueHullRemainingPct.toFixed(1)}%</td><td>${r.redWinRatePct.toFixed(0)}%</td><td>${r.avgAntiShipHits.toFixed(1)}</td><td>${r.avgSeadHits.toFixed(1)}</td><td>${r.avgPeakIncoming.toFixed(1)}</td><td>${r.avgSaturationSeconds.toFixed(1)}</td><td>${r.avgRedLosses.toFixed(1)}</td><td>${r.avgCompositeRedScore.toFixed(1)}</td><td>${r.avgSimTimeMs.toFixed(1)}</td>`;
+      const labelCell = el("td");
+      labelCell.append(el("strong", {}, label));
+      tr.append(
+        labelCell,
+        el("td", {}, `${r.blueSurvivalRatePct.toFixed(1)}%`),
+        el("td", {}, `${r.blueHullRemainingPct.toFixed(1)}%`),
+        el("td", {}, `${r.redWinRatePct.toFixed(0)}%`),
+        el("td", {}, r.avgAntiShipHits.toFixed(1)),
+        el("td", {}, r.avgSeadHits.toFixed(1)),
+        el("td", {}, r.avgPeakIncoming.toFixed(1)),
+        el("td", {}, r.avgSaturationSeconds.toFixed(1)),
+        el("td", {}, r.avgRedLosses.toFixed(1)),
+        el("td", {}, r.avgCompositeRedScore.toFixed(1)),
+        el("td", {}, r.avgSimTimeMs.toFixed(1)),
+      );
       tbody.append(tr);
     }
     table.append(tbody);

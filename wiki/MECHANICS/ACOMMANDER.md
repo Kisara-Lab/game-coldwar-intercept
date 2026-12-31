@@ -2,6 +2,9 @@
 
 `Acommander v1` 是项目自研的 **场景无关（Scenario-Agnostic）红方战术协调指挥模型**，运行于统一的无渲染 **`Headless Battle Sim`** 之上。它不替代底层物理发射闭环，而是在严格遵守**红方盲视野（Fog-of-War）**、**通信延迟/丢包/黑障退化**与**剧本约束**的前提下，统筹红方轰炸机、SEAD 反辐射编队、护航战斗机与水面舰发起多轴向集火与联合到靶时间（Joint TOT）饱和攻击。
 
+> [!NOTE]
+> **权重复训标记**：当前仓库附带的 `acommander-v1-f16.bin` 为 PR #169 行内审查修复（空中航迹加噪/差分速度估计、RL 五档蓝方防御均匀采样、按战斗分组切分 BC 验证集）**之前**训练的首版权重，已在 `acommander-v1-meta.json` 中标记为 `pending-retrain-post-pr169-review`，计划在下一轮复训刷新。
+
 ![场景编辑器一键快速推演对比](../assets/acommander/acommander-editor-quicksim.png)
 
 *可视化场景编辑器内置 `⚡ Quick Sim / 快速推演` 面板：直接调用 `Headless Battle Sim` + `acommander-v1-f16.bin` 在浏览器中秒级对比 `Classic C2` vs `Acommander Tactical` vs `Acommander Ruthless`。*

@@ -18,6 +18,8 @@
   "paramCount": 129309,
   "byteSize": 264322,
   "elapsedSeconds": 756.28,
+  "retrainStatus": "pending-retrain-post-pr169-review",
+  "retrainNote": "Current v1 weights were trained prior to PR #169 review fixes (noisy air/finite-difference velocity observations, uniform 5-profile RL sampling, and battle-grouped BC train/val split). Queued for retraining in the next pass.",
   "heldOutMetrics": {
     "off": {
       "runs": 100,

@@ -2,6 +2,9 @@
 
 `Acommander v1` is an in-house, **scenario-agnostic Red-side tactical coordinator** powered by a unified renderless **`Headless Battle Sim`**. It never bypasses physical launch ownership—operating strictly within **Red fog-of-war observations**, **real C2 latency/packet-drop/blackout degradation**, and **scenario-editor constraints**, it coordinates bombers, SEAD flights, fighter escorts, and surface ships for multi-axis focus fire and Joint TOT saturation strikes.
 
+> [!NOTE]
+> **Retraining Note**: The bundled `acommander-v1-f16.bin` weights were trained prior to the PR #169 review refinements (noisy air tracks / finite-difference velocity estimation, uniform 5-profile RL sampling, and battle-grouped BC train/val splitting). They are marked `pending-retrain-post-pr169-review` in `acommander-v1-meta.json` for retraining in the next pass.
+
 ![Scenario Editor Quick Sim Comparison](../../assets/acommander/acommander-editor-quicksim.png)
 
 *Built-in `⚡ Quick Sim` drawer inside the Visual Scenario Editor: runs `Headless Battle Sim` + `acommander-v1-f16.bin` directly in the browser to benchmark `Classic C2` vs `Acommander Tactical` vs `Acommander Ruthless` across 5 deterministic seeds.*

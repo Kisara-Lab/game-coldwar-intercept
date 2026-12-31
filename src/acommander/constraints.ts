@@ -10,12 +10,12 @@ const EXCLUSION_MARGIN_FACTOR = 1.08;
 export function projectOutsideExclusions(
   point: readonly [number, number, number],
   exclusions: readonly AcommanderZoneConstraint[],
-): { point: readonly [number, number, number]; adjusted: boolean } {
+): { point: readonly [number, number, number] | null; adjusted: boolean } {
   let x = point[0];
   const y = point[1];
   let z = point[2];
   let adjusted = false;
-  for (let pass = 0; pass < 3; pass++) {
+  for (let pass = 0; pass < 6; pass++) {
     let movedThisPass = false;
     for (const zone of exclusions) {
       if (zone.kind !== "exclusion") continue;
@@ -33,6 +33,13 @@ export function projectOutsideExclusions(
       }
     }
     if (!movedThisPass) break;
+  }
+  for (const zone of exclusions) {
+    if (zone.kind !== "exclusion") continue;
+    const dist = Math.hypot(x - zone.center[0], z - zone.center[2]);
+    if (dist < zone.radius) {
+      return { point: null, adjusted: true };
+    }
   }
   return { point: [x, y, z], adjusted };
 }
@@ -102,7 +109,9 @@ export function applyScenarioConstraints(
       const projected = projectOutsideExclusions(approachPoint, state.context.exclusionZones);
       if (projected.adjusted) {
         approachPoint = projected.point;
-        reason = `${reason} [EXCLUSION AVOID]`;
+        reason = projected.point === null
+          ? `${reason} [EXCLUSION CLEARED]`
+          : `${reason} [EXCLUSION AVOID]`;
         adjustments++;
       }
     }

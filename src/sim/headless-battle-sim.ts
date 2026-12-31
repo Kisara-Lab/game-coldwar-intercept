@@ -399,6 +399,8 @@ export function runHeadlessBattle(
 
   // Classic C2 target selection cache (rotates/scatters instead of coordinated Joint TOT)
   let classicTargetCursor = 0;
+  // Red-only track memory for finite-difference velocity estimation (never reads Blue entity vx/vz truth)
+  const redTrackMemory = new Map<string, { x: number; y: number; z: number; time: number }>();
 
   const buildFogOfWarState = (time: number, commsReliability: number, commsDelaySeconds: number, swAtten: number): AcommanderFogOfWarState => {
     const redUnits: AcommanderRedUnitInput[] = [];
@@ -468,13 +470,25 @@ export function runHeadlessBattle(
       if (nearest > effectiveRange) continue;
       const quality = clamp((1 - nearest / (effectiveRange * 1.35)) * (emitting ? 0.95 : 0.65) * (1 - swAtten * 0.3), 0.2, 0.98);
       const uncertainty = (1 - quality) * 45 * scale;
+      const trackId = `TRK-${bShip.id}`;
       // Deterministic quantized estimate so no exact truth leaks
-      const errX = (Math.sin(bShip.id.length * 13.7 + Math.floor(time / 6)) * uncertainty * 0.45);
-      const errZ = (Math.cos(bShip.id.length * 7.3 + Math.floor(time / 6)) * uncertainty * 0.45);
+      const errX = Math.sin(bShip.id.length * 13.7 + Math.floor(time / 6)) * uncertainty * 0.45;
+      const errZ = Math.cos(bShip.id.length * 7.3 + Math.floor(time / 6)) * uncertainty * 0.45;
+      const obsX = bShip.x + errX;
+      const obsZ = bShip.z + errZ;
+      const prev = redTrackMemory.get(trackId);
+      let estVx = 0;
+      let estVz = 0;
+      if (prev && time > prev.time) {
+        const dtObs = Math.max(1e-3, time - prev.time);
+        estVx = (obsX - prev.x) / dtObs;
+        estVz = (obsZ - prev.z) / dtObs;
+      }
+      redTrackMemory.set(trackId, { x: obsX, y: 0, z: obsZ, time });
       blueTracks.push({
-        trackId: `TRK-${bShip.id}`,
-        estimatedPosition: [bShip.x + errX, 0, bShip.z + errZ],
-        estimatedVelocity: [bShip.vx, 0, bShip.vz],
+        trackId,
+        estimatedPosition: [obsX, 0, obsZ],
+        estimatedVelocity: [estVx, 0, estVz],
         classification: "ship",
         quality,
         uncertainty,
@@ -492,13 +506,28 @@ export function runHeadlessBattle(
       const detRange = (bAir.roleCap.aew > 0 ? 1150 : 760) * scale;
       if (nearest > detRange) continue;
       const quality = clamp(1 - nearest / (detRange * 1.3), 0.2, 0.92);
+      const uncertainty = (1 - quality) * 32 * scale;
+      const trackId = `TRK-${bAir.id}`;
+      const bucket = Math.floor(time / 4);
+      const obsX = bAir.x + Math.sin(bAir.id.length * 19.3 + bucket) * uncertainty * 0.45;
+      const obsY = Math.max(10, bAir.y + Math.sin(bAir.id.length * 5.7 + bucket) * Math.min(18, uncertainty * 0.25));
+      const obsZ = bAir.z + Math.cos(bAir.id.length * 11.1 + bucket) * uncertainty * 0.45;
+      const prev = redTrackMemory.get(trackId);
+      let estVx = 0;
+      let estVz = 0;
+      if (prev && time > prev.time) {
+        const dtObs = Math.max(1e-3, time - prev.time);
+        estVx = (obsX - prev.x) / dtObs;
+        estVz = (obsZ - prev.z) / dtObs;
+      }
+      redTrackMemory.set(trackId, { x: obsX, y: obsY, z: obsZ, time });
       blueTracks.push({
-        trackId: `TRK-${bAir.id}`,
-        estimatedPosition: [bAir.x, bAir.y, bAir.z],
-        estimatedVelocity: [bAir.vx, 0, bAir.vz],
+        trackId,
+        estimatedPosition: [obsX, obsY, obsZ],
+        estimatedVelocity: [estVx, 0, estVz],
         classification: bAir.roleCap.aew > 0 ? "aew" : "aircraft",
         quality,
-        uncertainty: (1 - quality) * 32 * scale,
+        uncertainty,
         esmStrength: bAir.roleCap.aew > 0 ? 0.95 : bAir.radarSilent ? 0.05 : 0.55,
         observedSamDensity: 0,
         ageSeconds: 2.0,

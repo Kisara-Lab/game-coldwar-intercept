@@ -37,12 +37,13 @@ for (const mode of ["off", "tactical", "ruthless"]) {
     page.on("console", (m) => { if (m.type() === "error") errs.push(m.text()); });
     page.on("pageerror", (e) => errs.push(e.message));
 
-    await page.goto(`${appUrl}?acommander=${mode}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
+    const query = mode === "off" ? `?acommander=${mode}` : `?acommander=${mode}&validationTimeScale=6`;
+    await page.goto(`${appUrl}${query}`, { waitUntil: "domcontentloaded", timeout: 60_000 });
     await page.locator("#scene").waitFor({ state: "visible", timeout: 30_000 });
     await page.locator("#sbStart").click();
     await page.waitForFunction(
       (minElapsed) => Number(document.querySelector("#scene")?.dataset.simulationElapsed ?? 0) > minElapsed,
-      mode === "off" ? 0.1 : 0.4,
+      mode === "off" ? 0.1 : 1.0,
       { timeout: 30_000 },
     );
 
@@ -59,9 +60,12 @@ for (const mode of ["off", "tactical", "ruthless"]) {
     assert.equal(ds.acommanderMode, mode, `Expected mode ${mode}, got ${ds.acommanderMode}`);
     if (mode !== "off") {
       await page.waitForFunction(
-        () => document.querySelector("#scene")?.dataset.acommanderWeightsLoaded === "true",
+        () => {
+          const el = document.querySelector("#scene");
+          return el?.dataset.acommanderWeightsLoaded === "true" && Number(el?.dataset.acommanderDecisions ?? 0) > 0;
+        },
         null,
-        { timeout: 15_000 },
+        { timeout: 25_000 },
       ).catch(() => {});
       const ds2 = await page.locator("#scene").evaluate((el) => ({
         weightsLoaded: el.dataset.acommanderWeightsLoaded,
@@ -72,6 +76,7 @@ for (const mode of ["off", "tactical", "ruthless"]) {
       ds.acommanderDecisions = ds2.decisions;
       ds.acommanderFocusTarget = ds2.focus;
       assert.equal(ds.acommanderWeightsLoaded, "true", `Weights not loaded in ${mode}`);
+      assert.ok(ds.acommanderDecisions > 0, `Expected Acommander decisions > 0 in ${mode}, got ${ds.acommanderDecisions}`);
     }
 
     if (mode === "ruthless") {

@@ -204,8 +204,8 @@ def export_acmd_fp16(model: AcommanderNet, out_bin: Path, meta: Dict[str, Any]) 
 def load_jsonl(path: Path) -> List[Dict[str, Any]]:
     rows = []
     with open(path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
+        for raw_line in f:
+            line = raw_line.strip()
             if not line:
                 continue
             rows.append(json.loads(line))
@@ -353,7 +353,7 @@ const tacticIdx = (t) => Math.max(0, ACOMMANDER_TACTICS.indexOf(t));
 for (let i = {start_i}; i < {end_i}; i++) {{
   const seed = 500000 + {round_idx} * 10000 + i * 29;
   const doc = generateProceduralScenario(seed, 'balanced');
-  const prof = profiles[(seed + i) % profiles.length];
+  const prof = profiles[(${round_idx} + i) % profiles.length];
   const classic = runHeadlessBattle(doc, {{ seed, acommanderMode: 'off', blueDefenseProfile: prof }});
   const nn = runHeadlessBattle(doc, {{ seed, acommanderMode: 'ruthless', acommanderWeights: weights, blueDefenseProfile: prof, recordTrajectory: true }});
   classicSum += classic.metrics.compositeRedScore;
@@ -470,14 +470,20 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # Load Stage 1 dataset
+    # Load Stage 1 dataset and split by battle/scenario group to prevent snapshot leakage
     rows = load_jsonl(Path(args.dataset))
     rng = np.random.default_rng(42)
-    rng.shuffle(rows)
-    split = int(len(rows) * 0.9)
-    train_rows = rows[:split]
-    val_rows = rows[split:]
-    print(f"[Stage 1 BC] total={len(rows)} train={len(train_rows)} val={len(val_rows)}", flush=True)
+    groups: Dict[Any, List[Dict[str, Any]]] = {}
+    for idx, row in enumerate(rows):
+        key = row.get("scenarioSeed", idx)
+        groups.setdefault(key, []).append(row)
+    group_keys = list(groups.keys())
+    rng.shuffle(group_keys)
+    split = max(1, int(len(group_keys) * 0.9))
+    train_rows = [r for k in group_keys[:split] for r in groups[k]]
+    val_rows = [r for k in group_keys[split:] for r in groups[k]]
+    rng.shuffle(train_rows)
+    print(f"[Stage 1 BC] total={len(rows)} groups={len(group_keys)} train={len(train_rows)} val={len(val_rows)}", flush=True)
 
     torch.manual_seed(2026)
     model = AcommanderNet().to(device)
@@ -487,7 +493,7 @@ def main():
     t0 = time.time()
     if args.resume_bc and Path(args.resume_bc).exists():
         print(f"[Stage 1 BC] Resuming from checkpoint {args.resume_bc}", flush=True)
-        model.load_state_dict(torch.load(args.resume_bc, map_location=device))
+        model.load_state_dict(torch.load(args.resume_bc, map_location=device, weights_only=True))
     else:
         opt = torch.optim.AdamW(model.parameters(), lr=2.5e-3, weight_decay=1e-4)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=args.bc_epochs)
@@ -575,7 +581,7 @@ def main():
 
         model.train()
         rl_loss_sum, rl_steps = 0.0, 0
-        for ep in range(3):
+        for _ in range(3):
             for i in range(0, len(mix), args.batch_size):
                 batch = collate_batch(mix[i:i + args.batch_size], device)
                 rl_opt.zero_grad()

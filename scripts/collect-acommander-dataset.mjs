@@ -234,6 +234,7 @@ if (!isMainThread) {
       }
 
       samples.push({
+        scenarioSeed: seed,
         nRed: f.nRed,
         nBlue: f.nBlue,
         red: Array.from(f.red, (x) => Number(x.toFixed(4))),
@@ -257,9 +258,16 @@ if (!isMainThread) {
     bestSum,
   });
 } else {
-  const scenarios = Math.max(10, Number(getArg("scenarios", "3200")));
-  const workersCount = Math.max(1, Number(getArg("workers", String(Math.max(2, cpus().length - 1)))));
-  const candidates = Math.max(2, Number(getArg("candidates", "6")));
+  const parsePositiveInt = (raw, label, min = 1) => {
+    const num = Number(raw);
+    if (!Number.isInteger(num) || num < min) {
+      throw new Error(`Invalid --${label} value "${raw}": expected integer >= ${min}`);
+    }
+    return num;
+  };
+  const scenarios = parsePositiveInt(getArg("scenarios", "3200"), "scenarios", 10);
+  const workersCount = parsePositiveInt(getArg("workers", String(Math.max(2, cpus().length - 1))), "workers", 1);
+  const candidates = parsePositiveInt(getArg("candidates", "6"), "candidates", 2);
   const outPath = resolve(getArg("out", "work/acommander-dataset.jsonl"));
   const workDir = dirname(outPath);
   mkdirSync(workDir, { recursive: true });
@@ -292,19 +300,21 @@ export { parseAcommanderWeightsBin } from ${JSON.stringify(resolve("src/acommand
   let totalClassic = 0;
   let totalBest = 0;
 
+  const workerResults = new Array(workersCount);
+
   await Promise.all(
     Array.from({ length: workersCount }, (_, wIdx) => {
       const slice = seeds.slice(wIdx * chunkSize, (wIdx + 1) * chunkSize);
-      if (!slice.length) return Promise.resolve();
+      if (!slice.length) {
+        workerResults[wIdx] = { samples: [], count: 0, classicSum: 0, bestSum: 0 };
+        return Promise.resolve();
+      }
       return new Promise((res, rej) => {
         const w = new Worker(new URL(import.meta.url), {
           workerData: { bundlePath, scenarioSeeds: slice, candidatesPerScenario: candidates, heldOut: false },
         });
         w.on("message", (msg) => {
-          for (const s of msg.samples) stream.write(`${JSON.stringify(s)}\n`);
-          totalSamples += msg.samples.length;
-          totalClassic += msg.classicSum;
-          totalBest += msg.bestSum;
+          workerResults[wIdx] = msg;
           res();
         });
         w.on("error", rej);
@@ -315,7 +325,26 @@ export { parseAcommanderWeightsBin } from ${JSON.stringify(resolve("src/acommand
     }),
   );
 
-  await new Promise((r) => stream.end(r));
+  // Write samples in deterministic worker/seed order and verify full scenario coverage
+  let completedScenarios = 0;
+  for (let wIdx = 0; wIdx < workersCount; wIdx++) {
+    const msg = workerResults[wIdx];
+    if (!msg) throw new Error(`Missing result for worker shard ${wIdx}`);
+    for (const s of msg.samples) stream.write(`${JSON.stringify(s)}\n`);
+    completedScenarios += msg.count;
+    totalSamples += msg.samples.length;
+    totalClassic += msg.classicSum;
+    totalBest += msg.bestSum;
+  }
+  if (completedScenarios !== scenarios) {
+    throw new Error(`Scenario count mismatch: completed ${completedScenarios} != requested ${scenarios}`);
+  }
+
+  await new Promise((r) => {
+    stream.end(() => {
+      r();
+    });
+  });
   const elapsed = (Date.now() - t0) / 1000;
   console.log(JSON.stringify({
     status: "dataset-collected",

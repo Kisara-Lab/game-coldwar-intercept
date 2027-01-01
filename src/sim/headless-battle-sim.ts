@@ -1588,10 +1588,10 @@ export function runHeadlessBattle(
 
       // Assign available Blue SAM channel (Q17 autoFire, Q22 multi-axis slew penalty, Q30 real intercept solver, Q31 re-check alive)
       if (effectiveBlueAutoFire && m.detectedByBlue && !m.engagedByShipId) {
-        // Require a live, actively emitting, CEC-capable ship holding a current-tick detection AND working comms link.
+        // Require a live, actively emitting, CEC-capable ship holding a current-tick detection AND working space-weather link (independent of Soviet C2 era).
         const hasQualifyingCecTrack =
           blueHasCec &&
-          commsReliability >= 0.15 &&
+          sw.reliability >= 0.15 &&
           [...m.detectedByShipIds].some((detId) => {
             const det = ships.find((s) => s.id === detId);
             return Boolean(det && det.alive && det.hasCecCapability && !det.radarSilent && det.radarHealth > 0.2);

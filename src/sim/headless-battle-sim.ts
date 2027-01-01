@@ -199,6 +199,7 @@ interface SimAir {
   z: number;
   vx: number;
   vz: number;
+  headingRad: number;
   speed: number;
   health: number;
   alive: boolean;
@@ -683,6 +684,7 @@ export function runHeadlessBattle(
 
       const lockedRole = f.mission === "aew" ? "aew" : f.mission === "egress" ? "egress" : f.mission === "return" ? "return" : "none";
       const speed = (isTu16 ? 2.4 : isAew ? 1.65 : isA6 ? 2.2 : 3.25) * scale;
+      const airHeadingRad = ((Number.isFinite(f.headingDeg) ? f.headingDeg : 0) * Math.PI) / 180;
 
       airs.push({
         id: f.id,
@@ -697,6 +699,7 @@ export function runHeadlessBattle(
         z: posZ,
         vx: 0,
         vz: 0,
+        headingRad: airHeadingRad,
         speed,
         health: count * 100,
         alive: true,
@@ -1201,6 +1204,28 @@ export function runHeadlessBattle(
       const order = isScripted ? undefined : getRedOrder(ac.id);
       const blueShipTarget = resolveObservedShip(order, unitMode === "off");
 
+      // Q06: When no Blue ship track is observed yet, ingress along initial heading instead of stalling or peeking truth.
+      if (!blueShipTarget && (ac.roleCap.antiShip > 0 || ac.roleCap.sead > 0) && ac.speed > 0 && (ac.antiShipAmmo > 0 || ac.armAmmo > 0)) {
+        const dest = order?.approachPoint;
+        if (dest) {
+          const dx = dest[0] - ac.x;
+          const dz = dest[2] - ac.z;
+          const d = Math.hypot(dx, dz);
+          if (d > Math.max(1e-3, 0.5 * unitsPerKm)) {
+            ac.vx = (dx / d) * ac.speed;
+            ac.vz = (dz / d) * ac.speed;
+            ac.x += ac.vx * dt;
+            ac.z += ac.vz * dt;
+          }
+        } else {
+          ac.vx = Math.sin(ac.headingRad) * ac.speed;
+          ac.vz = -Math.cos(ac.headingRad) * ac.speed;
+          ac.x += ac.vx * dt;
+          ac.z += ac.vz * dt;
+        }
+        continue;
+      }
+
       if (ac.roleCap.antiShip > 0 && ac.antiShipAmmo > 0 && blueShipTarget) {
         const destX = order?.approachPoint ? order.approachPoint[0] : blueShipTarget.x;
         const destZ = order?.approachPoint ? order.approachPoint[2] : blueShipTarget.z;
@@ -1380,7 +1405,17 @@ export function runHeadlessBattle(
       const unitMode: AcommanderMode = isScripted ? "off" : mode;
       const order = isScripted ? undefined : getRedOrder(rShip.id);
       const target = resolveObservedShip(order, unitMode === "off");
-      if (!target || rShip.surfaceAmmo <= 0) continue;
+      if (!target) {
+        // Q06: Advance along initial heading while blind (never steering toward unobserved Blue ships).
+        if (rShip.speed > 0) {
+          rShip.vx = Math.sin(rShip.headingRad) * rShip.speed;
+          rShip.vz = -Math.cos(rShip.headingRad) * rShip.speed;
+          rShip.x += rShip.vx * dt;
+          rShip.z += rShip.vz * dt;
+        }
+        continue;
+      }
+      if (rShip.surfaceAmmo <= 0) continue;
 
       const dist = Math.hypot(target.x - rShip.x, target.z - rShip.z);
       if (dist > rShip.surfaceRange * 0.85 && rShip.speed > 0) {

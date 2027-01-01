@@ -247,7 +247,8 @@ function compileAirSpawns(document: ScenarioDocument): AirSpawn[] {
       const weight = routeMode === "translate" ? 1 : 1 - index / Math.max(1, route.points.length - 1);
       return position.addScaledVector(deploymentOffset, weight);
     });
-    const launchZone = force.mission === "anti-ship"
+    // R16: Apply launch-corridor zones to both anti-ship AND sead missions.
+    const launchZone = (force.mission === "anti-ship" || force.mission === "sead")
       ? force.launchZoneId
         ? document.zones.find((zone) => zone.id === force.launchZoneId)
         : document.zones.find((zone) => zone.kind === "launch-corridor" && (!zone.side || zone.side === side))
@@ -294,6 +295,7 @@ function compileAirSpawns(document: ScenarioDocument): AirSpawn[] {
         initialSpeed: force.speed,
         initialRadarState: force.radarState,
         initialEcmEnabled: force.ecmEnabled,
+        aiControl: force.aiControl,
         // The hypothetical CEC-native Phoenix is only issued in the explicit
         // future CEC era; historical AIM-54A remains platform-guided.
         initialLoadout:

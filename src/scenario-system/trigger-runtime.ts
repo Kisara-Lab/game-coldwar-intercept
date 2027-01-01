@@ -57,6 +57,9 @@ export class ScenarioTriggerRuntime {
   private readonly firedOnce = new Set<string>();
   private readonly lastFiredAt = new Map<string, number>();
   private readonly observedEvents = new Set<string>();
+  private readonly eventLog: Array<{ seq: number; key: string; time: number }> = [];
+  private readonly triggerCursor = new Map<string, number>();
+  private eventSeq = 0;
   private readonly audit: TriggerAuditEntry[] = [];
   private time = 0;
   private lastSignificantEventAt = 0;
@@ -86,30 +89,38 @@ export class ScenarioTriggerRuntime {
     return [...this.firedOnce];
   }
 
+  private pushEvent(key: string, time: number): void {
+    this.observedEvents.add(key);
+    this.eventLog.push({ seq: ++this.eventSeq, key, time });
+    if (this.eventLog.length > 2048) {
+      this.eventLog.splice(0, this.eventLog.length - 2048);
+    }
+  }
+
   observe(event: TriggerObservation, time = this.time): void {
     this.time = Math.max(this.time, time);
     this.lastSignificantEventAt = this.time;
     switch (event.type) {
       case "space-weather-phase":
-        this.observedEvents.add(`sw:${event.phase}`);
+        this.pushEvent(`sw:${event.phase}`, this.time);
         break;
       case "network-state":
-        this.observedEvents.add(`net:${event.side}:${event.state}`);
+        this.pushEvent(`net:${event.side}:${event.state}`, this.time);
         break;
       case "platform-lost-comms":
-        this.observedEvents.add(`lc:${event.platformId}`);
+        this.pushEvent(`lc:${event.platformId}`, this.time);
         break;
       case "confirmed-track":
-        this.observedEvents.add(`trk:${event.side}:${event.classification}`);
+        this.pushEvent(`trk:${event.side}:${event.classification}`, this.time);
         break;
       case "weapon-launch":
-        this.observedEvents.add("wl:any");
-        if (event.side) this.observedEvents.add(`wl:${event.side}`);
-        if (event.platformId) this.observedEvents.add(`wl:p:${event.platformId}`);
-        if (event.side && event.platformId) this.observedEvents.add(`wl:${event.side}:p:${event.platformId}`);
+        this.pushEvent("wl:any", this.time);
+        if (event.side) this.pushEvent(`wl:${event.side}`, this.time);
+        if (event.platformId) this.pushEvent(`wl:p:${event.platformId}`, this.time);
+        if (event.side && event.platformId) this.pushEvent(`wl:${event.side}:p:${event.platformId}`, this.time);
         break;
       case "objective-state":
-        this.observedEvents.add(`obj:${event.objectiveId}:${event.state}`);
+        this.pushEvent(`obj:${event.objectiveId}:${event.state}`, this.time);
         break;
     }
   }
@@ -129,13 +140,17 @@ export class ScenarioTriggerRuntime {
         if (last !== undefined && this.time - last < trigger.cooldownSeconds) continue;
       }
 
+      const cursor = trigger.kind === "repetitive" ? (this.triggerCursor.get(trigger.id) ?? 0) : 0;
       const matched = trigger.conditions.length === 0
         ? trigger.kind === "mission-start"
-        : trigger.conditions.every((cond) => this.evaluateCondition(cond, context));
+        : trigger.conditions.every((cond) => this.evaluateCondition(cond, context, cursor, trigger.kind === "repetitive"));
       if (!matched) continue;
 
       if (trigger.kind === "once" || trigger.kind === "mission-start") {
         this.firedOnce.add(trigger.id);
+      } else if (trigger.kind === "repetitive") {
+        // R10: Advance per-trigger event cursor so each discrete event fires a repetitive trigger only once.
+        this.triggerCursor.set(trigger.id, this.eventSeq);
       }
       this.lastFiredAt.set(trigger.id, this.time);
 
@@ -159,28 +174,54 @@ export class ScenarioTriggerRuntime {
     return dispatches;
   }
 
-  private evaluateCondition(condition: ScenarioTriggerCondition, context: TriggerEvaluationContext): boolean {
+  private hasEvent(key: string, minSeqExclusive: number, requireFresh: boolean): boolean {
+    if (!requireFresh) return this.observedEvents.has(key);
+    for (let i = this.eventLog.length - 1; i >= 0; i--) {
+      const ev = this.eventLog[i];
+      if (ev.seq <= minSeqExclusive) break;
+      if (ev.key === key) return true;
+    }
+    return false;
+  }
+
+  private evaluateCondition(
+    condition: ScenarioTriggerCondition,
+    context: TriggerEvaluationContext,
+    cursor: number,
+    isRepetitive: boolean,
+  ): boolean {
     switch (condition.type) {
       case "time":
         return this.time >= condition.at;
       case "space-weather-phase":
-        return context.spaceWeatherPhase === condition.phase || this.observedEvents.has(`sw:${condition.phase}`);
+        // R10: When live current phase is supplied, compare strictly against current state.
+        if (context.spaceWeatherPhase !== undefined) {
+          return context.spaceWeatherPhase === condition.phase;
+        }
+        return this.hasEvent(`sw:${condition.phase}`, cursor, isRepetitive);
       case "network-state":
-        return context.networkStates?.get(condition.side) === condition.state
-          || this.observedEvents.has(`net:${condition.side}:${condition.state}`);
+        // R10: When live network state map is supplied for this side, compare strictly against current state.
+        if (context.networkStates && context.networkStates.has(condition.side)) {
+          return context.networkStates.get(condition.side) === condition.state;
+        }
+        return this.hasEvent(`net:${condition.side}:${condition.state}`, cursor, isRepetitive);
       case "platform-lost-comms":
         return context.lostCommsPlatforms?.has(condition.platformId) === true
-          || this.observedEvents.has(`lc:${condition.platformId}`);
+          || this.hasEvent(`lc:${condition.platformId}`, cursor, isRepetitive);
       case "confirmed-track":
-        return this.observedEvents.has(`trk:${condition.side}:${condition.classification}`);
-      case "weapon-launch":
-        if (condition.side && condition.platformId) return this.observedEvents.has(`wl:${condition.side}:p:${condition.platformId}`);
-        if (condition.side) return this.observedEvents.has(`wl:${condition.side}`);
-        if (condition.platformId) return this.observedEvents.has(`wl:p:${condition.platformId}`);
-        return this.observedEvents.has("wl:any");
+        return this.hasEvent(`trk:${condition.side}:${condition.classification}`, cursor, isRepetitive);
+      case "weapon-launch": {
+        let key = "wl:any";
+        if (condition.side && condition.platformId) key = `wl:${condition.side}:p:${condition.platformId}`;
+        else if (condition.side) key = `wl:${condition.side}`;
+        else if (condition.platformId) key = `wl:p:${condition.platformId}`;
+        return this.hasEvent(key, cursor, isRepetitive);
+      }
       case "objective-state":
-        return context.objectiveStates?.get(condition.objectiveId) === condition.state
-          || this.observedEvents.has(`obj:${condition.objectiveId}:${condition.state}`);
+        if (context.objectiveStates && context.objectiveStates.has(condition.objectiveId)) {
+          return context.objectiveStates.get(condition.objectiveId) === condition.state;
+        }
+        return this.hasEvent(`obj:${condition.objectiveId}:${condition.state}`, cursor, isRepetitive);
       case "inactivity":
         return this.time - this.lastSignificantEventAt >= condition.seconds;
       case "unit-in-zone": {
@@ -209,6 +250,9 @@ export class ScenarioTriggerRuntime {
     this.firedOnce.clear();
     this.lastFiredAt.clear();
     this.observedEvents.clear();
+    this.eventLog.length = 0;
+    this.triggerCursor.clear();
+    this.eventSeq = 0;
     this.audit.length = 0;
     this.time = 0;
     this.lastSignificantEventAt = 0;

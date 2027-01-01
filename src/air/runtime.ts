@@ -313,6 +313,8 @@ function instantiate(
     ammo: new Map(
       Object.entries(configuredLoadout) as [AirWeaponId, number][],
     ),
+    initialAmmo: { ...configuredLoadout },
+    aiControl: spawn.aiControl ?? "acommander",
     subsystemHealth: new Map<AirSubsystem, number>([
       ["structure", 100],
       ["left-engine", 100],
@@ -385,7 +387,9 @@ export class AirCombatSystem {
   private readonly sharedCec: boolean;
   private cecEnabled = false;
   private cecConfigurationKey: string | null = null;
+  private currentSpaceWeather: SpaceWeatherSnapshot | null = null;
   setSpaceWeather(snapshot: SpaceWeatherSnapshot | null) {
+    this.currentSpaceWeather = snapshot;
     this.link11.setPropagationSnapshot(snapshot);
     this.link16.setPropagationSnapshot(snapshot);
     this.aewCommandNetwork.setPropagationSnapshot(snapshot);
@@ -714,12 +718,17 @@ export class AirCombatSystem {
         target.alive && runtimeTargetIds.includes(target.id));
       const updated = this.strikeWaveRuntime.update(wave.id, time, members.map((aircraft) => ({
         id: aircraft.id,
-        alive: aircraft.alive && aircraft.state !== "departed-safe",
-        weaponReady: [...aircraft.ammo.values()].some((count) => count > 0) &&
-          aircraft.hardpoints.some((hardpoint) => hardpoint.state === "ready"),
+        alive: aircraft.alive && aircraft.state !== "departed-safe" && aircraft.state !== "disabled",
+        // R20: Respect weaponsHoldUntil and require a ready hardpoint holding a ship-attack weapon with ammo.
+        weaponReady: time >= aircraft.scenarioWeaponsHoldUntil &&
+          aircraft.hardpoints.some((hardpoint) =>
+            hardpoint.state === "ready" &&
+            hardpoint.weaponId !== null &&
+            (aircraft.ammo.get(hardpoint.weaponId) ?? 0) > 0 &&
+            AIR_WEAPONS[hardpoint.weaponId].targets.includes("ship")),
         inLaunchZone: !aircraft.scenarioLaunchZone ||
           aircraft.position.distanceTo(aircraft.scenarioLaunchZone.center) <= aircraft.scenarioLaunchZone.radius,
-        missionValid: aircraft.mission === "anti-ship",
+        missionValid: aircraft.mission === "anti-ship" || aircraft.mission === "sead",
         estimatedTimeToImpact: (() => {
           const speeds = aircraft.hardpoints.flatMap((hardpoint) =>
             hardpoint.weaponId && AIR_WEAPONS[hardpoint.weaponId].targets.includes("ship")
@@ -1445,24 +1454,26 @@ export class AirCombatSystem {
 
     const redUnits: AcommanderRedUnitInput[] = [];
     if (context.redShip && context.redShip.alive) {
+      const tel = context.redShipTelemetry;
       redUnits.push({
         id: context.redShip.id,
         kind: "ship",
-        roleCapability: { antiShip: 1, sead: 0, escort: 0, aew: 0 },
+        roleCapability: { antiShip: (tel ? tel.ammoCount > 0 : true) ? 1 : 0, sead: 0, escort: 0, aew: 0 },
         position: [context.redShip.position.x, context.redShip.position.y, context.redShip.position.z],
         velocity: [context.redShip.velocity.x, context.redShip.velocity.y, context.redShip.velocity.z],
         maxWeaponRange: 760,
         missileSpeed: 9.2,
-        antiShipAmmoRatio: 1,
+        // A11: Use real Red ship health, ammo, readiness, and emission state.
+        antiShipAmmoRatio: tel ? Math.max(0, Math.min(1, tel.antiShipAmmoRatio)) : 1,
         armAmmoRatio: 0,
         aaAmmoRatio: 1,
-        ammoCount: 1,
-        health: 1,
+        ammoCount: tel ? Math.max(0, tel.ammoCount) : 1,
+        health: tel ? Math.max(0, Math.min(1, tel.health)) : 1,
         speed: context.redShip.velocity.length(),
-        radarSilent: false,
-        launcherReady: true,
+        radarSilent: tel ? tel.radarSilent : context.redShip.emissionState?.radarEmitting === false,
+        launcherReady: tel ? tel.launcherReady : true,
         weaponsHoldUntil: 0,
-        aiControl: "acommander",
+        aiControl: tel?.aiControl ?? "acommander",
         lockedRole: "none",
       });
     }
@@ -1470,6 +1481,10 @@ export class AirCombatSystem {
       const ksr = a.ammo.get("KSR-5") ?? 0;
       const arm = a.ammo.get("Kh-31P-C") ?? 0;
       const aa = (a.ammo.get("R-27R") ?? 0) + (a.ammo.get("R-73") ?? 0);
+      // A11: Divide by real initial loadout capacity instead of hardcoded 2/4.
+      const ksrMax = Math.max(1, a.initialAmmo?.["KSR-5"] ?? ksr);
+      const armMax = Math.max(1, a.initialAmmo?.["Kh-31P-C"] ?? arm);
+      const aaMax = Math.max(1, (a.initialAmmo?.["R-27R"] ?? 0) + (a.initialAmmo?.["R-73"] ?? 0) || aa);
       const isAew = a.definition.id === "TU-126";
       const isSead = a.definition.id === "MIG-29A-SEAD";
       const isStrike = a.definition.id === "TU-16K";
@@ -1483,16 +1498,17 @@ export class AirCombatSystem {
         velocity: [a.velocity.x, a.velocity.y, a.velocity.z],
         maxWeaponRange: isStrike ? 680 : isSead ? 520 : isEscort ? 320 : 0,
         missileSpeed: isStrike ? AIR_WEAPONS["KSR-5"].speed : isSead ? 14.2 : 12.0,
-        antiShipAmmoRatio: isStrike ? Math.min(1, ksr / 2) : 0,
-        armAmmoRatio: isSead ? Math.min(1, arm / 2) : 0,
-        aaAmmoRatio: isEscort ? Math.min(1, aa / 4) : 0,
+        antiShipAmmoRatio: isStrike ? Math.min(1, ksr / ksrMax) : 0,
+        armAmmoRatio: isSead ? Math.min(1, arm / armMax) : 0,
+        aaAmmoRatio: isEscort ? Math.min(1, aa / aaMax) : 0,
         ammoCount: ksr + arm + aa,
         health: Math.max(0, Math.min(1, (a.subsystemHealth.get("structure") ?? 100) / 100)),
         speed: a.velocity.length(),
         radarSilent: this.radarStandbyParticipants.has(a.id),
         launcherReady: a.hardpoints.some((hp) => hp.state === "ready"),
         weaponsHoldUntil: a.scenarioWeaponsHoldUntil ?? 0,
-        aiControl: "acommander",
+        // A01: Respect per-formation aiControl ("scripted" units are never overridden).
+        aiControl: a.aiControl ?? "acommander",
         lockedRole,
         formationId: a.formationId,
       });
@@ -1531,15 +1547,22 @@ export class AirCombatSystem {
       }
       for (const pTrack of a.passiveTracks.values()) {
         if (!blueTrackMap.has(pTrack.targetId)) {
+          // A03: Preserve real passive track classification, velocity, and signal strength.
+          const cls = pTrack.classification === "aircraft"
+            ? (pTrack.targetRole === "aew" ? "aew" : "aircraft")
+            : pTrack.classification === "ship"
+              ? "ship"
+              : "unknown";
+          const sig = pTrack.passive?.signalStrength ?? 0;
           blueTrackMap.set(pTrack.targetId, {
             trackId: pTrack.targetId,
             estimatedPosition: [pTrack.position.x, pTrack.position.y, pTrack.position.z],
-            estimatedVelocity: [0, 0, 0],
-            classification: "ship",
+            estimatedVelocity: [pTrack.velocity.x, pTrack.velocity.y, pTrack.velocity.z],
+            classification: cls,
             quality: pTrack.quality,
             uncertainty: pTrack.uncertainty,
-            esmStrength: 0.9,
-            observedSamDensity: 0.5,
+            esmStrength: Math.max(0, Math.min(1, sig)),
+            observedSamDensity: 0,
             ageSeconds: Math.max(0, time - pTrack.lastUpdate),
           });
         }
@@ -1549,7 +1572,12 @@ export class AirCombatSystem {
     const fleetDiag = this.sovietFleetCommand.diagnostics(time);
     const eraKey = this.sovietCommandEra ?? "ntu-1980s";
     const eraRank = eraKey === "early-cold-war" ? 0 : eraKey === "ocean-navy" ? 1 : eraKey === "ntu-1980s" ? 2 : 3;
-    const baseRel = eraKey === "early-cold-war" ? 0.62 : eraKey === "ocean-navy" ? 0.8 : eraKey === "ntu-1980s" ? 0.88 : 0.92;
+    const baseRel = eraKey === "early-cold-war" ? 0.08 : eraKey === "ocean-navy" ? 0.8 : eraKey === "ntu-1980s" ? 0.88 : 0.92;
+    // A02: Multiply commsReliability by live space-weather propagation snapshot.
+    const sw = this.currentSpaceWeather;
+    const swRel = sw ? Math.max(0.02, sw.vhfUhfReliability * 0.6 + sw.satelliteReliability * 0.4) : 1.0;
+    const swAtten = sw ? sw.intensity : 0;
+    const effRel = fleetDiag.enabled ? Math.min(0.98, baseRel * swRel) : 0.08;
     const nodeAlive = context.redShip ? context.redShip.alive : fleetDiag.nodeAlive;
     const redAliveNow = redAir.length + (context.redShip?.alive ? 1 : 0);
 
@@ -1559,18 +1587,22 @@ export class AirCombatSystem {
       context: {
         time,
         worldUnitsPerKm: this.worldUnitsPerKm ?? 10,
-        commsReliability: fleetDiag.enabled ? baseRel : 0.08,
-        commsDelaySeconds: Math.max(1.5, fleetDiag.meanDelay || 2.5),
+        commsReliability: effRel,
+        commsDelaySeconds: Math.max(1.5, (fleetDiag.meanDelay || 2.5) * (1 + swAtten * 1.4)),
         commandNodeAlive: nodeAlive,
-        commandNodeHealth: nodeAlive ? 1 : 0,
-        spaceWeatherAttenuation: 0,
+        commandNodeHealth: nodeAlive ? (context.redShipTelemetry?.health ?? 1) : 0,
+        spaceWeatherAttenuation: swAtten,
         eraIndex: eraRank,
         redForceRatio: Math.min(1, redAliveNow / Math.max(1, totalRedInit)),
         mode: this.acommander.getMode(),
-        exclusionZones: [],
-        weatherFronts: [],
+        exclusionZones: context.acommanderExclusionZones ?? [],
+        weatherFronts: context.acommanderWeatherFronts ?? [],
       },
     });
+  }
+
+  acommanderOrderFor(unitId: string, time = this.currentTime) {
+    return this.acommander.orderFor(unitId, time);
   }
 
   sovietC2Observation(time = this.currentTime): SovietC2Observation {
@@ -1686,6 +1718,11 @@ export class AirCombatSystem {
 
   private strikeCommandAllowsRelease(a: AirPlatformInstance, time: number) {
     if (time < a.scenarioWeaponsHoldUntil) return false;
+    // A04: Respect Acommander holdFire order across anti-ship & SEAD units (never override scripted units).
+    if (a.side === "red" && a.aiControl !== "scripted") {
+      const cmdOrder = this.acommander.orderFor(a.id, time);
+      if (cmdOrder?.holdFire) return false;
+    }
     if (a.scenarioLaunchZone && a.position.distanceTo(a.scenarioLaunchZone.center) > a.scenarioLaunchZone.radius)
       return false;
     if (a.scenarioStrikeWaveId)
@@ -2322,6 +2359,17 @@ export class AirCombatSystem {
           !hardpoint.targetId
         )
           continue;
+        // R18: Re-validate aircraft survival & strike-wave abort status immediately before weapon release.
+        const waveAborted = aircraft.scenarioStrikeWaveId
+          ? this.strikeWaveRuntime.isAborted(aircraft.scenarioStrikeWaveId)
+          : false;
+        if (!aircraft.alive || aircraft.state === "disabled" || aircraft.state === "departed-safe" || waveAborted) {
+          hardpoint.state = "ready";
+          hardpoint.releaseAt = Infinity;
+          hardpoint.targetId = null;
+          hardpoint.targetEmitterId = null;
+          continue;
+        }
         const weapon = AIR_WEAPONS[hardpoint.weaponId],
           model = hardpoint.mountedModel,
           worldPosition = model.getWorldPosition(new THREE.Vector3()),
@@ -2627,6 +2675,20 @@ export class AirCombatSystem {
     time = this.currentTime,
     respectFormationAssignment = false,
   ) {
+    // A04: For non-scripted Red aircraft, honor compatible Acommander targetTrackId orders first.
+    if (a.side === "red" && a.aiControl !== "scripted") {
+      const cmdOrder = this.acommander.orderFor(a.id, time);
+      if (cmdOrder?.targetTrackId) {
+        const direct = a.tracks.get(cmdOrder.targetTrackId) ?? a.passiveTracks.get(cmdOrder.targetTrackId);
+        if (direct) {
+          const isSurfaceMission = a.mission === "anti-ship" || a.mission === "sead";
+          const compatible = isSurfaceMission
+            ? direct.classification === "ship"
+            : direct.classification !== "ship";
+          if (compatible) return direct;
+        }
+      }
+    }
     const protectedEntity = a.protectedId
       ? this.targetById(a.protectedId, context)
       : undefined;
@@ -2710,17 +2772,27 @@ export class AirCombatSystem {
     if (a.scenarioStrikeWaveId && a.mission === "anti-ship") {
       const wave = this.strikeWaveRuntime.snapshot(a.scenarioStrikeWaveId);
       if (wave?.targetCandidates.length) {
-        const scenarioTargetId = wave.targetCandidates[a.formationIndex % wave.targetCandidates.length];
-        const preferredId = context.targetAliases?.[scenarioTargetId] ?? scenarioTargetId;
-        const preferredTrack = a.tracks.get(preferredId);
-        const assignedCount = this.missiles.filter((missile) =>
-          missile.alive && missile.definition.targets.includes("ship") &&
-          missile.targetId === preferredId).length +
+        // R17: Enforce maximumWeaponsPerTarget across ALL candidates instead of falling back to over-quota target.
+        const countAssigned = (targetId: string) =>
+          this.missiles.filter((missile) =>
+            missile.alive && missile.definition.targets.includes("ship") &&
+            missile.targetId === targetId).length +
           this.aircraft.reduce((count, aircraft) => count + aircraft.hardpoints.filter((hardpoint) =>
             (hardpoint.state === "reserved" || hardpoint.state === "releasing") &&
-            hardpoint.targetId === preferredId).length, 0);
-        if (preferredTrack && assignedCount < wave.maximumWeaponsPerTarget)
-          selected = preferredTrack;
+            hardpoint.targetId === targetId).length, 0);
+
+        const orderedCandidates = wave.targetCandidates.map((_, idx) =>
+          wave.targetCandidates[(a.formationIndex + idx) % wave.targetCandidates.length]);
+        let chosen: AirTrack | undefined;
+        for (const scenarioTargetId of orderedCandidates) {
+          const runtimeId = context.targetAliases?.[scenarioTargetId] ?? scenarioTargetId;
+          const track = a.tracks.get(runtimeId);
+          if (track && countAssigned(runtimeId) < wave.maximumWeaponsPerTarget) {
+            chosen = track;
+            break;
+          }
+        }
+        selected = chosen;
       }
     }
     return selected;
@@ -3104,9 +3176,13 @@ export class AirCombatSystem {
           launched = this.launch(a, target, selectedTrack, time);
         if (a.definition.id === "MIG-29A-SEAD" && launched) a.sovietSeadState = "launch";
       } else {
+        // A04: Steer SEAD toward Acommander approachPoint when no emitter lock yet.
+        const cmdOrder = a.side === "red" && a.aiControl !== "scripted" ? this.acommander.orderFor(a.id, time) : undefined;
         if (a.definition.id === "MIG-29A-SEAD") a.sovietSeadState = (assignment || gciCue) ? "gci-cued-search" : "ingress";
         a.state = "formation";
-        if (gciCue && a.definition.id === "MIG-29A-SEAD") {
+        if (cmdOrder?.approachPoint) {
+          a.desiredDirection.set(cmdOrder.approachPoint[0], cmdOrder.approachPoint[1], cmdOrder.approachPoint[2]).sub(a.position).normalize();
+        } else if (gciCue && a.definition.id === "MIG-29A-SEAD") {
           a.desiredDirection.copy(gciCue.areaCenter).sub(a.position).normalize();
         } else if (a.scenarioRoute.length) {
           const waypoint = a.scenarioRoute[Math.min(a.scenarioRouteIndex, a.scenarioRoute.length - 1)];
@@ -3241,6 +3317,10 @@ export class AirCombatSystem {
           }
           a.state = "formation";
           a.desiredDirection.copy(waypoint).sub(a.position).normalize();
+        } else if (a.side === "red" && a.aiControl !== "scripted" && this.acommander.orderFor(a.id, time)?.approachPoint) {
+          const ap = this.acommander.orderFor(a.id, time)!.approachPoint!;
+          a.state = "engaging";
+          a.desiredDirection.set(ap[0], ap[1], ap[2]).sub(a.position).normalize();
         } else if (salvoPlan && a.mission === "anti-ship") {
           a.state = "engaging";
           a.desiredDirection
@@ -3716,6 +3796,13 @@ export class AirCombatSystem {
         rearAspect,
         targetAltitude: target.position.y,
         flareSignal: decoy?.infraredSignature,
+        // R15: Pass rearAspectOnly, weatherAttenuation, and sunPenalty from missile definition/environment.
+        rearAspectOnly: missile.definition.rearAspectOnly,
+        weatherAttenuation: Math.max(
+          0,
+          Math.min(0.75, 1 - ((this.group.userData.context as AirScenarioContext | undefined)?.localWeatherAt?.(target.position).detectionProbabilityFactor ?? 1)),
+        ),
+        sunPenalty: missile.sunLocked ? 0 : 1,
       });
     } else if (missile.definition.guidance !== "infrared") {
       const ecm =
@@ -4236,6 +4323,15 @@ export class AirCombatSystem {
     if (disposition === "mission-kill") {
       a.alive = false;
       a.state = "disabled";
+      // R18: Cancel any pending hardpoint releases immediately on mission kill.
+      for (const hp of a.hardpoints) {
+        if (hp.state === "releasing" || hp.state === "reserved") {
+          hp.state = "ready";
+          hp.releaseAt = Infinity;
+          hp.targetId = null;
+          hp.targetEmitterId = null;
+        }
+      }
       this.emit(
         time,
         "kill",

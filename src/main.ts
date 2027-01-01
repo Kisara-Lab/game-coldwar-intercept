@@ -1560,6 +1560,8 @@ function damageFixedSensorFace(localBearing: number, amount: number) {
 }
 const missiles: Missile[] = [];
 let enemyPlatform: EnemyPlatformInstance | null = null;
+// S05: Registry of all compiled Red surface ships keyed by scenario entity ID.
+const enemyPlatformsById = new Map<string, EnemyPlatformInstance>();
 const refreshPlanarExclusions = () => {
   const excluded: THREE.Object3D[] = [...highQualityEnvironment.cloudObjects];
   if (defender?.userData?.epicDetail instanceof THREE.Object3D) excluded.push(defender.userData.epicDetail);
@@ -2281,7 +2283,6 @@ function launchInterceptor(
     interceptor.velocity.multiplyScalar(0.15);
     interceptor.age = 999;
     log(`FAILURE / ${misfire.detail}`);
-    aarEvents.push({ time: elapsed, category: "fire", text: `FAILURE / ${misfire.detail}` });
     return interceptor;
   }
   const launchRange =
@@ -2289,6 +2290,27 @@ function launchInterceptor(
   log(
     `${weapon} ${launcherLabel} LAUNCH / ${launchPoint} / ${launchRange.toFixed(1)} km / TRACK ${Math.round((track?.quality ?? 0) * 100)}% / ${doctrine}`,
   );
+  // R13: Emit unified weapon-launch facts for ship-launched SAMs as well as air launches.
+  const launchSide = launchShip?.side === "red" ? "red" : "blue";
+  const launchPlatformId = launchShip?.id ?? fleetIntegration?.flagshipId ?? activeShip.hullNumber;
+  activeObjectiveRuntime?.recordLaunch({
+    time: elapsed,
+    side: launchSide,
+    platformId: launchPlatformId,
+    weaponId: weapon,
+    targetTrackId: launchLocalTrackId ?? String(target.id),
+  });
+  observeScenarioGuidance({
+    type: "weapon-launch",
+    side: launchSide,
+    platformId: launchPlatformId,
+    launchId: `sam-${launchPlatformId}-${elapsed.toFixed(2)}-${target.id}`,
+    weaponId: weapon,
+    launcherId: launcherLabel,
+    targetTrackId: launchLocalTrackId ?? String(target.id),
+    releaseSource: "ship-launcher",
+    physicalRelease: true,
+  });
   return interceptor;
 }
 function changeAmmo(weapon: WeaponType, amount: number) {
@@ -3411,7 +3433,7 @@ function rebuildFleetIntegration() {
     cecRuntime.reset();
     cecRuntime.network.config.enabled = true;
     for (const ship of fleetIntegration.force.ships.values()) cecRuntime.register({
-      id: ship.id, side: "blue", position: ship.position, cecCapable: ship.id === fleetIntegration!.flagshipId || /cg-57/i.test(ship.id) || /cg-57/i.test(ship.definition.id),
+      id: ship.id, side: "blue", position: ship.position, cecCapable: ship.id === fleetIntegration!.flagshipId || ship.definition.id === "ticonderoga" || /cg-57/i.test(ship.definition.hullNumber ?? ""),
       alive: ship.alive, receiveEnabled: ship.alive, transmitEnabled: ship.alive, timeSyncQuality: 1,
     });
   }
@@ -3421,6 +3443,12 @@ function rebuildFleetIntegration() {
   fleetIntegration.setCountermeasuresEnabled(srbocEnabled);
   fleetIntegration.setCiwsEnabled(ciwsEnabled);
   telemetryBridge.flush(performance.now(), true);
+}
+let scenarioBlueShipTrackObserved = false;
+let scenarioBlueMissileTrackObserved = false;
+function resetScenarioTrackObservedFlags() {
+  scenarioBlueShipTrackObserved = false;
+  scenarioBlueMissileTrackObserved = false;
 }
 let aarSnapshots: AarSnapshot[] = [],
   aarEvents: AarEvent[] = [],
@@ -4217,6 +4245,34 @@ const airScenarioContext = createAirScenarioContext(() => {
     0,
     -Math.sin(defender.rotation.y) * shipSpeedKnots * 0.005144,
   );
+  const redShipTel = enemyPlatform
+    ? (() => {
+        const totalSlots = Math.max(1, enemyPlatform!.hardpointState.size);
+        const readySlots = [...enemyPlatform!.hardpointState.values()].filter((s) => s === "ready").length;
+        const redDef = activeScenarioSession?.surfacePlatform();
+        const redDocForce = redDef ? activeScenarioDocument?.forces.find((f) => f.id === redDef.id) : undefined;
+        return {
+          health: Math.max(0, Math.min(1, enemyPlatform!.hullIntegrity / 100)),
+          antiShipAmmoRatio: readySlots / totalSlots,
+          ammoCount: readySlots,
+          launcherReady: readySlots > 0 && !enemyPlatform!.destroyed,
+          radarSilent: !opforRadarEnabled,
+          aiControl: redDocForce?.aiControl ?? "acommander",
+        };
+      })()
+    : null;
+  const acommanderExclusionZones = (activeScenarioDocument?.zones ?? [])
+    .filter((z) => z.kind === "exclusion")
+    .map((z) => ({ id: z.id, center: z.center, radius: z.radius, kind: "exclusion" as const }));
+  const acommanderWeatherFronts = (activeScenarioDocument?.zones ?? [])
+    .filter((z) => z.kind === "weather-front")
+    .map((z) => ({
+      id: z.id,
+      center: z.center,
+      radius: z.radius,
+      kind: "weather-front" as const,
+      radarAttenuation: z.weather?.radarAttenuation ?? 0.45,
+    }));
   const redShip: TargetableEntity | null = enemyPlatform
     ? createShipTarget({
         id: "red-surface-ship",
@@ -4281,6 +4337,9 @@ const airScenarioContext = createAirScenarioContext(() => {
             : []))
       : undefined,
     redShip,
+    redShipTelemetry: redShipTel,
+    acommanderExclusionZones,
+    acommanderWeatherFronts,
     datalinkEra: datalinkEraInput.value as DatalinkEra,
     datalinkEnabled: link16Input.checked,
     link16Enabled: link16Input.checked,
@@ -5389,10 +5448,11 @@ function applyScenarioToSandbox(compiled: CompiledScenario | null) {
   }
   const initialWave = compiled.threatWaves[0];
   if (initialWave) {
-    platformSelect.value = initialWave.source === "in-flight" ? "AIRBORNE" : platformSelect.value;
-    // Rebuild options after changing source: a scenario can also contain a red
-    // surface ship whose physical slots do not accept the in-flight wave type.
-    syncPlatformThreatOptions();
+    // S01: Keep the red surface combatant selected when one exists; in-flight waves spawn via scheduler.
+    if (!redPlatform) {
+      platformSelect.value = initialWave.source === "in-flight" ? "AIRBORNE" : platformSelect.value;
+      syncPlatformThreatOptions();
+    }
     (sandbox.querySelector("#sbType") as HTMLSelectElement).value = initialWave.threatId;
     setNumberInput("#sbCount", initialWave.deferred ? 0 : initialWave.count);
     setNumberInput("#sbInterval", initialWave.intervalSeconds);
@@ -5400,6 +5460,11 @@ function applyScenarioToSandbox(compiled: CompiledScenario | null) {
     setNumberInput("#sbX", initialWave.origin.x);
     setNumberInput("#sbZ", initialWave.origin.z);
     setNumberInput("#sbSpread", initialWave.spread);
+  } else if (!redPlatform) {
+    // S04: Zero threat waves and no red ship -> reset sandbox count to 0 instead of inheriting stale value.
+    platformSelect.value = "AIRBORNE";
+    syncPlatformThreatOptions();
+    setNumberInput("#sbCount", 0);
   }
   fleetModeEnabled = Boolean(blueForce);
   fleetScenarioInput.checked = fleetModeEnabled;
@@ -5420,7 +5485,10 @@ function compileSelectedScenario(document: ScenarioDocument) {
   });
 }
 
+const userScenarioDocuments = new Map<string, ScenarioDocument>();
+
 function selectUserScenario(scenarioDocument: ScenarioDocument) {
+  userScenarioDocuments.set(scenarioDocument.id, scenarioDocument);
   let option = [...scenarioInput.options].find((candidate) => candidate.value === scenarioDocument.id);
   if (!option) {
     option = document.createElement("option");
@@ -5435,6 +5503,12 @@ function selectUserScenario(scenarioDocument: ScenarioDocument) {
 scenarioInput.addEventListener("change", () => {
   if (scenarioInput.value === "sandbox-custom") {
     applyScenarioToSandbox(null);
+    return;
+  }
+  // S09: Resolve user-created/imported/copied scenarios before falling back to built-ins.
+  const userDoc = userScenarioDocuments.get(scenarioInput.value);
+  if (userDoc) {
+    applyScenarioToSandbox(compileSelectedScenario(userDoc));
     return;
   }
   applyScenarioToSandbox(compileSelectedScenario(getBuiltInScenario(scenarioInput.value)));
@@ -5602,6 +5676,7 @@ function initializeActiveScenarioSystems() {
   lastWeatherZoneSignatures.clear();
   highQualityEnvironment.setWeatherFronts([]);
   scenarioBlueAirTrackObserved = false;
+  resetScenarioTrackObservedFlags();
   activeScenarioSession?.reset();
   scenarioEndHandled = false;
   nextScenarioSystemsUpdate = 0;
@@ -5648,11 +5723,22 @@ function initializeActiveScenarioSystems() {
       if (!activeScenarioDocument) return;
       const regenerated = structuredClone(activeScenarioDocument) as ScenarioDocument;
       (regenerated.simulation as { seed:number }).seed = seed;
-      applyScenarioToSandbox(compileSelectedScenario(regenerated));
+      const compiled = compileSelectedScenario(regenerated);
+      applyScenarioToSandbox(compiled);
+      // S02: Redeploy live air combat formations from the regenerated seed so entities match compiled briefing.
+      if (airCombat.enabled) {
+        const ctx = airScenarioContext();
+        airCombat.reset(ctx.blueShip, ctx.redShip, compiled.airSpawns);
+      }
       initializeActiveScenarioSystems();
     },
     onModalLockChange: (locked) => {
       scenarioBriefingLocked = locked;
+      if (!locked) {
+        // S08: Reset clock anchor when leaving briefing modal so no negative accumulator backlog happens.
+        last = performance.now();
+        simAccumulator = 0;
+      }
       activeGuidanceRuntime?.setPaused(locked || !running);
       refreshScenarioGuidanceUi();
     },
@@ -5675,6 +5761,8 @@ function scenarioTargetAlive(targetId: string) {
   if (targetId === fleetIntegration?.flagshipId) return hullIntegrity > 0;
   const fleetShip = fleetIntegration?.force.ships.get(targetId);
   if (fleetShip) return fleetShip.alive;
+  const redShipInstance = enemyPlatformsById.get(targetId);
+  if (redShipInstance) return !redShipInstance.destroyed && redShipInstance.hullIntegrity > 0;
   if (activeScenarioSession?.surfacePlatform(targetId))
     return Boolean(enemyPlatform && enemyPlatform.hullIntegrity > 0);
   const formation = airCombat.aircraft.filter((aircraft) => aircraft.formationId === targetId);
@@ -5701,11 +5789,23 @@ const TRIGGER_WEATHER_PROFILES: Readonly<Record<string, { intensity: number; hf:
 
 function spawnScenarioThreatWave(wave: CompiledScenario["threatWaves"][number], baseTime: number): number {
   if (spawnedScenarioWaveIds.has(wave.id)) return 0;
+  // S05: Incoming threat waves only launch for red side unless player-launched system exists.
+  if (wave.side !== "red") {
+    log(`SCENARIO WAVE SKIPPED / ${wave.id} / NON-RED SIDE (${wave.side}) NOT SUPPORTED AS INCOMING THREAT`);
+    spawnedScenarioWaveIds.add(wave.id);
+    return 0;
+  }
   spawnedScenarioWaveIds.add(wave.id);
   const kind = wave.threatId as EnemyType;
   let launched = 0;
-  if (wave.source === "surface-platform" && enemyPlatform) {
-    const reservations = reservePlatformLaunches(enemyPlatform, kind, wave.count, baseTime, Math.max(0.2, wave.intervalSeconds));
+  if (wave.source === "surface-platform") {
+    const targetShip = (wave.sourcePlatformId ? enemyPlatformsById.get(wave.sourcePlatformId) : undefined)
+      ?? enemyPlatform;
+    if (!targetShip || (wave.sourcePlatformId && !enemyPlatformsById.has(wave.sourcePlatformId) && !activeScenarioSession?.surfacePlatform(wave.sourcePlatformId))) {
+      log(`SCENARIO WAVE REJECTED / ${wave.id} / MISSING LAUNCH PLATFORM ${wave.sourcePlatformId ?? "UNKNOWN"}`);
+      return 0;
+    }
+    const reservations = reservePlatformLaunches(targetShip, kind, wave.count, baseTime, Math.max(0.2, wave.intervalSeconds));
     for (const reservation of reservations) {
       addMissile(reservationOrigin(reservation), kind, reservation.launchAt, reservation);
       launched++;
@@ -5720,9 +5820,9 @@ function spawnScenarioThreatWave(wave: CompiledScenario["threatWaves"][number], 
       launched++;
     }
   }
+  // R08: log() already pushes to aarEvents — do not push a duplicate copy.
   const msg = `SCENARIO WAVE SPAWNED / ${wave.id} / ${launched} x ${wave.threatId} / T+${baseTime.toFixed(1)}s`;
   log(msg);
-  aarEvents.push({ time: elapsed, category: "system", text: msg });
   return launched;
 }
 
@@ -5781,11 +5881,17 @@ function executeScenarioCommandMessage(message: ScenarioDocument["commandMessage
     const changed = fleetIntegration?.reassessCommand(elapsed) ?? false;
     return { outcome:"acted" as const, reason:changed ? "defense-sector-recalculated" : "defense-sector-confirmed" };
   }
-  const recipient = message.recipientIds[0];
-  const result = airCombat.applyScenarioCommand(recipient, message.action, elapsed);
-  return result.acted
-    ? { outcome:"acted" as const, reason:result.reason }
-    : { outcome:result.reason === "insufficient-track-quality" ? "insufficient-quality" as const : "rejected" as const, reason:result.reason };
+  // R06: Dispatch scenario command to ALL recipients, not only recipientIds[0].
+  let actedAny = false;
+  let lastReason = "no-recipients";
+  for (const recipient of message.recipientIds) {
+    const result = airCombat.applyScenarioCommand(recipient, message.action, elapsed);
+    if (result.acted) actedAny = true;
+    lastReason = result.reason;
+  }
+  return actedAny
+    ? { outcome:"acted" as const, reason:lastReason }
+    : { outcome:lastReason === "insufficient-track-quality" ? "insufficient-quality" as const : "rejected" as const, reason:lastReason };
 }
 
 function updateActiveScenarioSystems() {
@@ -5799,6 +5905,22 @@ function updateActiveScenarioSystems() {
       for (const [id, ship] of fleetIntegration.force.ships.entries()) {
         if (ship.alive) unitPositions.set(id, [ship.position.x, ship.position.y, ship.position.z]);
       }
+    }
+    // R03/S05: Include ALL Red surface ships in trigger unitPositions so unit-in-zone matches every red ship.
+    for (const [redId, redInst] of enemyPlatformsById.entries()) {
+      if (!redInst.destroyed) {
+        unitPositions.set(redId, [redInst.model.position.x, redInst.model.position.y, redInst.model.position.z]);
+      }
+    }
+    if (enemyPlatform && !enemyPlatform.destroyed) {
+      const redMeta = activeScenarioSession?.surfacePlatform();
+      const redPos: readonly [number, number, number] = [
+        enemyPlatform.model.position.x,
+        enemyPlatform.model.position.y,
+        enemyPlatform.model.position.z,
+      ];
+      if (redMeta && !unitPositions.has(redMeta.id)) unitPositions.set(redMeta.id, redPos);
+      if (!unitPositions.has(enemyPlatform.definition.id)) unitPositions.set(enemyPlatform.definition.id, redPos);
     }
     for (const aircraft of airCombat.aircraft) {
       if (aircraft.alive && !unitPositions.has(aircraft.formationId)) {
@@ -5823,7 +5945,9 @@ function updateActiveScenarioSystems() {
       const act = dispatch.action;
       if (act.type === "objective-state") {
         if (activeScenarioDocument.objectives.some((o) => o.id === act.objectiveId)) {
+          // R01: Sync manual override to BOTH ScenarioRuntime and ScenarioObjectiveRuntime.
           activeScenarioRuntime.setObjective(act.objectiveId, act.state);
+          activeObjectiveRuntime?.setState(act.objectiveId, act.state);
           observeScenarioGuidance({ type: "objective-state", objectiveId: act.objectiveId, state: act.state });
         }
         const text = `TRIGGER [${dispatch.triggerId}] / OBJECTIVE ${act.objectiveId} -> ${act.state.toUpperCase()}`;
@@ -5856,14 +5980,23 @@ function updateActiveScenarioSystems() {
           }
         }
         if (act.radarState !== undefined) {
+          // R04: Update real radar/EMCON state on the targeted entity without calling setShipLostComms.
+          const active = act.radarState === "active";
           if (force?.kind === "ship") {
-            if (act.unitId === fleetIntegration?.flagshipId) {
-              searchWidth = act.radarState === "silent" ? 0 : 360;
-              searchButton.textContent = act.radarState === "silent" ? "SEARCH: SILENT" : "SEARCH: 360 DEG";
+            if (force.side === "red") {
+              opforRadarEnabled = active;
+            } else if (act.unitId === fleetIntegration?.flagshipId) {
+              radarEnabled = active;
+              searchWidth = active ? 360 : 0;
+              searchButton.textContent = active ? "SEARCH: 360 DEG" : "SEARCH: SILENT";
             }
-            fleetIntegration?.setShipLostComms(act.unitId, act.radarState === "active", act.radarState === "silent" ? "emcon-silent" : undefined, elapsed);
+            fleetIntegration?.setShipEmconMode(act.unitId, active ? "active" : "passive-only", elapsed);
           } else if (force?.kind === "air-formation") {
-            airCombat.setFormationLostComms(act.unitId, act.radarState === "silent" ? "hold" : null, elapsed);
+            for (const ac of airCombat.aircraft) {
+              if (ac.formationId === act.unitId) {
+                airCombat.setEmconMode(ac.id, active ? "active" : "passive-only", elapsed);
+              }
+            }
           }
         }
         const text = `TRIGGER [${dispatch.triggerId}] / UNIT STATE ${act.unitId}${act.radarState ? ` RADAR=${act.radarState}` : ""}${act.ecmEnabled !== undefined ? ` ECM=${act.ecmEnabled}` : ""}`;
@@ -5883,27 +6016,25 @@ function updateActiveScenarioSystems() {
         const text = `TRIGGER [${dispatch.triggerId}] / COMMS WINDOW ${act.strength} FOR ${act.durationSeconds}s`;
         log(text);
       } else if (act.type === "command-message") {
+        // R06: Respect message createdAt/deliverAt/expiresAt timing window instead of bypassing queue.
         const msgDef = activeScenarioDocument.commandMessages?.find((m) => m.id === act.commandMessageId);
-        const result = msgDef ? executeScenarioCommandMessage(msgDef) : { outcome: "rejected" as const, reason: "message-not-found" };
-        const text = `TRIGGER [${dispatch.triggerId}] / COMMAND MESSAGE ${act.commandMessageId} / ${result.outcome.toUpperCase()} / ${result.reason}`;
-        log(text);
+        if (!msgDef) {
+          log(`TRIGGER [${dispatch.triggerId}] / COMMAND MESSAGE ${act.commandMessageId} / REJECTED / message-not-found`);
+        } else if (elapsed < msgDef.createdAt) {
+          log(`TRIGGER [${dispatch.triggerId}] / COMMAND MESSAGE ${act.commandMessageId} / DEFERRED UNTIL T+${msgDef.createdAt.toFixed(1)}s`);
+        } else if (elapsed < msgDef.deliverAt) {
+          log(`TRIGGER [${dispatch.triggerId}] / COMMAND MESSAGE ${act.commandMessageId} / QUEUED FOR T+${msgDef.deliverAt.toFixed(1)}s`);
+        } else {
+          const text = `TRIGGER [${dispatch.triggerId}] / COMMAND MESSAGE ${act.commandMessageId} / HANDLED BY DELIVERY QUEUE`;
+          log(text);
+        }
       } else if (act.type === "flag") {
         const text = `TRIGGER [${dispatch.triggerId}] / FLAG ${act.flag} ${act.op.toUpperCase()}${act.value !== undefined ? ` ${act.value}` : ""}`;
         log(text);
       }
     }
   }
-  const commandUpdates = activeCommandMessageRuntime?.update(elapsed, (message) => {
-    if (message.action === "reassess-defense") {
-      const changed = fleetIntegration?.reassessCommand(elapsed) ?? false;
-      return { outcome:"acted" as const, reason:changed ? "defense-sector-recalculated" : "defense-sector-confirmed" };
-    }
-    const recipient = message.recipientIds[0];
-    const result = airCombat.applyScenarioCommand(recipient, message.action, elapsed);
-    return result.acted
-      ? { outcome:"acted" as const, reason:result.reason }
-      : { outcome:result.reason === "insufficient-track-quality" ? "insufficient-quality" as const : "rejected" as const, reason:result.reason };
-  });
+  const commandUpdates = activeCommandMessageRuntime?.update(elapsed, executeScenarioCommandMessage);
   for (const message of commandUpdates?.queued ?? []) {
     const text = `COMMAND MESSAGE QUEUED / ${message.id} / ${message.senderId} -> ${message.recipientIds.join(",")}`;
     scenarioCommandAudit.push(`${elapsed.toFixed(1)}:${text}`);
@@ -5914,10 +6045,12 @@ function updateActiveScenarioSystems() {
     scenarioCommandAudit.push(`${elapsed.toFixed(1)}:${text}`);
     log(text);
   }
+  // R02: Evaluate objectives against the effective live space-weather phase (including trigger overrides).
+  const effectivePhase = activeSpaceWeatherSnapshot?.phase ?? activeScenarioRuntime.snapshot().phase;
   const objectiveTransitions = activeObjectiveRuntime?.evaluate({
     time: elapsed,
     ended: activeScenarioRuntime.snapshot().ended,
-    phase: activeScenarioRuntime.snapshot().phase,
+    phase: effectivePhase,
     entityAlive: scenarioTargetAlive,
   }) ?? [];
   for (const transition of objectiveTransitions) {
@@ -5949,10 +6082,32 @@ function updateActiveScenarioSystems() {
   }
   const failureEvents = failureRuntime.update(elapsed, activeScenarioDocument.forces.map((f) => f.id));
   for (const fe of failureEvents) {
+    // R08: log() already appends to aarEvents — remove duplicate push.
     log(`FAILURE / ${fe.detail}`);
-    aarEvents.push({ time: elapsed, category: "system", text: `FAILURE / ${fe.detail}` });
+    // R09: Route radar-dropout, ecm-degrade, and propulsion-degrade to real ship subsystems.
+    const isFlagship = fe.entityId === fleetIntegration?.flagshipId || fe.entityId === activeShip.id || fe.entityId === activeShip.hullNumber;
     if (fe.kind === "radar-dropout") {
-      fleetIntegration?.setShipLostComms(fe.entityId, fe.recovered, fe.recovered ? undefined : "emcon-silent", elapsed);
+      if (isFlagship) {
+        radarEnabled = fe.recovered;
+      }
+      fleetIntegration?.setShipEmconMode(fe.entityId, fe.recovered ? "active" : "passive-only", elapsed);
+    } else if (fe.kind === "ecm-degrade") {
+      if (isFlagship) {
+        shipEcmEnabled = fe.recovered;
+        shipEcmButton.textContent = `SHIP ECM: ${shipEcmEnabled ? "AUTO" : "HOLD"}`;
+      }
+      const ecmSys = subsystemList.find((s) => s.id === "ecm");
+      if (ecmSys && isFlagship) ecmSys.health = fe.recovered ? 100 : Math.min(ecmSys.health, 30);
+      fleetIntegration?.setElectronicWarfareEnabled(shipEcmEnabled);
+    } else if (fe.kind === "propulsion-degrade") {
+      if (isFlagship) {
+        const propSys = subsystemList.find((s) => s.id === "propulsion");
+        if (propSys) propSys.health = fe.recovered ? 100 : Math.min(propSys.health, 35);
+      }
+      const fShip = fleetIntegration?.force.ships.get(fe.entityId);
+      if (fShip) {
+        fShip.subsystemHealth.set("propulsion", fe.recovered ? 100 : Math.min(fShip.subsystemHealth.get("propulsion") ?? 100, 35));
+      }
     }
   }
   activeSpaceWeatherSnapshot = applyTriggerWeatherOverrides(activeSpaceWeather?.snapshotAt(elapsed) ?? null, elapsed);
@@ -5975,7 +6130,11 @@ function updateActiveScenarioSystems() {
     const networkState = linkQuality < .2 ? "disconnected" : linkQuality < .58 ? "degraded" : weather.phase === "recovery" ? "recovering" : "online";
     if (networkState !== lastGuidanceNetworkState) {
       lastGuidanceNetworkState = networkState;
-      if (networkState !== "online") observeScenarioGuidance({ type:"network-state", side:"blue", state:networkState });
+      if (networkState !== "online") {
+        // R14: Report network-state transitions for both Blue and Red sides.
+        observeScenarioGuidance({ type:"network-state", side:"blue", state:networkState });
+        observeScenarioGuidance({ type:"network-state", side:"red", state:networkState });
+      }
     }
     const spatialStates: string[] = [];
     const localWeatherStates: string[] = [];
@@ -6179,10 +6338,17 @@ async function startExercise() {
   if (enemyPlatform) {
     enemyPlatformDamageController?.dispose();
     enemyPlatformDamageController = null;
+  }
+  for (const inst of enemyPlatformsById.values()) {
+    scene.remove(inst.model);
+    disposeEnemyPlatform(inst);
+  }
+  if (enemyPlatform && ![...enemyPlatformsById.values()].includes(enemyPlatform)) {
     scene.remove(enemyPlatform.model);
     disposeEnemyPlatform(enemyPlatform);
-    enemyPlatform = null;
   }
+  enemyPlatformsById.clear();
+  enemyPlatform = null;
   platformFirePlan = null;
   interceptors.forEach((i) => retireInterceptor(i));
   interceptors.length = 0;
@@ -6378,6 +6544,13 @@ async function startExercise() {
     count = 1;
     selectedTargetId = 1;
     log("P-95 HAILSTORM DEMO / SAM HOLD / CIWS ACTIVE");
+  } else if (activeCompiledScenario && platformSelection === "AIRBORNE") {
+    // S03/S04: Route ALL scenario threat waves (including wave[0]) through the unified scheduler!
+    autoFire = activeScenarioDocument ? activeScenarioDocument.simulation.autoFire : DEFAULT_SURFACE_CONFIG.autoFire;
+    ciwsEnabled = true;
+    autoButton.textContent = `AUTO FIRE: ${autoFire ? "ON" : "OFF"}`;
+    ciwsButton.textContent = "CIWS: AUTO";
+    count = 0;
   } else if (platformSelection === "AIRBORNE") {
     autoFire = activeScenarioDocument ? activeScenarioDocument.simulation.autoFire : DEFAULT_SURFACE_CONFIG.autoFire;
     ciwsEnabled = true;
@@ -6401,18 +6574,34 @@ async function startExercise() {
     autoButton.textContent = `AUTO FIRE: ${autoFire ? "ON" : "OFF"}`;
     ciwsButton.textContent = "CIWS: AUTO";
     const definition = getEnemyPlatformDefinition(platformSelection);
-    const heading = activeScenarioSession?.surfacePlatform()?.heading ?? Math.atan2(
-      -(defender.position.z - cz),
-      defender.position.x - cx,
-    );
-    enemyPlatform = instantiateEnemyPlatform(
-      definition,
-      new THREE.Vector3(cx, 0, cz),
-      heading,
-    );
-    applyShipShadowFlags(enemyPlatform.model);
-    scene.add(enemyPlatform.model);
-    refreshPlanarExclusions();
+    const compiledRedShips = activeCompiledScenario?.surfacePlatformSpawns ?? [];
+    if (compiledRedShips.length > 0) {
+      // S05: Instantiate every compiled Red surface combatant independently keyed by scenario entity ID.
+      for (let rsIdx = 0; rsIdx < compiledRedShips.length; rsIdx++) {
+        const rs = compiledRedShips[rsIdx];
+        const rsDef = getEnemyPlatformDefinition(rs.platformId as EnemyPlatformType);
+        const inst = instantiateEnemyPlatform(rsDef, rs.position.clone(), rs.heading);
+        applyShipShadowFlags(inst.model);
+        scene.add(inst.model);
+        applyPlatformScenarioHealth(inst);
+        enemyPlatformsById.set(rs.id, inst);
+        if (rsIdx === 0) enemyPlatform = inst;
+      }
+      refreshPlanarExclusions();
+    } else {
+      const heading = activeScenarioSession?.surfacePlatform()?.heading ?? Math.atan2(
+        -(defender.position.z - cz),
+        defender.position.x - cx,
+      );
+      enemyPlatform = instantiateEnemyPlatform(
+        definition,
+        new THREE.Vector3(cx, 0, cz),
+        heading,
+      );
+      applyShipShadowFlags(enemyPlatform.model);
+      scene.add(enemyPlatform.model);
+      refreshPlanarExclusions();
+    }
     enemyPlatformDamageController?.dispose();
     enemyPlatformDamageController = attachShipDamageController(enemyPlatform.model, {
       scene,
@@ -6567,7 +6756,8 @@ async function startExercise() {
   setLobbyActive(false);
   initializeActiveScenarioSystems();
   if (activeCompiledScenario) {
-    for (let i = 1; i < activeCompiledScenario.threatWaves.length; i++) {
+    // S03/S05: Schedule ALL threat waves uniformly starting at index 0 (respecting deferred flag & source).
+    for (let i = 0; i < activeCompiledScenario.threatWaves.length; i++) {
       const wave = activeCompiledScenario.threatWaves[i];
       if (!wave.deferred) {
         spawnScenarioThreatWave(wave, wave.firstLaunchAt);
@@ -6580,8 +6770,10 @@ async function startExercise() {
   if (activeScenarioDocument && Number.isFinite(validationScenarioOffset) && validationScenarioOffset >= 0
       && validationScenarioOffset < activeScenarioDocument.simulation.durationSeconds)
     elapsed = validationScenarioOffset;
+  // S07/S08: Reset clock anchor and NEVER override briefing lock into running=true.
   last = performance.now();
-  running = true;
+  simAccumulator = 0;
+  running = !scenarioBriefingLocked;
   log(
     `SANDBOX START / ${activeShip.hullNumber} / ${count} x ${kind} INITIAL${platformFirePlan ? ` / AUTH ${platformFirePlan.authorizedWeapons}` : ""} / ${interval}s INTERVAL / ${platformSelection}`,
   );
@@ -7061,7 +7253,16 @@ function renderAarFrame(index: number) {
   eventButtons.forEach((button, eventIndex) =>
     button.classList.toggle("current", eventIndex === active),
   );
-  if (active >= 0) eventButtons[active]?.scrollIntoView({ block: "nearest" });
+  if (active >= 0) {
+    let matchedIdx = -1;
+    for (let i = 0; i < eventButtons.length; i++) {
+      if (Number(eventButtons[i].dataset.index) === active) {
+        matchedIdx = i;
+        break;
+      }
+    }
+    if (matchedIdx >= 0) eventButtons[matchedIdx]?.scrollIntoView({ block: "nearest" });
+  }
 }
 function showAar(outcome: string, score: number) {
   activeAarPrecomputed = precomputeAarReplayData(aarSnapshots as never);
@@ -7092,22 +7293,59 @@ function showAar(outcome: string, score: number) {
     renderAarFrame(snapshotIndex);
   };
   const eventList = resultPanel.querySelector("#aarEvents")!;
-  aarEvents.forEach((event, eventIndex) => {
-    const button = document.createElement("button");
-    button.className = `aar-event ${event.category}`;
-    button.innerHTML = `<time>${aarTime(event.time)}</time><span></span>`;
-    (button.querySelector("span") as HTMLElement).textContent = event.text;
-    button.onclick = () => jumpToTime(event.time);
-    button.dataset.index = String(eventIndex);
-    button.dataset.category = event.category;
-    button.dataset.text = event.text.toLowerCase();
-    button.dataset.sovietC2 = String(
-      /SOVIET C2|SOVIET GCI|SOVIET STRATEGIC|SOVIET FLEET|SOVIET SALVO|GCI COMMAND|TARGET AREA RECEIVED|FLEET STRIKE ORDER|SALVO ASSIGNMENT/.test(
-        event.text,
-      ),
-    );
-    eventList.appendChild(button);
-  });
+  // A08/A12: Pre-index events & render a capped window (max 200 DOM nodes) so 30k+ events stay instant.
+  const indexedEvents = aarEvents.map((event, eventIndex) => ({
+    index: eventIndex,
+    time: event.time,
+    category: event.category,
+    text: event.text,
+    lower: event.text.toLowerCase(),
+    isSovietC2: /SOVIET C2|SOVIET GCI|SOVIET STRATEGIC|SOVIET FLEET|SOVIET SALVO|GCI COMMAND|TARGET AREA RECEIVED|FLEET STRIKE ORDER|SALVO ASSIGNMENT|ACOMMANDER/.test(
+      event.text,
+    ),
+  }));
+  const AAR_WINDOW_MAX = 200;
+  let filteredEvents = indexedEvents;
+  let activeCategoryFilter = "all";
+  let lastWindowStart = -1;
+  const renderEventWindow = (centerIdx = -1) => {
+    const total = filteredEvents.length;
+    const half = Math.floor(AAR_WINDOW_MAX / 2);
+    const start = total <= AAR_WINDOW_MAX
+      ? 0
+      : Math.max(0, Math.min(total - AAR_WINDOW_MAX, (centerIdx >= 0 ? centerIdx : 0) - half));
+    const end = Math.min(total, start + AAR_WINDOW_MAX);
+    if (start === lastWindowStart && eventList.childElementCount === end - start) {
+      if (centerIdx >= 0) {
+        eventList.querySelectorAll<HTMLElement>(".aar-event").forEach((el) => {
+          el.classList.toggle("current", Number(el.dataset.index) === filteredEvents[centerIdx]?.index);
+        });
+      }
+      return;
+    }
+    lastWindowStart = start;
+    const frag = document.createDocumentFragment();
+    for (let i = start; i < end; i++) {
+      const ev = filteredEvents[i];
+      const button = document.createElement("button");
+      button.className = `aar-event ${ev.category}${i === centerIdx ? " current" : ""}`;
+      button.innerHTML = `<time>${aarTime(ev.time)}</time><span></span>`;
+      (button.querySelector("span") as HTMLElement).textContent = ev.text;
+      button.onclick = () => jumpToTime(ev.time);
+      button.dataset.index = String(ev.index);
+      button.dataset.category = ev.category;
+      button.dataset.sovietC2 = String(ev.isSovietC2);
+      frag.appendChild(button);
+    }
+    if (total > AAR_WINDOW_MAX) {
+      const note = document.createElement("div");
+      note.className = "aar-event-window-note";
+      note.textContent = `Showing ${start + 1}–${end} of ${total} events (use search/filter to narrow)`;
+      frag.appendChild(note);
+    }
+    eventList.replaceChildren(frag);
+  };
+  renderEventWindow(0);
   const bdaList = resultPanel.querySelector("#aarBdaList")!;
   if (bdaEntries.length === 0) {
     const empty = document.createElement("div");
@@ -7130,23 +7368,18 @@ function showAar(outcome: string, score: number) {
     }
   }
   const searchInput = resultPanel.querySelector("#aarEventSearch") as HTMLInputElement;
-  let activeCategoryFilter = "all";
   const applyEventFilters = () => {
     const q = searchInput.value.trim().toLowerCase();
-    resultPanel.querySelectorAll<HTMLElement>(".aar-event").forEach((event) => {
-      const network = event.dataset.category === "network";
-      const sovietC2 = event.dataset.sovietC2 === "true";
-      const catHidden =
-        activeCategoryFilter === "network"
-          ? !network
-          : activeCategoryFilter === "combat"
-            ? network
-            : activeCategoryFilter === "soviet-c2"
-              ? !sovietC2
-              : false;
-      const searchHidden = q.length > 0 && !(event.dataset.text ?? "").includes(q);
-      event.hidden = catHidden || searchHidden;
+    filteredEvents = indexedEvents.filter((ev) => {
+      const network = ev.category === "network";
+      if (activeCategoryFilter === "network" && !network) return false;
+      if (activeCategoryFilter === "combat" && network) return false;
+      if (activeCategoryFilter === "soviet-c2" && !ev.isSovietC2) return false;
+      if (q.length > 0 && !ev.lower.includes(q)) return false;
+      return true;
     });
+    lastWindowStart = -1;
+    renderEventWindow(0);
   };
   searchInput.addEventListener("input", applyEventFilters);
   for (const filter of resultPanel.querySelectorAll<HTMLButtonElement>(".aar-event-filters button"))
@@ -11505,6 +11738,24 @@ function updateCombat(dt: number) {
       log(`RIM-67 MISS / SEEKER NO CAPTURE / TRACK ${trackId}`);
       return;
     }
+    // R09: Roll deterministic seeker-failure once per interceptor during terminal phase.
+    if (terminal && !i.mesh.userData.seekerFailureRolled) {
+      i.mesh.userData.seekerFailureRolled = true;
+      const seekerFail = failureRuntime.rollInstantFailure(
+        String(i.mesh.userData.launchShipId ?? activeShip.hullNumber),
+        "seeker-failure",
+        elapsed,
+        `${i.weapon} #${trackId}`,
+      );
+      if (seekerFail) {
+        i.datalinkValid = false;
+        i.mesh.userData.seekerAcquired = false;
+        log(`FAILURE / ${seekerFail.detail}`);
+        settleEngagement(i, "miss");
+        retireInterceptor(i);
+        return;
+      }
+    }
     if (interceptDistance < (i.weapon === "RIM-165" ? 4.4 : 2.5)) {
       const id = defenseSourceForTarget(i.target),
         launchShipId = i.mesh.userData.launchShipId as string | undefined,
@@ -11633,8 +11884,18 @@ function updateCombat(dt: number) {
             cell.phase !== "launching" &&
             cell.phase !== "closing",
         );
+  // S06: Do not declare premature victory while scenario runtime has pending/deferred threat waves or active duration.
+  const hasPendingScenarioWaves = Boolean(
+    activeCompiledScenario?.threatWaves.some((wave) =>
+      !spawnedScenarioWaveIds.has(wave.id) &&
+      (!wave.deferred || (activeScenarioDocument?.triggers ?? []).some((tr) =>
+        tr.enabled !== false && tr.actions.some((a) => a.type === "activate-threat-wave" && a.waveId === wave.id)))),
+  );
+  const scenarioStillActive = Boolean(activeScenarioRuntime && !activeScenarioRuntime.snapshot().ended);
   if (
     !missionEnded &&
+    !hasPendingScenarioWaves &&
+    !scenarioStillActive &&
     missiles.length > 0 &&
     missiles.every((m) => m.phase === "destroyed") &&
     hullIntegrity > 0 &&
@@ -12723,24 +12984,40 @@ const uiScheduler = new UiScheduler({
   },
 });
 function tick(now: number) {
-  const realDt = Math.min((now - last) / 1000, 0.1);
+  // S08/S10: Clamp rawDt >= 0 (never negative backlog) and keep UNCLAMPED rawDt for real sim-rate reporting.
+  const rawDt = Math.max(0, (now - last) / 1000);
+  const realDt = Math.min(rawDt, 0.1);
   last = now;
-  if (running) {
+  if (running && !scenarioBriefingLocked) {
     const fixedStep = 0.05;
     const maximumSubsteps = timeScale <= 4 ? 12 : timeScale <= 8 ? 18 : timeScale <= 16 ? 26 : 38;
     simAccumulator = Math.min(simAccumulator + realDt * timeScale, fixedStep * maximumSubsteps);
     let substeps = 0;
-    while (simAccumulator >= fixedStep && running && substeps < maximumSubsteps) {
+    while (simAccumulator >= fixedStep && running && !scenarioBriefingLocked && substeps < maximumSubsteps) {
       elapsed += 0.05;
       updateActiveScenarioSystems();
-      if (enemyPlatform) {
-        const redSpawn = activeScenarioSession?.surfacePlatform();
-        const redWaypoint = redSpawn ? activeScenarioSession?.waypointFor(redSpawn.id, enemyPlatform.model.position, 18) : undefined;
+      const allRedShips: Array<[string | undefined, EnemyPlatformInstance]> = enemyPlatformsById.size > 0
+        ? [...enemyPlatformsById.entries()]
+        : enemyPlatform
+          ? [[activeScenarioSession?.surfacePlatform()?.id, enemyPlatform]]
+          : [];
+      for (const [redShipId, redInst] of allRedShips) {
+        const redSpawn = activeScenarioSession?.surfacePlatform(redShipId);
+        // A04: Let Acommander approachPoint steer the Red flagship when active & not scripted.
+        const redDocForce = redShipId ? activeScenarioDocument?.forces.find((f) => f.id === redShipId) : undefined;
+        const redCmdOrder = redInst === enemyPlatform && redDocForce?.aiControl !== "scripted"
+          ? airCombat.acommanderOrderFor("red-surface-ship", elapsed)
+          : undefined;
+        const redWaypoint = redCmdOrder?.approachPoint
+          ? new THREE.Vector3(redCmdOrder.approachPoint[0], 0, redCmdOrder.approachPoint[2])
+          : redSpawn
+            ? activeScenarioSession?.waypointFor(redSpawn.id, redInst.model.position, 18)?.position
+            : undefined;
         const defenderVelocity = new THREE.Vector3(1, 0, 0)
           .applyAxisAngle(new THREE.Vector3(0, 1, 0), defender.rotation.y)
           .multiplyScalar(shipSpeedKnots * 0.005144);
         const platformUpdate = updateEnemyPlatform(
-          enemyPlatform,
+          redInst,
           elapsed,
           0.05,
           defender.position,
@@ -12749,17 +13026,17 @@ function tick(now: number) {
           activeShip.platform.radarRcs,
           opforRadarEnabled,
           radarEnabled,
-          redWaypoint?.position,
+          redWaypoint,
           worldUnitsPerKm,
         );
         if (platformUpdate.maneuverChanged)
           log(
-            `OODA MANEUVER / ${platformUpdate.maneuverMode.toUpperCase()} / ${enemyPlatform.definition.name} / CMD ${enemyPlatform.commandedSpeedKnots.toFixed(0)} KT`,
+            `OODA MANEUVER / ${platformUpdate.maneuverMode.toUpperCase()} / ${redInst.definition.name} / CMD ${redInst.commandedSpeedKnots.toFixed(0)} KT`,
           );
         for (const event of platformUpdate.damageEvents) {
           if (event.kind === "casualty-contained") {
             log(
-              `${enemyPlatform.definition.name} DAMAGE CONTROL / CASUALTY ${event.casualtyId} / ${event.zone} / CONTAINED`,
+              `${redInst.definition.name} DAMAGE CONTROL / CASUALTY ${event.casualtyId} / ${event.zone} / CONTAINED`,
             );
             continue;
           }
@@ -12770,12 +13047,12 @@ function tick(now: number) {
               elapsed + activeShip.surfaceStrike.assessmentDelay,
             );
           log(
-            `${enemyPlatform.definition.name} PROGRESSIVE DAMAGE / CASUALTY ${event.casualtyId} / ${event.zone} / FIRE ${event.fire.toFixed(1)} / FLOOD ${event.flooding.toFixed(1)} / DELTA ${event.hullDamage.toFixed(2)}`,
+            `${redInst.definition.name} PROGRESSIVE DAMAGE / CASUALTY ${event.casualtyId} / ${event.zone} / FIRE ${event.fire.toFixed(1)} / FLOOD ${event.flooding.toFixed(1)} / DELTA ${event.hullDamage.toFixed(2)}`,
           );
           if (event.platformDestroyed) {
             surfaceHardKills++;
             log(
-              `SURFACE KILL / ${enemyPlatform.definition.name} DISABLED BY PROGRESSIVE DAMAGE`,
+              `SURFACE KILL / ${redInst.definition.name} DISABLED BY PROGRESSIVE DAMAGE`,
             );
           }
         }
@@ -12832,6 +13109,14 @@ function tick(now: number) {
         scenarioBlueAirTrackObserved = true;
         observeScenarioGuidance({ type:"confirmed-track", side:"blue", classification:"aircraft" });
       }
+      if (!scenarioBlueShipTrackObserved && [...combatPicture.tracks.values()].some((track) => defenseTargetForSource(track.sourceId)?.entity?.kind === "ship")) {
+        scenarioBlueShipTrackObserved = true;
+        observeScenarioGuidance({ type:"confirmed-track", side:"blue", classification:"ship" });
+      }
+      if (!scenarioBlueMissileTrackObserved && [...combatPicture.tracks.values()].some((track) => defenseTargetForSource(track.sourceId)?.entity?.kind === "missile")) {
+        scenarioBlueMissileTrackObserved = true;
+        observeScenarioGuidance({ type:"confirmed-track", side:"blue", classification:"missile" });
+      }
       missiles.forEach((m) => updateIncomingMissile(m, 0.05));
       updatePlatformFirePlan();
       const acmdObs = airCombat.acommanderObservation(elapsed);
@@ -12846,7 +13131,7 @@ function tick(now: number) {
       simAccumulator -= 0.05;
       substeps++;
     }
-    const instantaneousRate = realDt > 0 ? substeps * fixedStep / realDt : measuredSimulationRate;
+    const instantaneousRate = rawDt > 0 ? (substeps * fixedStep) / rawDt : measuredSimulationRate;
     measuredSimulationRate += (instantaneousRate - measuredSimulationRate) * Math.min(1, realDt * 2);
     const rateLimited = measuredSimulationRate < timeScale * .88;
     telemetryBridge.set("requestedSimulationRate", timeScale.toFixed(0));

@@ -226,14 +226,36 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
   if (document.strikeWaves !== undefined && !Array.isArray(document.strikeWaves))
     fail("strikeWaves", "Strike waves must be an array");
   const strikeWaveIds = new Set<string>();
+  const strikeWaveMap = new Map<string, Record<string, unknown>>();
   strikeWaves.forEach((wave, index) => {
     const path = `strikeWaves[${index}]`;
     if (!record(wave)) return fail(path, "Strike wave must be an object");
     if (!text(wave.id)) fail(`${path}.id`, "Strike wave id is required");
     else if (strikeWaveIds.has(wave.id)) fail(`${path}.id`, `Duplicate strike wave ${wave.id}`);
-    else strikeWaveIds.add(wave.id);
+    else {
+      strikeWaveIds.add(wave.id);
+      strikeWaveMap.set(wave.id, wave);
+    }
     if (wave.side !== "blue" && wave.side !== "red") fail(`${path}.side`, "Strike wave side must be blue or red");
-    if (!stringArray(wave.shooterFormationIds) || wave.shooterFormationIds.some((id) => !entityIds.has(id))) fail(`${path}.shooterFormationIds`, "Shooters must reference air formations");
+    // R19 / E12: Shooters must be air formations on the same side with matching strikeWaveId.
+    if (!stringArray(wave.shooterFormationIds) || wave.shooterFormationIds.length === 0) {
+      fail(`${path}.shooterFormationIds`, "Strike wave requires at least one air formation shooter");
+    } else {
+      for (const id of wave.shooterFormationIds) {
+        if (!entityIds.has(id)) {
+          fail(`${path}.shooterFormationIds`, `Unknown shooter formation ${id}`);
+        } else if (shipEntityIds.has(id)) {
+          fail(`${path}.shooterFormationIds`, `Shooter ${id} must be an air formation, not a ship`);
+        } else if (entitySides.get(id) !== wave.side) {
+          fail(`${path}.shooterFormationIds`, `Shooter ${id} side (${entitySides.get(id)}) does not match strike wave side (${wave.side})`);
+        } else {
+          const f = forces.find((cand) => record(cand) && cand.id === id);
+          if (record(f) && f.strikeWaveId !== wave.id) {
+            fail(`${path}.shooterFormationIds`, `Shooter ${id} must set strikeWaveId="${wave.id}" to match strike wave binding`);
+          }
+        }
+      }
+    }
     if (!stringArray(wave.targetCandidates) || wave.targetCandidates.some((id) => !entityIds.has(id))) fail(`${path}.targetCandidates`, "Targets must reference scenario entities");
     if (!Array.isArray(wave.plannedLaunchWindow) || wave.plannedLaunchWindow.length !== 2 || !wave.plannedLaunchWindow.every(finite) || Number(wave.plannedLaunchWindow[0]) > Number(wave.plannedLaunchWindow[1])) fail(`${path}.plannedLaunchWindow`, "Launch window must be an ordered time pair");
     for (const key of ["minimumShooters", "maximumShooters", "maximumWeaponsPerTarget"])
@@ -241,7 +263,16 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (finite(wave.minimumShooters) && finite(wave.maximumShooters) && Number(wave.minimumShooters) > Number(wave.maximumShooters)) fail(path, "minimumShooters must not exceed maximumShooters");
   });
   forces.forEach((force, index) => {
-    if (record(force) && force.strikeWaveId !== undefined && (!text(force.strikeWaveId) || !strikeWaveIds.has(force.strikeWaveId))) fail(`forces[${index}].strikeWaveId`, `Unknown strike wave ${String(force.strikeWaveId)}`);
+    if (record(force) && force.strikeWaveId !== undefined) {
+      if (!text(force.strikeWaveId) || !strikeWaveIds.has(force.strikeWaveId)) {
+        fail(`forces[${index}].strikeWaveId`, `Unknown strike wave ${String(force.strikeWaveId)}`);
+      } else {
+        const wave = strikeWaveMap.get(force.strikeWaveId);
+        if (wave && text(force.id) && Array.isArray(wave.shooterFormationIds) && !wave.shooterFormationIds.includes(force.id)) {
+          fail(`forces[${index}].strikeWaveId`, `Formation ${force.id} references strike wave ${force.strikeWaveId} but is missing from shooterFormationIds`);
+        }
+      }
+    }
     if (record(force) && force.kind === "air-formation" && force.side === "red" && force.platformId === "MIG-29A-SEAD") {
       const era = String(record(document.simulation) ? document.simulation.sovietCommandEra ?? "" : "");
       if (!sovietPlatformAvailable(era as import("../soviet-c2/era.js").SovietCommandEra, "MIG-29A-SEAD"))
@@ -265,7 +296,8 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (!text(message.id)) fail(`${path}.id`, "Message id is required");
     else if (commandIds.has(message.id)) fail(`${path}.id`, `Duplicate message ${message.id}`); else commandIds.add(message.id);
     if (!text(message.senderId) || !entityIds.has(message.senderId)) fail(`${path}.senderId`, "Unknown sender");
-    if (!stringArray(message.recipientIds) || message.recipientIds.some((id) => !entityIds.has(id))) fail(`${path}.recipientIds`, "Unknown recipient");
+    // R06: Require at least one valid recipient for command messages.
+    if (!stringArray(message.recipientIds) || message.recipientIds.length === 0 || message.recipientIds.some((id) => !entityIds.has(id))) fail(`${path}.recipientIds`, "Command message requires one or more valid recipient ids");
     if (message.sourceFormationId !== undefined && (!text(message.sourceFormationId) || !entityIds.has(message.sourceFormationId))) fail(`${path}.sourceFormationId`, `Unknown source formation ${String(message.sourceFormationId)}`);
     if (!commandPayloadTypes.has(String(message.payloadType))) fail(`${path}.payloadType`, "Unknown command payload type");
     if (!commandActions.has(String(message.action))) fail(`${path}.action`, "Unknown command action");
@@ -285,6 +317,8 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (wave.source !== "in-flight" && wave.source !== "surface-platform") fail(`${path}.source`, "Unknown threat source");
     if (wave.source === "surface-platform" && SCENARIO_IN_FLIGHT_ONLY_THREAT_IDS.includes(String(wave.threatId))) fail(`${path}.source`, "This threat currently supports in-flight waves only; no physical launch platform is registered");
     if (wave.source === "surface-platform" && (!text(wave.sourcePlatformId) || !shipEntityIds.has(wave.sourcePlatformId))) fail(`${path}.sourcePlatformId`, "Surface-platform wave requires a valid ship entity");
+    // S05: Surface-platform wave side must match its launch ship's side.
+    else if (wave.source === "surface-platform" && text(wave.sourcePlatformId) && entitySides.get(wave.sourcePlatformId) !== wave.side) fail(`${path}.sourcePlatformId`, `Surface-platform wave side (${wave.side}) must match ship ${wave.sourcePlatformId} side (${entitySides.get(wave.sourcePlatformId)})`);
     if (!Number.isInteger(wave.count) || Number(wave.count) < 1 || Number(wave.count) > 48) fail(`${path}.count`, "Wave count must be 1..48");
     if (!finite(wave.firstLaunchAt) || wave.firstLaunchAt < 0) fail(`${path}.firstLaunchAt`, "First launch time must be non-negative");
     if (!finite(wave.intervalSeconds) || wave.intervalSeconds < 0) fail(`${path}.intervalSeconds`, "Launch interval must be non-negative");
@@ -353,8 +387,12 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
         for (const key of ["requiredLaunchByFormationIds", "forbiddenLaunchByFormationIds"])
           if (objective.criteria[key] !== undefined && (!stringArray(objective.criteria[key]) || objective.criteria[key].some((id) => !entityIds.has(id)))) fail(`${path}.criteria.${key}`, "Formation references must identify scenario entities");
         if (objective.criteria.requiredWeaponIds !== undefined && (!stringArray(objective.criteria.requiredWeaponIds) || objective.criteria.requiredWeaponIds.some((id) => !knownWeapons.has(id)))) fail(`${path}.criteria.requiredWeaponIds`, "Unknown or invalid weapon id");
-        if (objective.criteria.requiredSpaceWeatherPhases !== undefined && (!stringArray(objective.criteria.requiredSpaceWeatherPhases) || objective.criteria.requiredSpaceWeatherPhases.some((phase) => !WEATHER_PHASES.has(phase)))) fail(`${path}.criteria.requiredSpaceWeatherPhases`, "Unknown required space-weather phase");
+        if (objective.criteria.requiredSpaceWeatherPhases !== undefined && (!stringArray(objective.criteria.requiredSpaceWeatherPhases) || objective.criteria.requiredSpaceWeatherPhases.length === 0 || objective.criteria.requiredSpaceWeatherPhases.some((phase) => !WEATHER_PHASES.has(phase)))) fail(`${path}.criteria.requiredSpaceWeatherPhases`, "requiredSpaceWeatherPhases must be a non-empty list of valid phases");
       }
+    }
+    // R11: Observe objectives require explicit non-empty requiredSpaceWeatherPhases.
+    if (objective.kind === "observe" && (!record(objective.criteria) || !stringArray(objective.criteria.requiredSpaceWeatherPhases) || objective.criteria.requiredSpaceWeatherPhases.length === 0)) {
+      fail(`${path}.criteria.requiredSpaceWeatherPhases`, "Observe objective requires at least one required space-weather phase");
     }
   });
 
@@ -369,7 +407,16 @@ export function validateScenarioDocument(input: unknown, catalogs: ScenarioValid
     if (!TIMELINE_TYPES.has(String(event.type))) fail(`${path}.type`, "Unknown timeline event type");
     if (!text(event.value)) fail(`${path}.value`, "Timeline value is required");
     if (event.duration !== undefined && (!finite(event.duration) || event.duration <= 0)) fail(`${path}.duration`, "Duration must be positive");
-    if (event.type === "space-weather-phase" && !WEATHER_PHASES.has(String(event.value))) fail(`${path}.value`, "Unknown space-weather phase");
+    if (event.type === "space-weather-phase") {
+      if (!WEATHER_PHASES.has(String(event.value))) fail(`${path}.value`, "Unknown space-weather phase");
+      // R07: Ensure the selected space-weather preset actually defines keyframes for this phase.
+      else if (record(document.environment) && text(document.environment.spaceWeatherPresetId) && document.environment.spaceWeatherPresetId in SPACE_WEATHER_PRESETS) {
+        const preset = SPACE_WEATHER_PRESETS[document.environment.spaceWeatherPresetId as keyof typeof SPACE_WEATHER_PRESETS];
+        if (!preset.keyframes.some((kf) => kf.phase === event.value)) {
+          fail(`${path}.value`, `Preset ${preset.id} has no values for phase ${event.value}`);
+        }
+      }
+    }
     if (event.type === "comms-window") {
       if (!finite(event.duration) || event.duration <= 0) fail(`${path}.duration`, "Communication window requires positive duration");
       if (!text(event.value) || !finite(Number(event.value)) || Number(event.value) <= 0 || Number(event.value) > 1) fail(`${path}.value`, "Communication window value must be a strength in (0, 1]");

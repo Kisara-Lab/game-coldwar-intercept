@@ -189,15 +189,33 @@ function writeDraftIndex(index: readonly EditorDraftSlotMeta[]): void {
 
 export function getActiveSlotId(): string | null {
   const storage = safeStorage();
-  return storage ? storage.getItem(ACTIVE_SLOT_KEY) : null;
+  try {
+    return storage ? storage.getItem(ACTIVE_SLOT_KEY) : null;
+  } catch {
+    return null;
+  }
 }
 
-export function setActiveSlotId(slotId: string): void {
+export function setActiveSlotId(slotId: string): boolean {
   const storage = safeStorage();
-  if (storage) storage.setItem(ACTIVE_SLOT_KEY, slotId);
+  if (!storage) return false;
+  try {
+    storage.setItem(ACTIVE_SLOT_KEY, slotId);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function saveDraft(slotId: string, document: ScenarioDocument): EditorDraftSlotMeta {
+export interface SaveDraftResult {
+  ok: boolean;
+  meta: EditorDraftSlotMeta;
+  quotaExceeded?: boolean;
+  error?: string;
+}
+
+/** E03: Non-throwing save helper returning explicit success/quota status for UI feedback. */
+export function trySaveDraft(slotId: string, document: ScenarioDocument): SaveDraftResult {
   const storage = safeStorage();
   const meta: EditorDraftSlotMeta = {
     slotId,
@@ -206,13 +224,30 @@ export function saveDraft(slotId: string, document: ScenarioDocument): EditorDra
     updatedAt: Date.now(),
     forceCount: document.forces.length,
   };
-  if (storage) {
+  if (!storage) {
+    return { ok: false, meta, error: "localStorage unavailable" };
+  }
+  try {
     storage.setItem(`${DRAFT_PREFIX}${slotId}`, JSON.stringify(document));
     const nextIndex = [meta, ...listDraftSlots().filter((item) => item.slotId !== slotId)];
     writeDraftIndex(nextIndex);
     storage.setItem(ACTIVE_SLOT_KEY, slotId);
+    return { ok: true, meta };
+  } catch (err) {
+    const isQuota =
+      err instanceof DOMException &&
+      (err.name === "QuotaExceededError" || err.name === "NS_ERROR_DOM_QUOTA_REACHED" || err.code === 22);
+    return {
+      ok: false,
+      meta,
+      quotaExceeded: isQuota,
+      error: isQuota ? "Storage quota exceeded" : (err instanceof Error ? err.message : String(err)),
+    };
   }
-  return meta;
+}
+
+export function saveDraft(slotId: string, document: ScenarioDocument): EditorDraftSlotMeta {
+  return trySaveDraft(slotId, document).meta;
 }
 
 export function loadDraft(slotId: string): ScenarioDocument | null {

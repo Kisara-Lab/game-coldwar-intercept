@@ -44,9 +44,8 @@ import { FLEET_FORMATION_OPTIONS, defaultFormationStation } from "../fleet/forma
 import type { FleetFormation } from "../fleet/types.js";
 import { getLanguage, setLanguage } from "../i18n/index.js";
 import { EditorHistory } from "./history.js";
-import { loadAcommanderWeights, type AcommanderWeights } from "../acommander/model.js";
 import type { HeadlessComparisonSummary } from "../sim/battle-metrics.js";
-import { runHeadlessComparison } from "../sim/headless-battle-sim.js";
+import type { QuickSimWorkerRequest, QuickSimWorkerResponse } from "./quick-sim-worker.js";
 import {
   createBlankScenarioDocument,
   createDraftSlotId,
@@ -57,6 +56,8 @@ import {
   listDraftSlots,
   loadDraft,
   saveDraft,
+  setActiveSlotId,
+  trySaveDraft,
 } from "./storage.js";
 import {
   TacticalCanvasController,
@@ -237,6 +238,13 @@ const ZH_FIELD_LABELS: Readonly<Record<string, string>> = {
   Route: "航线",
   "Radar State": "雷达状态",
   "Lost Comms Doctrine": "失联条令",
+  "AI Control": "AI 控制",
+  "Launch Zone": "发射走廊",
+  "Exit Zone": "退出区",
+  "Strike Wave": "打击波次",
+  "Protect Target": "护航目标",
+  "ECM Enabled": "启用 ECM",
+  "Loadout (0 = default)": "挂载 (0 = 默认)",
   "Wave ID": "波次 ID",
   "Threat Weapon": "威胁武器",
   Source: "发射源",
@@ -346,7 +354,15 @@ export class ScenarioEditorApp {
   private canvasCtrl!: TacticalCanvasController;
   private toastTimer: number | null = null;
   private autoSaveTimer: number | null = null;
-  private acommanderWeights: AcommanderWeights | null = null;
+  private pendingSavePayload: { slotId: string; doc: ScenarioDocument } | null = null;
+  private saveError: string | null = null;
+  private docVersion = 0;
+  private quickSimWorker: Worker | null = null;
+  private quickSimRunId = 0;
+  private quickSimBackend: "trained-f16-bin" | "heuristic-fallback" | "idle" = "idle";
+  private quickSimModelVersion = "";
+  private quickSimLoadError: string | null = null;
+  private quickSimRunMeta: { slotId: string; docVersion: number } | null = null;
   private quickSimResults: HeadlessComparisonSummary[] | null = null;
   private quickSimRunning = false;
 
@@ -390,6 +406,8 @@ export class ScenarioEditorApp {
     this.renderAll();
     this.canvasCtrl.fitToScenario();
 
+    window.addEventListener("beforeunload", () => this.flushSave());
+    window.addEventListener("pagehide", () => this.flushSave());
     window.addEventListener("keydown", (e) => {
       const inInput = e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !inInput) {
@@ -542,27 +560,60 @@ export class ScenarioEditorApp {
     updater(draft);
     if (pushHistory) this.history.push(draft);
     else this.history.replace(draft);
+    this.docVersion++;
     this.scheduleSave();
     this.canvasCtrl.requestRender();
     this.refreshTopbarStatus();
     this.renderToolbar();
     this.renderInspector();
-    if (this.drawerTab === "validation" || this.drawerTab === "json") this.renderDrawer();
+    if (this.drawerTab === "validation" || this.drawerTab === "json" || this.drawerTab === "quickSim") this.renderDrawer();
+  }
+
+  private persistDraft(slotId: string, doc: ScenarioDocument): boolean {
+    const res = trySaveDraft(slotId, doc);
+    if (res.ok) {
+      this.saveError = null;
+      return true;
+    }
+    this.saveError = res.quotaExceeded
+      ? (getLanguage() === "zh-CN" ? "存储空间已满，请先导出 JSON 备份！" : "Storage quota exceeded — export JSON backup!")
+      : (res.error ?? "Save failed");
+    this.toast(`⚠ ${this.saveError}`);
+    this.refreshTopbarStatus();
+    return false;
   }
 
   private refreshTopbarStatus(): void {
     const L = this.L;
     const validation = validateScenarioDocument(this.doc);
-    const badge = this.topbarEl.querySelector<HTMLElement>(".ed-badge");
-    if (badge) {
-      badge.className = `ed-badge ${validation.valid ? "ok" : "err"}`;
-      badge.textContent = validation.valid ? `✓ ${L.valid}` : `⚠ ${validation.issues.length} ${L.issues}`;
-      badge.onclick = validation.valid ? null : () => {
-        this.drawerTab = "validation";
-        this.drawerCollapsed = false;
-        this.renderDrawer();
-      };
+    // E09: Always reflect active draft's live title & force count directly from this.doc in dropdown.
+    const slotSel = this.topbarEl.querySelector<HTMLSelectElement>("select.ed-select");
+    if (slotSel) {
+      const opt = [...slotSel.options].find((o) => o.value === this.slotId);
+      if (opt) opt.textContent = `${this.doc.metadata.title || "Untitled"} (${this.doc.forces.length})`;
     }
+    const badge = this.topbarEl.querySelector<HTMLElement>(".ed-badge[data-status]");
+    if (badge) {
+      if (this.saveError) {
+        badge.className = "ed-badge err";
+        badge.textContent = `⚠ ${getLanguage() === "zh-CN" ? "未保存" : "UNSAVED"}`;
+        badge.title = this.saveError;
+        badge.onclick = () => {
+          this.toast(this.saveError!);
+        };
+      } else {
+        badge.className = `ed-badge ${validation.valid ? "ok" : "err"}`;
+        badge.textContent = validation.valid ? `✓ ${L.valid}` : `⚠ ${validation.issues.length} ${L.issues}`;
+        badge.title = "";
+        badge.onclick = validation.valid ? null : () => {
+          this.drawerTab = "validation";
+          this.drawerCollapsed = false;
+          this.renderDrawer();
+        };
+      }
+    }
+    const quickSimBtn = this.topbarEl.querySelector<HTMLButtonElement>("#edQuickSimBtn");
+    if (quickSimBtn) quickSimBtn.disabled = !validation.valid;
     const playBtn = this.topbarEl.querySelector<HTMLButtonElement>(".ed-btn.primary");
     if (playBtn) playBtn.disabled = !validation.valid;
     const undoBtn = this.topbarEl.querySelector<HTMLButtonElement>("[data-undo]");
@@ -571,13 +622,52 @@ export class ScenarioEditorApp {
     if (redoBtn) redoBtn.disabled = !this.history.canRedo;
   }
 
+  // E02: Capture (slotId, doc snapshot) at edit time and flush synchronously before slot switches/unload.
   private scheduleSave(): void {
+    const capturedSlot = this.slotId;
+    const capturedDoc = structuredClone(this.doc);
+    this.pendingSavePayload = { slotId: capturedSlot, doc: capturedDoc };
     if (this.autoSaveTimer !== null) window.clearTimeout(this.autoSaveTimer);
-    this.autoSaveTimer = window.setTimeout(() => saveDraft(this.slotId, this.doc), 150);
+    this.autoSaveTimer = window.setTimeout(() => {
+      this.autoSaveTimer = null;
+      const payload = this.pendingSavePayload;
+      this.pendingSavePayload = null;
+      if (payload) this.persistDraft(payload.slotId, payload.doc);
+    }, 150);
+  }
+
+  private flushSave(): boolean {
+    if (this.autoSaveTimer !== null) {
+      window.clearTimeout(this.autoSaveTimer);
+      this.autoSaveTimer = null;
+    }
+    const payload = this.pendingSavePayload;
+    this.pendingSavePayload = null;
+    if (payload) return this.persistDraft(payload.slotId, payload.doc);
+    return this.saveError === null;
+  }
+
+  private cancelQuickSim(): void {
+    this.quickSimRunId++;
+    if (this.quickSimWorker) {
+      this.quickSimWorker.terminate();
+      this.quickSimWorker = null;
+    }
+    this.quickSimRunning = false;
+  }
+
+  private resetQuickSimState(): void {
+    this.cancelQuickSim();
+    this.quickSimResults = null;
+    this.quickSimRunMeta = null;
+    this.quickSimBackend = "idle";
+    this.quickSimModelVersion = "";
+    this.quickSimLoadError = null;
   }
 
   private undo(): void {
     if (this.history.undo()) {
+      this.docVersion++;
       this.scheduleSave();
       this.renderAll();
     }
@@ -585,6 +675,7 @@ export class ScenarioEditorApp {
 
   private redo(): void {
     if (this.history.redo()) {
+      this.docVersion++;
       this.scheduleSave();
       this.renderAll();
     }
@@ -943,15 +1034,25 @@ export class ScenarioEditorApp {
     const brand = el("div", { class: "ed-brand" }, L.brand);
     const slotSel = el("select", { class: "ed-select", style: "max-width:190px;" });
     for (const s of slots) {
-      const opt = el("option", { value: s.slotId }, `${s.title} (${s.forceCount})`);
+      const label = s.slotId === this.slotId
+        ? `${this.doc.metadata.title || "Untitled"} (${this.doc.forces.length})`
+        : `${s.title} (${s.forceCount})`;
+      const opt = el("option", { value: s.slotId }, label);
       if (s.slotId === this.slotId) opt.selected = true;
       slotSel.append(opt);
     }
     slotSel.onchange = () => {
-      const loaded = loadDraft(slotSel.value);
+      // E02: Flush any pending edit for the previous slot before switching.
+      this.flushSave();
+      const nextSlot = slotSel.value;
+      const loaded = loadDraft(nextSlot);
       if (loaded) {
-        this.slotId = slotSel.value;
+        this.slotId = nextSlot;
+        setActiveSlotId(nextSlot);
         this.history.reset(loaded);
+        this.docVersion = 0;
+        this.saveError = null;
+        this.resetQuickSimState();
         this.selection = null;
         this.multiSelection = [];
         this.activeRouteId = null;
@@ -962,11 +1063,14 @@ export class ScenarioEditorApp {
 
     const newBtn = el("button", { class: "ed-btn" }, L.newBlank);
     newBtn.onclick = () => {
+      this.flushSave();
       const id = createDraftSlotId("draft");
       const blank = createBlankScenarioDocument(`custom-${Date.now().toString(36)}`, "Untitled Scenario");
-      saveDraft(id, blank);
+      this.persistDraft(id, blank);
       this.slotId = id;
       this.history.reset(blank);
+      this.docVersion = 0;
+      this.resetQuickSimState();
       this.selection = null;
       this.multiSelection = [];
       this.activeRouteId = null;
@@ -979,11 +1083,14 @@ export class ScenarioEditorApp {
     for (const bi of BUILT_IN_SCENARIOS) tplSel.append(el("option", { value: bi.id }, bi.metadata.title));
     tplSel.onchange = () => {
       if (!tplSel.value) return;
+      this.flushSave();
       const cloned = copyBuiltInScenario(tplSel.value, `${tplSel.value}-edit-${Date.now().toString(36)}`);
       const id = createDraftSlotId("tpl");
-      saveDraft(id, cloned);
+      this.persistDraft(id, cloned);
       this.slotId = id;
       this.history.reset(cloned);
+      this.docVersion = 0;
+      this.resetQuickSimState();
       this.selection = null;
       this.multiSelection = [];
       tplSel.value = "";
@@ -993,11 +1100,14 @@ export class ScenarioEditorApp {
 
     const dupBtn = el("button", { class: "ed-btn" }, L.dup);
     dupBtn.onclick = () => {
+      this.flushSave();
       saveDraft(this.slotId, this.doc);
       const dup = duplicateDraft(this.slotId);
       if (dup) {
         this.slotId = dup.meta.slotId;
         this.history.reset(dup.document);
+        this.docVersion = 0;
+        this.resetQuickSimState();
         this.renderAll();
         this.toast("Draft duplicated");
       }
@@ -1005,18 +1115,22 @@ export class ScenarioEditorApp {
 
     const delBtn = el("button", { class: "ed-btn danger" }, L.del);
     delBtn.onclick = () => {
+      this.flushSave();
       deleteDraft(this.slotId);
       const remaining = listDraftSlots();
       if (remaining[0]) {
         const nextDoc = loadDraft(remaining[0].slotId) ?? createBlankScenarioDocument();
         this.slotId = remaining[0].slotId;
+        setActiveSlotId(this.slotId);
         this.history.reset(nextDoc);
       } else {
         this.slotId = createDraftSlotId("draft");
         const blank = createBlankScenarioDocument();
-        saveDraft(this.slotId, blank);
+        this.persistDraft(this.slotId, blank);
         this.history.reset(blank);
       }
+      this.docVersion = 0;
+      this.resetQuickSimState();
       this.selection = null;
       this.multiSelection = [];
       this.renderAll();
@@ -1072,9 +1186,15 @@ export class ScenarioEditorApp {
     };
 
     const badge = el("span", {
-      class: `ed-badge ${validation.valid ? "ok" : "err"}`,
-    }, validation.valid ? `✓ ${L.valid}` : `⚠ ${validation.issues.length} ${L.issues}`);
-    if (!validation.valid) {
+      class: `ed-badge ${this.saveError ? "err" : validation.valid ? "ok" : "err"}`,
+      "data-status": "1",
+    }, this.saveError
+      ? `⚠ ${getLanguage() === "zh-CN" ? "未保存" : "UNSAVED"}`
+      : validation.valid ? `✓ ${L.valid}` : `⚠ ${validation.issues.length} ${L.issues}`);
+    if (this.saveError) {
+      badge.title = this.saveError;
+      badge.onclick = () => this.toast(this.saveError!);
+    } else if (!validation.valid) {
       badge.onclick = () => {
         this.drawerTab = "validation";
         this.drawerCollapsed = false;
@@ -1088,7 +1208,9 @@ export class ScenarioEditorApp {
       this.renderAll();
     };
 
+    // E07: Disable Quick Sim when scenario validation fails.
     const quickSimBtn = el("button", { class: "ed-btn", id: "edQuickSimBtn" }, L.quickSim);
+    quickSimBtn.disabled = !validation.valid;
     quickSimBtn.onclick = () => {
       this.drawerTab = "quickSim";
       this.drawerCollapsed = false;
@@ -1099,7 +1221,8 @@ export class ScenarioEditorApp {
     const playBtn = el("button", { class: "ed-btn primary" }, L.play);
     playBtn.disabled = !validation.valid;
     playBtn.onclick = () => {
-      saveDraft(this.slotId, this.doc);
+      // E03: Do not silently navigate if saving fails (e.g. QuotaExceededError).
+      if (!this.persistDraft(this.slotId, this.doc)) return;
       window.location.href = getEditorLaunchUrl(this.slotId);
     };
 
@@ -1626,9 +1749,73 @@ export class ScenarioEditorApp {
 
     this.inspectorEl.append(
       this.field("Entity ID", this.textInput(force.id, (v) => {
-        if (!v) return;
-        this.mutate((d) => { d.forces = d.forces.map((f) => f.id === force.id ? { ...f, id: v } : f); });
-        this.selection = { kind: "force", id: v };
+        const nextId = v.trim();
+        if (!nextId || nextId === force.id) return;
+        // E11: Reject duplicate IDs and cascade rename across all scenario references.
+        if (this.doc.forces.some((f) => f.id === nextId)) {
+          this.toast(`Duplicate entity ID: ${nextId}`);
+          this.renderInspector();
+          return;
+        }
+        const oldId = force.id;
+        this.selection = { kind: "force", id: nextId };
+        this.mutate((d) => {
+          d.forces = d.forces.map((f) => {
+            const renamed = f.id === oldId ? { ...f, id: nextId } : { ...f };
+            if (renamed.kind === "air-formation" && renamed.protectedFormationId === oldId) {
+              renamed.protectedFormationId = nextId;
+            }
+            return renamed;
+          });
+          d.objectives = d.objectives.map((o) => ({
+            ...o,
+            targetIds: o.targetIds.map((id) => (id === oldId ? nextId : id)),
+            criteria: o.criteria
+              ? {
+                  ...o.criteria,
+                  requiredLaunchByFormationIds: o.criteria.requiredLaunchByFormationIds?.map((id) => (id === oldId ? nextId : id)),
+                  forbiddenLaunchByFormationIds: o.criteria.forbiddenLaunchByFormationIds?.map((id) => (id === oldId ? nextId : id)),
+                }
+              : undefined,
+          }));
+          if (d.strikeWaves) {
+            d.strikeWaves = d.strikeWaves.map((w) => ({
+              ...w,
+              shooterFormationIds: w.shooterFormationIds.map((id) => (id === oldId ? nextId : id)),
+              targetCandidates: w.targetCandidates.map((id) => (id === oldId ? nextId : id)),
+            }));
+          }
+          if (d.threatWaves) {
+            d.threatWaves = d.threatWaves.map((t) =>
+              t.sourcePlatformId === oldId ? { ...t, sourcePlatformId: nextId } : t,
+            );
+          }
+          if (d.commandMessages) {
+            d.commandMessages = d.commandMessages.map((m) => ({
+              ...m,
+              senderId: m.senderId === oldId ? nextId : m.senderId,
+              recipientIds: m.recipientIds.map((id) => (id === oldId ? nextId : id)),
+              sourceFormationId: m.sourceFormationId === oldId ? nextId : m.sourceFormationId,
+            }));
+          }
+          if (d.triggers) {
+            d.triggers = d.triggers.map((tr) => ({
+              ...tr,
+              conditions: tr.conditions.map((c) => {
+                if ((c.type === "platform-lost-comms" || c.type === "weapon-launch") && c.platformId === oldId) {
+                  return { ...c, platformId: nextId };
+                }
+                if (c.type === "unit-in-zone" && c.unitId === oldId) {
+                  return { ...c, unitId: nextId };
+                }
+                return c;
+              }),
+              actions: tr.actions.map((a) =>
+                a.type === "unit-state" && a.unitId === oldId ? { ...a, unitId: nextId } : a,
+              ),
+            }));
+          }
+        });
       })),
       this.field("Side", this.selectInput(force.side, ["blue", "red", "neutral"], (v) => updateForce({ side: v as ScenarioSide }))),
       this.field("Platform", this.selectInput(force.platformId, force.kind === "ship" ? SCENARIO_SHIP_PLATFORM_IDS : SCENARIO_AIR_PLATFORM_IDS, (v) => updateForce({ platformId: v }))),
@@ -1698,7 +1885,19 @@ export class ScenarioEditorApp {
       this.field("Route", this.selectInput(force.routeId ?? "", ["", ...this.doc.routes.map((r) => r.id)], (v) => updateForce({ routeId: v || undefined }))),
       this.field("Radar State", this.selectInput(force.radarState ?? "active", ["active", "silent"], (v) => updateForce({ radarState: v as "active" | "silent" }))),
       ...(force.side === "red"
-        ? [this.field("AI Control", this.selectInput(force.aiControl ?? "acommander", ["acommander", "scripted"], (v) => updateForce({ aiControl: v as "acommander" | "scripted" })))]
+        ? [this.field("AI Control", (() => {
+            const sel = this.selectInput(force.aiControl ?? "acommander", ["acommander", "scripted"], (v) => {
+              updateForce({ aiControl: v as "acommander" | "scripted" });
+              if (this.drawerTab === "quickSim") this.renderDrawer();
+            });
+            if (getLanguage() === "zh-CN") {
+              for (const opt of sel.options) {
+                if (opt.value === "acommander") opt.textContent = "Acommander 指挥";
+                if (opt.value === "scripted") opt.textContent = "仅脚本 (scripted)";
+              }
+            }
+            return sel;
+          })())]
         : []),
       this.field("Lost Comms Doctrine", this.selectInput(force.lostCommsDoctrineId ?? "", ["", ...Object.keys(LOST_COMMS_DOCTRINES)], (v) => updateForce({ lostCommsDoctrineId: v || undefined }))),
     );
@@ -2225,7 +2424,16 @@ export class ScenarioEditorApp {
       const head = el("div", { class: "ed-card-head" });
       const sideSel = this.selectInput(obj.side, ["blue", "red", "neutral"], (v) => patch({ side: v as ScenarioSide }));
       sideSel.style.width = "76px";
-      const kindSel = this.selectInput(obj.kind, OBJECTIVE_KINDS, (v) => patch({ kind: v as ScenarioObjectiveDefinition["kind"] }));
+      const kindSel = this.selectInput(obj.kind, OBJECTIVE_KINDS, (v) => {
+        const nextKind = v as ScenarioObjectiveDefinition["kind"];
+        // R11: Supply sensible default requiredSpaceWeatherPhases when switching to observe.
+        if (nextKind === "observe" && !obj.criteria?.requiredSpaceWeatherPhases?.length) {
+          patch({ kind: nextKind, criteria: { ...obj.criteria, requiredSpaceWeatherPhases: ["total-blackout"] } });
+        } else {
+          patch({ kind: nextKind });
+        }
+        this.renderDrawer();
+      });
       kindSel.style.width = "96px";
       const titleInp = this.textInput(obj.title, (v) => patch({ title: v }));
       titleInp.style.width = "180px";
@@ -2240,6 +2448,15 @@ export class ScenarioEditorApp {
       const descInp = this.textInput(obj.description, (v) => patch({ description: v }));
       descInp.style.width = "100%";
       card.append(head, descInp, this.renderChipMultiSelect(combatIds, obj.targetIds, (next) => patch({ targetIds: next })));
+      if (obj.kind === "observe") {
+        const phases = ["quiet", "warning", "solar-flare", "degrading", "total-blackout", "intermittent", "recovery"];
+        card.append(
+          el("span", { class: "ed-hint" }, getLanguage() === "zh-CN" ? "必需空间天气阶段:" : "Required Space Weather Phases:"),
+          this.renderChipMultiSelect(phases, obj.criteria?.requiredSpaceWeatherPhases ?? [], (next) => {
+            patch({ criteria: { ...obj.criteria, requiredSpaceWeatherPhases: next } });
+          }),
+        );
+      }
       list.append(card);
     }
     container.append(list);
@@ -2250,10 +2467,12 @@ export class ScenarioEditorApp {
     addBtn.onclick = () => {
       const ids = new Set((this.doc.strikeWaves ?? []).map((w) => w.id));
       const shooter = this.doc.forces.find((f) => f.kind === "air-formation")?.id;
+      const shooterSide = (this.doc.forces.find((f) => f.id === shooter)?.side === "blue" ? "blue" : "red") as "red" | "blue";
       const target = this.doc.forces.find((f) => f.kind === "ship")?.id;
+      const waveId = makeUniqueId(ids, "strike");
       const sw: ScenarioStrikeWaveDefinition = {
-        id: makeUniqueId(ids, "strike"),
-        side: "red",
+        id: waveId,
+        side: shooterSide,
         shooterFormationIds: shooter ? [shooter] : [],
         targetCandidates: target ? [target] : [],
         plannedLaunchWindow: [60, 180],
@@ -2261,7 +2480,15 @@ export class ScenarioEditorApp {
         maximumShooters: 2,
         maximumWeaponsPerTarget: 2,
       };
-      this.mutate((d) => { d.strikeWaves = [...(d.strikeWaves ?? []), sw]; });
+      // E12: Automatically bind shooter formation's strikeWaveId bidirectionally.
+      this.mutate((d) => {
+        d.strikeWaves = [...(d.strikeWaves ?? []), sw];
+        if (shooter) {
+          d.forces = d.forces.map((f) =>
+            f.kind === "air-formation" && f.id === shooter ? { ...f, strikeWaveId: waveId } : f,
+          );
+        }
+      });
       this.renderDrawer();
     };
     container.append(addBtn);
@@ -2269,7 +2496,23 @@ export class ScenarioEditorApp {
     const allIds = this.doc.forces.map((f) => f.id);
     const list = el("div", { class: "ed-list" });
     for (const sw of this.doc.strikeWaves ?? []) {
-      const patch = (p: Partial<ScenarioStrikeWaveDefinition>) => this.mutate((d) => { d.strikeWaves = (d.strikeWaves ?? []).map((x) => x.id === sw.id ? { ...x, ...p } : x); });
+      const patch = (p: Partial<ScenarioStrikeWaveDefinition>) => this.mutate((d) => {
+        d.strikeWaves = (d.strikeWaves ?? []).map((x) => x.id === sw.id ? { ...x, ...p } : x);
+        // E12: Keep force.strikeWaveId synchronized whenever shooterFormationIds changes.
+        if (p.shooterFormationIds) {
+          const bound = new Set(p.shooterFormationIds);
+          d.forces = d.forces.map((f) => {
+            if (f.kind !== "air-formation") return f;
+            if (bound.has(f.id)) return { ...f, strikeWaveId: sw.id };
+            if (f.strikeWaveId === sw.id) {
+              const next = { ...f };
+              delete next.strikeWaveId;
+              return next;
+            }
+            return f;
+          });
+        }
+      });
       const card = el("div", { class: "ed-card" });
       const head = el("div", { class: "ed-card-head" });
       const sideSel = this.selectInput(sw.side, ["red", "blue"], (v) => patch({ side: v as "red" | "blue" }));
@@ -2282,7 +2525,20 @@ export class ScenarioEditorApp {
       const maxW = this.numInput(sw.maximumWeaponsPerTarget, (v) => patch({ maximumWeaponsPerTarget: Math.max(1, Math.round(v)) }));
       minS.style.width = "46px"; maxS.style.width = "46px"; maxW.style.width = "46px";
       const delBtn = el("button", { class: "ed-btn danger" }, "×");
-      delBtn.onclick = () => { this.mutate((d) => { d.strikeWaves = (d.strikeWaves ?? []).filter((x) => x.id !== sw.id); }); this.renderDrawer(); };
+      delBtn.onclick = () => {
+        this.mutate((d) => {
+          d.strikeWaves = (d.strikeWaves ?? []).filter((x) => x.id !== sw.id);
+          d.forces = d.forces.map((f) => {
+            if (f.kind === "air-formation" && f.strikeWaveId === sw.id) {
+              const next = { ...f };
+              delete next.strikeWaveId;
+              return next;
+            }
+            return f;
+          });
+        });
+        this.renderDrawer();
+      };
       head.append(el("strong", {}, sw.id), sideSel, el("span", { class: "ed-hint" }, "Win(s):"), w0, w1, el("span", { class: "ed-hint" }, "Shooters:"), minS, maxS, el("span", { class: "ed-hint" }, "Wpn/Tgt:"), maxW, el("div", { class: "ed-spacer" }), delBtn);
       card.append(
         head,
@@ -2489,62 +2745,174 @@ export class ScenarioEditorApp {
     container.append(list);
   }
 
-  private async runQuickSim(): Promise<void> {
-    if (this.quickSimRunning) return;
+  private runQuickSim(forceReloadWeights = false): void {
+    // E07: Block Quick Sim when scenario fails validation.
+    const validation = validateScenarioDocument(this.doc);
+    if (!validation.valid) {
+      this.toast(getLanguage() === "zh-CN" ? "请先修复校验问题再运行快速推演" : "Fix validation issues before running Quick Sim");
+      this.drawerTab = "validation";
+      this.renderDrawer();
+      return;
+    }
+    // E04/E05: Cancel any previous run and capture an immutable snapshot bound to (slotId, docVersion).
+    this.cancelQuickSim();
+    const runId = this.quickSimRunId;
+    const capturedSlot = this.slotId;
+    const capturedVersion = this.docVersion;
+    const docSnapshot = structuredClone(this.doc);
     this.quickSimRunning = true;
     this.renderDrawer();
-    try {
-      if (!this.acommanderWeights) {
-        this.acommanderWeights = await loadAcommanderWeights("./models/acommander-v1-f16.bin", "./models/acommander-v1-meta.json");
-      }
-      await new Promise<void>((r) => {
-        setTimeout(() => {
-          r();
-        }, 10);
-      });
-      this.quickSimResults = runHeadlessComparison(this.doc, {
-        seeds: [101, 202, 303, 404, 505],
-        modes: ["off", "tactical", "ruthless"],
-        weights: this.acommanderWeights,
-      });
-    } catch (err) {
-      this.toast(`Quick Sim error: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
+
+    const worker = new Worker(new URL("./quick-sim-worker.ts", import.meta.url), { type: "module" });
+    this.quickSimWorker = worker;
+    worker.onmessage = (event: MessageEvent<QuickSimWorkerResponse>) => {
+      const res = event.data;
+      if (res.runId !== this.quickSimRunId) return; // E05: Discard stale run results.
+      this.quickSimWorker?.terminate();
+      this.quickSimWorker = null;
       this.quickSimRunning = false;
+      this.quickSimBackend = res.backend;
+      this.quickSimModelVersion = res.modelVersion;
+      this.quickSimLoadError = res.loadError ?? null;
+      if (res.ok && res.summaries) {
+        this.quickSimResults = res.summaries;
+        this.quickSimRunMeta = { slotId: capturedSlot, docVersion: capturedVersion };
+      } else {
+        this.quickSimResults = null;
+        this.quickSimRunMeta = null;
+        this.toast(`Quick Sim error: ${res.error ?? "unknown"}`);
+      }
       if (this.drawerTab === "quickSim") this.renderDrawer();
-    }
+    };
+    worker.onerror = (err) => {
+      if (runId !== this.quickSimRunId) return;
+      this.quickSimWorker?.terminate();
+      this.quickSimWorker = null;
+      this.quickSimRunning = false;
+      this.quickSimBackend = "heuristic-fallback";
+      this.quickSimLoadError = err.message || "Worker execution error";
+      if (this.drawerTab === "quickSim") this.renderDrawer();
+    };
+    const req: QuickSimWorkerRequest = {
+      runId,
+      docSnapshot,
+      seeds: [101, 202, 303, 404, 505],
+      modes: ["off", "tactical", "ruthless"],
+      binUrl: "./models/acommander-v1-f16.bin",
+      metaUrl: "./models/acommander-v1-meta.json",
+      forceReloadWeights,
+    };
+    worker.postMessage(req);
   }
 
   private renderQuickSimTab(container: HTMLElement): void {
+    const zh = getLanguage() === "zh-CN";
+    const validation = validateScenarioDocument(this.doc);
+    const isStale = Boolean(
+      this.quickSimResults &&
+      (!this.quickSimRunMeta ||
+        this.quickSimRunMeta.slotId !== this.slotId ||
+        this.quickSimRunMeta.docVersion !== this.docVersion),
+    );
     const head = el("div", { class: "ed-card-head", style: "margin-bottom:8px;" });
-    const runBtn = el("button", { class: "ed-btn primary", id: "edQuickSimRunBtn" }, this.quickSimRunning ? "Running..." : "▶ Run 5-Seed Headless Sim");
-    runBtn.disabled = this.quickSimRunning;
-    runBtn.onclick = () => { void this.runQuickSim(); };
-    const modelTag = el("span", { class: "ed-badge ok" }, this.acommanderWeights ? `NN: ${this.acommanderWeights.meta.model}` : "NN: Auto-load on run");
-    head.append(runBtn, modelTag, el("span", { class: "ed-hint" }, "Classic C2 vs Acommander Tactical vs Ruthless (zero Three.js)"));
+    const runBtn = el(
+      "button",
+      { class: "ed-btn primary", id: "edQuickSimRunBtn" },
+      this.quickSimRunning
+        ? (zh ? "推演中 (Worker)..." : "Running (Worker)...")
+        : (zh ? "▶ 运行 5 种子快速推演" : "▶ Run 5-Seed Headless Sim"),
+    );
+    runBtn.disabled = this.quickSimRunning || !validation.valid;
+    runBtn.onclick = () => { this.runQuickSim(false); };
+    head.append(runBtn);
+
+    if (this.quickSimRunning) {
+      const cancelBtn = el("button", { class: "ed-btn danger", id: "edQuickSimCancelBtn" }, zh ? "取消" : "Cancel");
+      cancelBtn.onclick = () => {
+        this.cancelQuickSim();
+        this.renderDrawer();
+      };
+      head.append(cancelBtn);
+    }
+
+    // E06: Honest backend status badge + Retry button on weight load failure.
+    const modelTag = this.quickSimBackend === "trained-f16-bin"
+      ? el("span", { class: "ed-badge ok", id: "edQuickSimBackend" }, `NN: ${this.quickSimModelVersion}`)
+      : this.quickSimBackend === "heuristic-fallback"
+        ? el("span", { class: "ed-badge warn", id: "edQuickSimBackend", title: this.quickSimLoadError ?? "" }, zh ? "⚠ 回退: 启发式规则" : "⚠ Fallback: Heuristic")
+        : el("span", { class: "ed-badge", id: "edQuickSimBackend" }, zh ? "后端: 未运行" : "Backend: Ready");
+    head.append(modelTag);
+    if (this.quickSimBackend === "heuristic-fallback") {
+      const retryBtn = el("button", { class: "ed-btn", id: "edQuickSimRetryBtn" }, zh ? "重试加载模型" : "Retry NN");
+      retryBtn.onclick = () => { this.runQuickSim(true); };
+      head.append(retryBtn);
+    }
+    if (isStale) {
+      head.append(el("span", { class: "ed-badge warn", id: "edQuickSimStale" }, zh ? "结果已过期 — 请重跑" : "STALE — Re-run"));
+    }
+    head.append(el("span", { class: "ed-hint" }, zh
+      ? "判据：蓝方舰损胜负（≥1舰沉没或舰体<50%为红胜；文本/观察目标不在快速推演中评分）"
+      : "Criteria: Blue hull damage (Red Win: ≥1 sunk or hull <50%; text/observe objectives not scored)"));
     container.append(head);
 
-    if (!this.quickSimResults) {
-      container.append(el("div", { class: "ed-hint" }, "Click Run to benchmark this campaign's balance across 5 deterministic seeds."));
+    if (!validation.valid) {
+      container.append(el("div", { class: "ed-hint" }, zh
+        ? `当前剧本有 ${validation.issues.length} 项校验错误，请修复后再运行快速推演。`
+        : `Scenario has ${validation.issues.length} validation error(s). Fix them before running Quick Sim.`));
       return;
     }
 
+    if (!this.quickSimResults) {
+      container.append(el("div", { class: "ed-hint" }, zh
+        ? "点击运行按钮，在后台 Worker 中以 5 个固定种子对比 Classic / Tactical / Ruthless。"
+        : "Click Run to benchmark this campaign across 5 deterministic seeds in a background Web Worker."));
+      return;
+    }
+
+    const scrollWrap = el("div", { class: "ed-table-scroll" });
     const table = el("table", { class: "ed-quicksim-table", id: "edQuickSimTable" });
     const thead = el("thead");
     const headRow = el("tr");
-    for (const h of [
-      "Mode", "Blue Surv %", "Blue Hull %", "Red Win %",
-      "AShM Hits", "SEAD Hits", "Peak Incoming", "Sat (s)",
-      "Red Losses", "Score", "Sim ms",
-    ]) {
-      headRow.append(el("th", {}, h));
+    const cols: Array<[string, string]> = zh
+      ? [
+          ["模式", "指挥模式"],
+          ["蓝舰存活%", "蓝方舰艇存活率"],
+          ["蓝舰血量%", "蓝方剩余舰体百分比"],
+          ["红方舰损胜率", "蓝方≥1舰沉没或总舰体<50%的比例（不计入文本/观察目标）"],
+          ["反舰命中", "平均反舰导弹命中数"],
+          ["SEAD命中", "平均反辐射导弹命中数"],
+          ["峰值来袭", "单步最高来袭导弹数"],
+          ["饱和时长(s)", "蓝方火控通道全部占满的累计秒数"],
+          ["红方损失", "平均红方舰机损失"],
+          ["综合分", "红方综合战果评分"],
+          ["耗时(ms)", "单局推演耗时（毫秒）"],
+        ]
+      : [
+          ["Mode", "Command mode"],
+          ["Blue Surv %", "Blue ship survival rate"],
+          ["Blue Hull %", "Blue hull remaining %"],
+          ["Red Win % (Hull)", "Blue hull-damage win criteria (>=1 sunk or hull <50%; text/observe objectives not scored)"],
+          ["AShM Hits", "Average anti-ship missile hits"],
+          ["SEAD Hits", "Average ARM hits"],
+          ["Peak Incoming", "Peak simultaneous incoming missiles"],
+          ["SAT (s)", "Seconds with all Blue fire-control channels saturated"],
+          ["Red Losses", "Average Red ship/aircraft losses"],
+          ["Score", "Composite Red tactical score"],
+          ["Sim ms", "Average simulation wall time (ms)"],
+        ];
+    for (const [label, title] of cols) {
+      headRow.append(el("th", { title }, label));
     }
     thead.append(headRow);
     table.append(thead);
     const tbody = el("tbody");
     for (const r of this.quickSimResults) {
       const tr = el("tr");
-      const label = r.mode === "off" ? "Classic C2" : r.mode === "tactical" ? "Acommander Tactical" : "Acommander Ruthless";
+      const label = r.mode === "off"
+        ? (zh ? "经典 C2" : "Classic C2")
+        : r.mode === "tactical"
+          ? (zh ? "Acommander 战术" : "Acommander Tactical")
+          : (zh ? "Acommander 冷酷" : "Acommander Ruthless");
       const labelCell = el("td");
       labelCell.append(el("strong", {}, label));
       tr.append(
@@ -2563,7 +2931,13 @@ export class ScenarioEditorApp {
       tbody.append(tr);
     }
     table.append(tbody);
-    container.append(table);
+    scrollWrap.append(table);
+    container.append(scrollWrap);
+
+    const allNotes = [...new Set(this.quickSimResults.flatMap((r) => r.notes ?? []))];
+    if (allNotes.length > 0) {
+      container.append(el("div", { class: "ed-hint", style: "margin-top:6px;" }, `ℹ ${allNotes.join(" | ")}`));
+    }
   }
 
   private renderJsonTab(container: HTMLElement): void {

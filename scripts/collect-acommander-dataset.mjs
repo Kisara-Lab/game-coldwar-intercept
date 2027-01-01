@@ -29,7 +29,7 @@ if (!isMainThread) {
   const writeLine = async (line) => {
     if (!shardStream) return;
     if (!shardStream.write(line)) {
-      await new Promise((res) => shardStream.once("drain", res));
+      await new Promise((res) => { shardStream.once("drain", res); });
     }
   };
   let sampleCount = 0;
@@ -297,7 +297,7 @@ if (!isMainThread) {
   }
 
   if (shardStream) {
-    await new Promise((res) => shardStream.end(res));
+    await new Promise((res) => { shardStream.end(res); });
   }
   parentPort.postMessage({
     sampleCount,

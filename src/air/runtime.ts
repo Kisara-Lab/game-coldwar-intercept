@@ -2359,11 +2359,11 @@ export class AirCombatSystem {
           !hardpoint.targetId
         )
           continue;
-        // R18: Re-validate aircraft survival & strike-wave abort status immediately before weapon release.
-        const waveAborted = aircraft.scenarioStrikeWaveId
-          ? this.strikeWaveRuntime.isAborted(aircraft.scenarioStrikeWaveId)
+        // R18: Re-validate aircraft survival & strike-wave abort/egress status immediately before weapon release.
+        const waveClosed = aircraft.scenarioStrikeWaveId
+          ? this.strikeWaveRuntime.isClosed(aircraft.scenarioStrikeWaveId)
           : false;
-        if (!aircraft.alive || aircraft.state === "disabled" || aircraft.state === "departed-safe" || waveAborted) {
+        if (!aircraft.alive || aircraft.state === "disabled" || aircraft.state === "departed-safe" || waveClosed) {
           hardpoint.state = "ready";
           hardpoint.releaseAt = Infinity;
           hardpoint.targetId = null;

@@ -247,7 +247,9 @@ export function trySaveDraft(slotId: string, document: ScenarioDocument): SaveDr
 }
 
 export function saveDraft(slotId: string, document: ScenarioDocument): EditorDraftSlotMeta {
-  return trySaveDraft(slotId, document).meta;
+  const res = trySaveDraft(slotId, document);
+  if (!res.ok) throw new Error(res.error ?? "Failed to save scenario draft");
+  return res.meta;
 }
 
 export function loadDraft(slotId: string): ScenarioDocument | null {

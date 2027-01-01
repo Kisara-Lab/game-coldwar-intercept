@@ -595,6 +595,10 @@ def main():
     # Stage 2: Online Advantage-Weighted RL fine-tuning loop
     rl_opt = torch.optim.AdamW(model.parameters(), lr=6e-4, weight_decay=1e-4)
     rl_history = []
+    last_updated_round = 0
+    last_validated_round = 0
+    last_roll_stats = None
+    last_rl_loss = 0.0
     for rnd in range(1, args.rl_rounds + 1):
         rt0 = time.time()
         export_acmd_fp16(model, tmp_bin, base_meta)
@@ -622,10 +626,15 @@ def main():
                 rl_loss_sum += loss.item()
                 rl_steps += 1
 
+        if rl_steps > 0:
+            last_updated_round = rnd
+            last_roll_stats = roll_stats
+            last_rl_loss = rl_loss_sum / max(1, rl_steps)
         torch.save(model.state_dict(), work_dir / f"rl_round_{rnd:02d}.pt")
         if rnd % 3 == 0 or rnd == args.rl_rounds:
             export_acmd_fp16(model, tmp_bin, base_meta)
             ev = run_heldout_eval(bundle_path, tmp_bin, 100, base_seed=800000)
+            last_validated_round = rnd
             r_score = ev["ruthless"]["avgCompositeRedScore"]
             t_score = ev["tactical"]["avgCompositeRedScore"]
             o_score = ev["off"]["avgCompositeRedScore"]
@@ -638,6 +647,21 @@ def main():
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         else:
             print(f"  RL Round {rnd:02d}/{args.rl_rounds} ({time.time()-rt0:.1f}s) | rollout={roll_stats['nnAvg']:.1f} vs {roll_stats['classicAvg']:.1f} | loss={rl_loss_sum/max(1,rl_steps):.4f} | samples={len(rl_rows)}", flush=True)
+
+    # Validate the latest updated RL checkpoint if a later empty round skipped the periodic eval.
+    if last_updated_round > last_validated_round:
+        export_acmd_fp16(model, tmp_bin, base_meta)
+        ev = run_heldout_eval(bundle_path, tmp_bin, 100, base_seed=800000)
+        r_score = ev["ruthless"]["avgCompositeRedScore"]
+        t_score = ev["tactical"]["avgCompositeRedScore"]
+        o_score = ev["off"]["avgCompositeRedScore"]
+        print(f"  RL Round {last_updated_round:02d}/{args.rl_rounds} (final-catchup) | loss={last_rl_loss:.4f} | val off={o_score:.1f} tac={t_score:.1f} ruth={r_score:.1f}", flush=True)
+        rl_history.append({"round": last_updated_round, "rollout": last_roll_stats, "validation": ev})
+        if t_score > o_score and r_score >= t_score and r_score >= best_rl_score:
+            has_passing_candidate = True
+            best_rl_score = r_score
+            best_val = ev
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
     # T09: NEVER overwrite existing model weights when no candidate passes validation gates!
     model.load_state_dict(best_state)

@@ -246,6 +246,7 @@ interface SimMissile {
   eta: number;
   axisAngleRad: number;
   detectedByBlue: boolean;
+  detectedByShipIds: Set<string>;
   engagedByShipId: string | null;
   interceptAt: number;
 }
@@ -1068,6 +1069,7 @@ export function runHeadlessBattle(
         eta: simTime + dist / Math.max(1e-4, spec.speed * scale),
         axisAngleRad: Math.atan2(oz - target.z, ox - target.x),
         detectedByBlue: false,
+        detectedByShipIds: new Set(),
         engagedByShipId: null,
         interceptAt: Infinity,
       });
@@ -1171,15 +1173,19 @@ export function runHeadlessBattle(
       return undefined;
     };
 
-    // Helper: pick an observed Blue ship track strictly from fogState (Q06: zero omniscience leak)
+    // Helper: pick an observed Blue ship track strictly from fogState (Q06: zero omniscience leak).
+    // Returns estimated track position for maneuvering/range/aiming; physical SimShip is used only by ID at impact settlement.
     const observedBlueShipTracks = fogState.blueTracks.filter((t) => t.classification === "ship");
-    const resolveObservedShip = (order: AcommanderUnitOrder | undefined, useCursor: boolean): SimShip | undefined => {
+    type ObservedShipRef = { ship: SimShip; estX: number; estZ: number; trackId: string };
+    const resolveObservedShip = (order: AcommanderUnitOrder | undefined, useCursor: boolean): ObservedShipRef | undefined => {
       if (order?.targetTrackId && observedTrackById.has(order.targetTrackId)) {
         const track = observedTrackById.get(order.targetTrackId)!;
         if (track.classification === "ship") {
           const id = trackIdToEntityId(track.trackId);
           const match = id ? blueShipsNow.find((s) => s.id === id) : undefined;
-          if (match) return match;
+          if (match) {
+            return { ship: match, estX: track.estimatedPosition[0], estZ: track.estimatedPosition[2], trackId: track.trackId };
+          }
         }
       }
       if (observedBlueShipTracks.length === 0) return undefined;
@@ -1187,7 +1193,10 @@ export function runHeadlessBattle(
         ? observedBlueShipTracks[classicTargetCursor % observedBlueShipTracks.length]
         : observedBlueShipTracks[0];
       const pickId = trackIdToEntityId(pickTrack.trackId);
-      return pickId ? blueShipsNow.find((s) => s.id === pickId) : undefined;
+      const match = pickId ? blueShipsNow.find((s) => s.id === pickId) : undefined;
+      return match
+        ? { ship: match, estX: pickTrack.estimatedPosition[0], estZ: pickTrack.estimatedPosition[2], trackId: pickTrack.trackId }
+        : undefined;
     };
 
     // 2. Red Air movement & weapon release
@@ -1227,8 +1236,8 @@ export function runHeadlessBattle(
       }
 
       if (ac.roleCap.antiShip > 0 && ac.antiShipAmmo > 0 && blueShipTarget) {
-        const destX = order?.approachPoint ? order.approachPoint[0] : blueShipTarget.x;
-        const destZ = order?.approachPoint ? order.approachPoint[2] : blueShipTarget.z;
+        const destX = order?.approachPoint ? order.approachPoint[0] : blueShipTarget.estX;
+        const destZ = order?.approachPoint ? order.approachPoint[2] : blueShipTarget.estZ;
         const dx = destX - ac.x;
         const dz = destZ - ac.z;
         const distDest = Math.hypot(dx, dz);
@@ -1241,7 +1250,7 @@ export function runHeadlessBattle(
           ac.z += ac.vz * dt;
         }
 
-        const distTarget = Math.hypot(blueShipTarget.x - ac.x, blueShipTarget.z - ac.z);
+        const distTarget = Math.hypot(blueShipTarget.estX - ac.x, blueShipTarget.estZ - ac.z);
         const tof = distTarget / Math.max(1e-4, ac.missileSpeed);
         const totReady = !order?.jointTotAt || simTime + tof >= order.jointTotAt - 2.5 || distTarget < ac.weaponRange * 0.45;
         // Q04: Strictly honor holdFire without +60 bypass; Q08: launchZone & strikeWave window; Q28: minRange..maxRange
@@ -1267,20 +1276,20 @@ export function runHeadlessBattle(
               ? (resolveObservedShip(undefined, true) ?? blueShipTarget)
               : blueShipTarget;
             if (unitMode === "off") classicTargetCursor++;
-            if (!observedTrackById.has(`TRK-${target.id}`)) commanderFogViolations++;
+            if (!observedTrackById.has(target.trackId)) commanderFogViolations++;
             ac.antiShipAmmo--;
             antiShipLaunched++;
             recordSalvoLaunch(salvoKey, simTime);
-            const dT = Math.hypot(target.x - ac.x, target.z - ac.z);
-            const axisAngle = Math.atan2(ac.z - target.z, ac.x - target.x);
-            const pkPenalty = estimateWeatherAttenuation(ac.x, ac.z, target.x, target.z, weatherFronts) * 0.12;
+            const dT = Math.hypot(target.estX - ac.x, target.estZ - ac.z);
+            const axisAngle = Math.atan2(ac.z - target.estZ, ac.x - target.estX);
+            const pkPenalty = estimateWeatherAttenuation(ac.x, ac.z, target.estX, target.estZ, weatherFronts) * 0.12;
             missiles.push({
               id: ++missileSerial,
               side: "red",
               kind: "ashm",
               shooterId: ac.id,
               salvoKey,
-              targetId: target.id,
+              targetId: target.ship.id,
               x: ac.x,
               z: ac.z,
               speed: ac.missileSpeed,
@@ -1292,6 +1301,7 @@ export function runHeadlessBattle(
               eta: simTime + dT / Math.max(1e-4, ac.missileSpeed),
               axisAngleRad: axisAngle,
               detectedByBlue: false,
+              detectedByShipIds: new Set(),
               engagedByShipId: null,
               interceptAt: Infinity,
             });
@@ -1300,19 +1310,21 @@ export function runHeadlessBattle(
         }
       } else if (ac.roleCap.sead > 0 && ac.armAmmo > 0) {
         // Q29: SEAD strictly requires an observed emitting Blue ship track — NO fallback to silent ships!
-        const emittingTarget = (() => {
-          if (blueShipTarget && !blueShipTarget.radarSilent && blueShipTarget.radarHealth > 0.25) return blueShipTarget;
+        const emittingTarget: ObservedShipRef | undefined = (() => {
+          if (blueShipTarget && !blueShipTarget.ship.radarSilent && blueShipTarget.ship.radarHealth > 0.25) return blueShipTarget;
           for (const t of observedBlueShipTracks) {
             if (t.esmStrength <= 0.15) continue;
             const id = trackIdToEntityId(t.trackId);
             const s = id ? blueShipsNow.find((b) => b.id === id) : undefined;
-            if (s && !s.radarSilent && s.radarHealth > 0.25) return s;
+            if (s && !s.radarSilent && s.radarHealth > 0.25) {
+              return { ship: s, estX: t.estimatedPosition[0], estZ: t.estimatedPosition[2], trackId: t.trackId };
+            }
           }
           return undefined;
         })();
         if (!emittingTarget) continue;
-        const dx = emittingTarget.x - ac.x;
-        const dz = emittingTarget.z - ac.z;
+        const dx = emittingTarget.estX - ac.x;
+        const dz = emittingTarget.estZ - ac.z;
         const dist = Math.hypot(dx, dz);
         if (dist > ac.weaponRange * 0.72) {
           ac.vx = (dx / dist) * ac.speed;
@@ -1337,14 +1349,14 @@ export function runHeadlessBattle(
           seadLaunched++;
           const salvoKey = `${ac.id}:${Math.floor(simTime / 4)}`;
           recordSalvoLaunch(salvoKey, simTime);
-          const axisAngle = Math.atan2(ac.z - emittingTarget.z, ac.x - emittingTarget.x);
+          const axisAngle = Math.atan2(ac.z - emittingTarget.estZ, ac.x - emittingTarget.estX);
           missiles.push({
             id: ++missileSerial,
             side: "red",
             kind: "arm",
             shooterId: ac.id,
             salvoKey,
-            targetId: emittingTarget.id,
+            targetId: emittingTarget.ship.id,
             x: ac.x,
             z: ac.z,
             speed: ac.missileSpeed,
@@ -1356,6 +1368,7 @@ export function runHeadlessBattle(
             eta: simTime + dist / Math.max(1e-4, ac.missileSpeed),
             axisAngleRad: axisAngle,
             detectedByBlue: false,
+            detectedByShipIds: new Set(),
             engagedByShipId: null,
             interceptAt: Infinity,
           });
@@ -1417,10 +1430,10 @@ export function runHeadlessBattle(
       }
       if (rShip.surfaceAmmo <= 0) continue;
 
-      const dist = Math.hypot(target.x - rShip.x, target.z - rShip.z);
+      const dist = Math.hypot(target.estX - rShip.x, target.estZ - rShip.z);
       if (dist > rShip.surfaceRange * 0.85 && rShip.speed > 0) {
-        rShip.vx = ((target.x - rShip.x) / dist) * rShip.speed;
-        rShip.vz = ((target.z - rShip.z) / dist) * rShip.speed;
+        rShip.vx = ((target.estX - rShip.x) / dist) * rShip.speed;
+        rShip.vz = ((target.estZ - rShip.z) / dist) * rShip.speed;
         rShip.x += rShip.vx * dt;
         rShip.z += rShip.vz * dt;
       }
@@ -1436,14 +1449,14 @@ export function runHeadlessBattle(
           rShip.surfaceAmmo--;
           antiShipLaunched++;
           recordSalvoLaunch(salvoKey, simTime);
-          const axisAngle = Math.atan2(rShip.z - tShip.z, rShip.x - tShip.x);
+          const axisAngle = Math.atan2(rShip.z - tShip.estZ, rShip.x - tShip.estX);
           missiles.push({
             id: ++missileSerial,
             side: "red",
             kind: "ashm",
             shooterId: rShip.id,
             salvoKey,
-            targetId: tShip.id,
+            targetId: tShip.ship.id,
             x: rShip.x,
             z: rShip.z,
             speed: rShip.surfaceSpeed,
@@ -1455,6 +1468,7 @@ export function runHeadlessBattle(
             eta: simTime + dist / Math.max(1e-4, rShip.surfaceSpeed),
             axisAngleRad: axisAngle,
             detectedByBlue: false,
+            detectedByShipIds: new Set(),
             engagedByShipId: null,
             interceptAt: Infinity,
           });
@@ -1556,21 +1570,32 @@ export function runHeadlessBattle(
       m.x += mvx * dt;
       m.z += mvz * dt;
 
-      // Detection (Q17: silent radar limits self-detection to short passive/visual range)
-      const weatherAtten = estimateWeatherAttenuation(targetShip.x, targetShip.z, m.x, m.z, weatherFronts);
-      const activeFactor = targetShip.radarSilent ? 0.14 : targetShip.radarHealth;
-      const effectiveDetect = detectRangeBase * activeFactor * (1 - weatherAtten * 0.45);
+      // Per-ship detection (Q17: silent radar limits self-detection; CEC sharing requires a qualifying detecting ship)
       const dAfter = Math.hypot(targetShip.x - m.x, targetShip.z - m.z);
-      if (!m.detectedByBlue && dAfter <= effectiveDetect) m.detectedByBlue = true;
+      for (const bShip of blueShipsNow) {
+        if (!bShip.alive) continue;
+        const shipWeatherAtten = estimateWeatherAttenuation(bShip.x, bShip.z, m.x, m.z, weatherFronts);
+        const shipActiveFactor = bShip.radarSilent ? 0.14 : bShip.radarHealth;
+        const shipEffectiveDetect = detectRangeBase * shipActiveFactor * (1 - shipWeatherAtten * 0.45);
+        const dShip = Math.hypot(bShip.x - m.x, bShip.z - m.z);
+        if (dShip <= shipEffectiveDetect) {
+          m.detectedByShipIds.add(bShip.id);
+        }
+      }
+      m.detectedByBlue = m.detectedByShipIds.size > 0;
       if (m.detectedByBlue) incomingDetected++;
 
       // Assign available Blue SAM channel (Q17 autoFire, Q22 multi-axis slew penalty, Q30 real intercept solver, Q31 re-check alive)
       if (effectiveBlueAutoFire && m.detectedByBlue && !m.engagedByShipId) {
+        const hasQualifyingCecTrack = blueHasCec && [...m.detectedByShipIds].some((detId) => {
+          const det = ships.find((s) => s.id === detId);
+          return Boolean(det && det.alive && det.hasCecCapability && !det.radarSilent && det.radarHealth > 0.2);
+        });
         const eligibleShooters = ships
           .filter((s) =>
             s.side === "blue" &&
             s.alive &&
-            (s.id === targetShip.id || blueHasCec || s.hasCecCapability) &&
+            (m.detectedByShipIds.has(s.id) || (hasQualifyingCecTrack && s.hasCecCapability)) &&
             s.samAmmo > 0 &&
             !s.radarSilent &&
             s.fireControlHealth > 0.15,

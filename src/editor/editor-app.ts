@@ -636,10 +636,71 @@ export class ScenarioEditorApp {
       window.clearTimeout(this.autoSaveTimer);
       this.autoSaveTimer = null;
     }
-    const payload = this.pendingSavePayload;
-    this.pendingSavePayload = null;
-    if (payload) return this.persistDraft(payload.slotId, payload.doc);
-    return this.saveError === null;
+    if (this.pendingSavePayload) {
+      const payload = this.pendingSavePayload;
+      const ok = this.persistDraft(payload.slotId, payload.doc);
+      if (ok) this.pendingSavePayload = null;
+      return ok;
+    }
+    if (this.saveError !== null) {
+      return this.persistDraft(this.slotId, this.doc);
+    }
+    return true;
+  }
+
+  private ensureSavedBeforeLeave(): boolean {
+    if (this.flushSave()) return true;
+    const discard = window.confirm(
+      getLanguage() === "zh-CN"
+        ? "当前草稿保存失败（可能超出存储空间）。是否放弃未保存修改并继续？"
+        : "Current draft could not be saved (storage error). Discard unsaved changes and continue?",
+    );
+    if (discard) {
+      this.pendingSavePayload = null;
+      this.saveError = null;
+      return true;
+    }
+    this.renderToolbar();
+    this.toast(this.saveError ?? "Failed to save draft");
+    return false;
+  }
+
+  private bindFormationToStrikeWave(d: MutableDoc, formationId: string, nextWaveId: string | undefined): void {
+    const cleanedWaves = (d.strikeWaves ?? []).map((w) => {
+      const filtered = w.shooterFormationIds.filter((id) => id !== formationId);
+      if (w.id === nextWaveId) {
+        return { ...w, shooterFormationIds: [...filtered, formationId] };
+      }
+      return filtered.length === w.shooterFormationIds.length ? w : { ...w, shooterFormationIds: filtered };
+    });
+    d.strikeWaves = cleanedWaves;
+    d.forces = d.forces.map((f) => {
+      if (f.kind !== "air-formation" || f.id !== formationId) return f;
+      if (nextWaveId) return { ...f, strikeWaveId: nextWaveId };
+      const next = { ...f };
+      delete next.strikeWaveId;
+      return next;
+    });
+  }
+
+  private setStrikeWaveShooters(d: MutableDoc, waveId: string, shooterIds: string[]): void {
+    const unique = [...new Set(shooterIds)];
+    const bound = new Set(unique);
+    d.strikeWaves = (d.strikeWaves ?? []).map((w) => {
+      if (w.id === waveId) return { ...w, shooterFormationIds: unique };
+      const filtered = w.shooterFormationIds.filter((id) => !bound.has(id));
+      return filtered.length === w.shooterFormationIds.length ? w : { ...w, shooterFormationIds: filtered };
+    });
+    d.forces = d.forces.map((f) => {
+      if (f.kind !== "air-formation") return f;
+      if (bound.has(f.id)) return { ...f, strikeWaveId: waveId };
+      if (f.strikeWaveId === waveId) {
+        const next = { ...f };
+        delete next.strikeWaveId;
+        return next;
+      }
+      return f;
+    });
   }
 
   private cancelQuickSim(): void {
@@ -1037,8 +1098,11 @@ export class ScenarioEditorApp {
       slotSel.append(opt);
     }
     slotSel.onchange = () => {
-      // E02: Flush any pending edit for the previous slot before switching.
-      this.flushSave();
+      // E02: Flush any pending edit for the previous slot before switching; abort if save failed.
+      if (!this.ensureSavedBeforeLeave()) {
+        slotSel.value = this.slotId;
+        return;
+      }
       const nextSlot = slotSel.value;
       const loaded = loadDraft(nextSlot);
       if (loaded) {
@@ -1058,10 +1122,14 @@ export class ScenarioEditorApp {
 
     const newBtn = el("button", { class: "ed-btn" }, L.newBlank);
     newBtn.onclick = () => {
-      this.flushSave();
+      if (!this.ensureSavedBeforeLeave()) return;
       const id = createDraftSlotId("draft");
       const blank = createBlankScenarioDocument(`custom-${Date.now().toString(36)}`, "Untitled Scenario");
-      this.persistDraft(id, blank);
+      if (!this.persistDraft(id, blank)) {
+        this.renderToolbar();
+        this.toast(this.saveError ?? "Failed to create draft");
+        return;
+      }
       this.slotId = id;
       this.history.reset(blank);
       this.docVersion = 0;
@@ -1078,10 +1146,18 @@ export class ScenarioEditorApp {
     for (const bi of BUILT_IN_SCENARIOS) tplSel.append(el("option", { value: bi.id }, bi.metadata.title));
     tplSel.onchange = () => {
       if (!tplSel.value) return;
-      this.flushSave();
+      if (!this.ensureSavedBeforeLeave()) {
+        tplSel.value = "";
+        return;
+      }
       const cloned = copyBuiltInScenario(tplSel.value, `${tplSel.value}-edit-${Date.now().toString(36)}`);
       const id = createDraftSlotId("tpl");
-      this.persistDraft(id, cloned);
+      if (!this.persistDraft(id, cloned)) {
+        tplSel.value = "";
+        this.renderToolbar();
+        this.toast(this.saveError ?? "Failed to create template draft");
+        return;
+      }
       this.slotId = id;
       this.history.reset(cloned);
       this.docVersion = 0;
@@ -1095,16 +1171,22 @@ export class ScenarioEditorApp {
 
     const dupBtn = el("button", { class: "ed-btn" }, L.dup);
     dupBtn.onclick = () => {
-      this.flushSave();
-      saveDraft(this.slotId, this.doc);
-      const dup = duplicateDraft(this.slotId);
-      if (dup) {
-        this.slotId = dup.meta.slotId;
-        this.history.reset(dup.document);
-        this.docVersion = 0;
-        this.resetQuickSimState();
-        this.renderAll();
-        this.toast("Draft duplicated");
+      if (!this.ensureSavedBeforeLeave()) return;
+      try {
+        saveDraft(this.slotId, this.doc);
+        const dup = duplicateDraft(this.slotId);
+        if (dup) {
+          this.slotId = dup.meta.slotId;
+          this.history.reset(dup.document);
+          this.docVersion = 0;
+          this.resetQuickSimState();
+          this.renderAll();
+          this.toast("Draft duplicated");
+        }
+      } catch (err) {
+        this.saveError = err instanceof Error ? err.message : String(err);
+        this.renderToolbar();
+        this.toast(`Duplicate error: ${this.saveError}`);
       }
     };
 
@@ -1145,6 +1227,10 @@ export class ScenarioEditorApp {
     fileInput.onchange = async () => {
       const f = fileInput.files?.[0];
       if (!f) return;
+      if (!this.ensureSavedBeforeLeave()) {
+        fileInput.value = "";
+        return;
+      }
       try {
         const imported = importScenarioJson(await f.text());
         const id = createDraftSlotId("imp");
@@ -1871,7 +1957,10 @@ export class ScenarioEditorApp {
         this.field("Weapons Hold Until (s)", this.numInput(force.weaponsHoldUntil ?? 0, (v) => updateForce({ weaponsHoldUntil: v > 0 ? v : undefined }))),
         this.field("Launch Zone", this.selectInput(force.launchZoneId ?? "", ["", ...launchZones], (v) => updateForce({ launchZoneId: v || undefined }))),
         this.field("Exit Zone", this.selectInput(force.exitZoneId ?? "", ["", ...exitZones], (v) => updateForce({ exitZoneId: v || undefined }))),
-        this.field("Strike Wave", this.selectInput(force.strikeWaveId ?? "", ["", ...strikeWaves], (v) => updateForce({ strikeWaveId: v || undefined }))),
+        this.field("Strike Wave", this.selectInput(force.strikeWaveId ?? "", ["", ...strikeWaves], (v) => {
+          this.mutate((d) => this.bindFormationToStrikeWave(d, force.id, v || undefined));
+          this.renderDrawer();
+        })),
         this.field("Protect Target", this.selectInput(force.protectedFormationId ?? "", ["", ...otherEntities], (v) => updateForce({ protectedFormationId: v || undefined }))),
       );
     }
@@ -2461,27 +2550,27 @@ export class ScenarioEditorApp {
     const addBtn = el("button", { class: "ed-btn primary", style: "margin-bottom:8px;" }, this.L.addStrike);
     addBtn.onclick = () => {
       const ids = new Set((this.doc.strikeWaves ?? []).map((w) => w.id));
-      const shooter = this.doc.forces.find((f) => f.kind === "air-formation")?.id;
+      const shooter =
+        this.doc.forces.find((f) => f.kind === "air-formation" && !f.strikeWaveId)?.id ??
+        this.doc.forces.find((f) => f.kind === "air-formation")?.id;
       const shooterSide = (this.doc.forces.find((f) => f.id === shooter)?.side === "blue" ? "blue" : "red") as "red" | "blue";
       const target = this.doc.forces.find((f) => f.kind === "ship")?.id;
       const waveId = makeUniqueId(ids, "strike");
       const sw: ScenarioStrikeWaveDefinition = {
         id: waveId,
         side: shooterSide,
-        shooterFormationIds: shooter ? [shooter] : [],
+        shooterFormationIds: [],
         targetCandidates: target ? [target] : [],
         plannedLaunchWindow: [60, 180],
         minimumShooters: 1,
         maximumShooters: 2,
         maximumWeaponsPerTarget: 2,
       };
-      // E12: Automatically bind shooter formation's strikeWaveId bidirectionally.
+      // E12: Automatically bind shooter formation bidirectionally and remove from any prior wave.
       this.mutate((d) => {
         d.strikeWaves = [...(d.strikeWaves ?? []), sw];
         if (shooter) {
-          d.forces = d.forces.map((f) =>
-            f.kind === "air-formation" && f.id === shooter ? { ...f, strikeWaveId: waveId } : f,
-          );
+          this.setStrikeWaveShooters(d, waveId, [shooter]);
         }
       });
       this.renderDrawer();
@@ -2493,19 +2582,9 @@ export class ScenarioEditorApp {
     for (const sw of this.doc.strikeWaves ?? []) {
       const patch = (p: Partial<ScenarioStrikeWaveDefinition>) => this.mutate((d) => {
         d.strikeWaves = (d.strikeWaves ?? []).map((x) => x.id === sw.id ? { ...x, ...p } : x);
-        // E12: Keep force.strikeWaveId synchronized whenever shooterFormationIds changes.
+        // E12: Keep force.strikeWaveId & prior waves synchronized whenever shooterFormationIds changes.
         if (p.shooterFormationIds) {
-          const bound = new Set(p.shooterFormationIds);
-          d.forces = d.forces.map((f) => {
-            if (f.kind !== "air-formation") return f;
-            if (bound.has(f.id)) return { ...f, strikeWaveId: sw.id };
-            if (f.strikeWaveId === sw.id) {
-              const next = { ...f };
-              delete next.strikeWaveId;
-              return next;
-            }
-            return f;
-          });
+          this.setStrikeWaveShooters(d, sw.id, p.shooterFormationIds);
         }
       });
       const card = el("div", { class: "ed-card" });

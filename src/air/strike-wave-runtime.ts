@@ -100,6 +100,11 @@ export class StrikeWaveRuntime {
     return this.waves.get(id)?.state === "aborted";
   }
 
+  isClosed(id: string) {
+    const state = this.waves.get(id)?.state;
+    return state === "aborted" || state === "egressing";
+  }
+
   recordLaunch(id: string, shooterId: string): boolean {
     const wave = this.waves.get(id);
     // R18: Do not record launches or overwrite terminal aborted/egressing state.

@@ -4292,6 +4292,28 @@ const airScenarioContext = createAirScenarioContext(() => {
         },
       })
     : null;
+  let primaryRedForceId: string | null = null;
+  const extraRedShipTargets: TargetableEntity[] = [];
+  for (const [platformId, platform] of enemyPlatformsById) {
+    if (platform === enemyPlatform) {
+      primaryRedForceId = platformId;
+      continue;
+    }
+    extraRedShipTargets.push(
+      createShipTarget({
+        id: platformId,
+        side: "red",
+        position: platform.model.position,
+        velocity: platform.velocity,
+        radarCrossSection: platform.definition.radarCrossSection,
+        alive: !platform.destroyed,
+        applyDamage: (damage) => {
+          platform.hullIntegrity = Math.max(0, platform.hullIntegrity - damage);
+          if (platform.hullIntegrity <= 0) platform.destroyed = true;
+        },
+      }),
+    );
+  }
   const blueLinkEntity = createShipTarget({
     id: "blue-surface-ship",
     side: "blue",
@@ -4330,13 +4352,21 @@ const airScenarioContext = createAirScenarioContext(() => {
     blueVelocity,
     blueRcs: activeShip.platform.radarRcs,
     blueAlive: hullIntegrity > 0,
-    additionalTargets: fleetIntegration?.companionTargets() ?? [],
-    targetAliases: activeScenarioDocument
-      ? Object.fromEntries(activeScenarioDocument.forces.flatMap((force) =>
-          force.kind === "ship" && force.side === "blue" && force.formationRole === "command"
-            ? [[force.id, "blue-surface-ship"]]
-            : []))
-      : undefined,
+    additionalTargets: [...(fleetIntegration?.companionTargets() ?? []), ...extraRedShipTargets],
+    targetAliases: (() => {
+      const entries: Array<[string, string]> = [];
+      if (activeScenarioDocument) {
+        for (const force of activeScenarioDocument.forces) {
+          if (force.kind === "ship" && force.side === "blue" && force.formationRole === "command") {
+            entries.push([force.id, "blue-surface-ship"]);
+          }
+        }
+      }
+      if (primaryRedForceId && primaryRedForceId !== "red-surface-ship") {
+        entries.push([primaryRedForceId, "red-surface-ship"]);
+      }
+      return entries.length > 0 ? Object.fromEntries(entries) : undefined;
+    })(),
     redShip,
     redShipTelemetry: redShipTel,
     acommanderExclusionZones,

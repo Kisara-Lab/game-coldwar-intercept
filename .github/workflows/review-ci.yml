@@ -72,7 +72,8 @@ jobs:
           npm run verify:air-engagement-settlement &&
           npm run verify:soviet-sead-era &&
           npm run verify:issue-fixes &&
-          npm run verify:audit-172-184
+          npm run verify:audit-172-184 &&
+          npm run verify:acommander
 
   domain-verification:
     name: Domain verification

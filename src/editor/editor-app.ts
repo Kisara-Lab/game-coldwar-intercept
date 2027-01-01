@@ -1227,16 +1227,19 @@ export class ScenarioEditorApp {
     fileInput.onchange = async () => {
       const f = fileInput.files?.[0];
       if (!f) return;
-      if (!this.ensureSavedBeforeLeave()) {
-        fileInput.value = "";
-        return;
-      }
       try {
         const imported = importScenarioJson(await f.text());
+        // Re-check dirty/pending saves after async file read so edits made during read are never lost or overwrite activeSlotId.
+        if (!this.ensureSavedBeforeLeave()) {
+          fileInput.value = "";
+          return;
+        }
         const id = createDraftSlotId("imp");
         saveDraft(id, imported);
         this.slotId = id;
         this.history.reset(imported);
+        this.docVersion = 0;
+        this.resetQuickSimState();
         this.selection = null;
         this.multiSelection = [];
         this.renderAll();

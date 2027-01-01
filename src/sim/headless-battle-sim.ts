@@ -1570,8 +1570,9 @@ export function runHeadlessBattle(
       m.x += mvx * dt;
       m.z += mvz * dt;
 
-      // Per-ship detection (Q17: silent radar limits self-detection; CEC sharing requires a qualifying detecting ship)
+      // Per-ship current-tick detection (Q17: silent radar limits self-detection; clear stale detections every tick)
       const dAfter = Math.hypot(targetShip.x - m.x, targetShip.z - m.z);
+      m.detectedByShipIds.clear();
       for (const bShip of blueShipsNow) {
         if (!bShip.alive) continue;
         const shipWeatherAtten = estimateWeatherAttenuation(bShip.x, bShip.z, m.x, m.z, weatherFronts);
@@ -1587,10 +1588,14 @@ export function runHeadlessBattle(
 
       // Assign available Blue SAM channel (Q17 autoFire, Q22 multi-axis slew penalty, Q30 real intercept solver, Q31 re-check alive)
       if (effectiveBlueAutoFire && m.detectedByBlue && !m.engagedByShipId) {
-        const hasQualifyingCecTrack = blueHasCec && [...m.detectedByShipIds].some((detId) => {
-          const det = ships.find((s) => s.id === detId);
-          return Boolean(det && det.alive && det.hasCecCapability && !det.radarSilent && det.radarHealth > 0.2);
-        });
+        // Require a live, actively emitting, CEC-capable ship holding a current-tick detection AND working comms link.
+        const hasQualifyingCecTrack =
+          blueHasCec &&
+          commsReliability >= 0.15 &&
+          [...m.detectedByShipIds].some((detId) => {
+            const det = ships.find((s) => s.id === detId);
+            return Boolean(det && det.alive && det.hasCecCapability && !det.radarSilent && det.radarHealth > 0.2);
+          });
         const eligibleShooters = ships
           .filter((s) =>
             s.side === "blue" &&

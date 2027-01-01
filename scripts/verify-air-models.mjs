@@ -200,17 +200,17 @@ const result = definitions.map(definition => {
     model.traverse(object => {
       if (object.name.startsWith("f14-intake-throat:")) intakeThroats.push(object);
     });
-    const hasBatchedUltra = Boolean(model.getObjectByName("aircraft-tier:ultra")) ||
+    const hasBatchedUltra = Boolean(model.userData?.staticBatchStats?.mergedBatches > 0) ||
       (() => {
         let batchedCount = 0;
-        model.traverse(o => { if (o.userData?.staticBatched || o.name.startsWith("static-batch") || o.name.startsWith("batched-")) batchedCount++; });
+        model.traverse(o => { if (o.userData?._staticMergedBatch) batchedCount++; });
         return batchedCount > 0;
       })();
     f14IntakeThroatsValid =
       (intakeThroats.length === 6 && intakeThroats.every(throat =>
         throat.parent?.name.startsWith("f14-intake:") && throat.position.z > 0,
       )) ||
-      (intakeThroats.length === 0 && hasBatchedUltra && (registration?.ultra?.length ?? 0) > 0);
+      (intakeThroats.length === 0 && hasBatchedUltra && (registration?.high?.length ?? 0) > 0);
     const portTailBeacon = model.getObjectByName("f14-vertical-tail-anti-collision:port:ultra");
     f14PortTailBeaconAttached = portTailBeacon
       ? Boolean(
@@ -218,7 +218,7 @@ const result = definitions.map(definition => {
           portTailBeacon.position.y > 1.2 &&
           Math.abs(portTailBeacon.position.z) < 0.2,
         )
-      : (hasBatchedUltra && (registration?.ultra?.length ?? 0) > 0);
+      : (hasBatchedUltra && (registration?.high?.length ?? 0) > 0);
     f14GloveRailContactValid = definition.mounts
       .filter(id => id.startsWith("wing-"))
       .every(id => Math.abs(

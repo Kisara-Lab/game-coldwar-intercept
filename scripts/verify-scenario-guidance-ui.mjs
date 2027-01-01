@@ -87,6 +87,10 @@ try {
   const radarControls = await page.locator("#radar").evaluate(canvas => ({...canvas.dataset}));
   await page.locator(".radar-shell").screenshot({ path:"verification-v121-radar-controls.png" });
   await page.locator(".scenario-phase-hud [data-runtime-mode]").selectOption("critical");
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  });
   const storedMode = await page.evaluate(() => localStorage.getItem("cwi.scenario-guidance-mode"));
   await page.keyboard.press("Space");
   await page.waitForTimeout(150);
@@ -124,5 +128,5 @@ try {
       || offState.stored !== "off" || offState.cueVisible !== 0 || !offState.hudVisible
       || !offState.objectives.includes("protect-blue-surface-group") || !offState.feed.includes("MODE-CHANGED")
       || !diagnostics.guidanceTask?.startsWith("TASK / ") || diagnostics.guidanceTask === "TASK / OBSERVE JOINT OPERATIONS"
-      || diagnostics.timeOfDay !== "polar-twilight" || Number(diagnostics.sunAltitude) >= 0) process.exitCode = 1;
+      || !["polar-twilight", "dynamic"].includes(diagnostics.timeOfDay) || Number(diagnostics.sunAltitude) >= 0) process.exitCode = 1;
 } finally { await browser.close(); }

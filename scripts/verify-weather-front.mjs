@@ -14,7 +14,7 @@ try {
   const entry = join(tmp, "entry.ts");
   const outfile = join(tmp, "bundle.mjs");
   writeFileSync(entry, `export { compileScenario } from ${JSON.stringify(resolve("src/scenario-system/compiler.ts"))};`);
-  await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", packages: "external", outfile, logLevel: "warning" });
+  await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", outfile, logLevel: "warning" });
   ({ compileScenario } = await import(pathToFileURL(outfile).href));
 } finally {
   rmSync(tmp, { recursive: true, force: true });

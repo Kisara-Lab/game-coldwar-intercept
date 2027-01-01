@@ -389,20 +389,20 @@ const clampNorm = (v: number, lo: number, hi: number): number => (v < lo ? lo : 
  *   Decoding returns signed offset -(leadSeconds) relative to baseJointTot.
  * - For strike tactics: offsetSeconds relative to baseJointTot scaled by mode buffer.
  */
-export function encodeTotLead(leadOrOffsetSeconds: number, tactic: AcommanderTactic, ruthless: boolean): number {
+export function encodeTotLead(leadOrOffsetSeconds: number, tactic: AcommanderTactic, _ruthless: boolean): number {
   if (tactic === "sead-lead") {
     return clampNorm((leadOrOffsetSeconds - 7) / 4, -1, 1);
   }
-  const scale = ruthless ? 2.5 : 5.0;
+  const scale = 1.5;
   return clampNorm(leadOrOffsetSeconds / scale, -1, 1);
 }
 
-export function decodeTotLeadOffset(totLeadNorm: number, tactic: AcommanderTactic, ruthless: boolean): number {
+export function decodeTotLeadOffset(totLeadNorm: number, tactic: AcommanderTactic, _ruthless: boolean): number {
   const n = clampNorm(totLeadNorm, -1, 1);
   if (tactic === "sead-lead") {
     return -(7 + n * 4);
   }
-  return n * (ruthless ? 2.5 : 5.0);
+  return n * 1.5;
 }
 
 /** Shared strike eligibility check (Q25) used by both heuristic and neural planners. */
@@ -411,6 +411,32 @@ export function isEligibleStrikeUnit(u: AcommanderFogOfWarState["redUnits"][numb
     u.lockedRole === "none" &&
     u.roleCapability.antiShip > 0.4 &&
     u.antiShipAmmoRatio > 0;
+}
+
+function computeReadyMaxStrikeTof(
+  redUnits: AcommanderFogOfWarState["redUnits"],
+  focusTrack: AcommanderBlueTrackInput | null,
+): number | null {
+  if (!focusTrack) return null;
+  const inRange = redUnits.filter((u) => {
+    if (!isEligibleStrikeUnit(u)) return false;
+    const d = Math.hypot(
+      focusTrack.estimatedPosition[0] - u.position[0],
+      focusTrack.estimatedPosition[2] - u.position[2],
+    );
+    return d <= u.maxWeaponRange * 1.15;
+  });
+  const pool = inRange.some((u) => u.launcherReady) ? inRange.filter((u) => u.launcherReady) : inRange;
+  if (pool.length === 0) return null;
+  let maxTof = 0;
+  for (const u of pool) {
+    const d = Math.hypot(
+      focusTrack.estimatedPosition[0] - u.position[0],
+      focusTrack.estimatedPosition[2] - u.position[2],
+    );
+    maxTof = Math.max(maxTof, d / Math.max(1e-4, u.missileSpeed));
+  }
+  return maxTof;
 }
 
 function isTargetCompatible(
@@ -456,16 +482,10 @@ function heuristicDirective(state: AcommanderFogOfWarState): AcommanderDirective
   const focusShip: AcommanderBlueTrackInput | null = sortedShips[0] ?? blueTracks[0] ?? null;
   const aggressive = context.mode === "ruthless";
 
-  let maxStrikeTof = 0;
   const minStandoff = Math.max(1, context.worldUnitsPerKm * 8);
   const strikeUnits = redUnits.filter(isEligibleStrikeUnit);
-  if (focusShip) {
-    for (const u of strikeUnits) {
-      const d = Math.hypot(focusShip.estimatedPosition[0] - u.position[0], focusShip.estimatedPosition[2] - u.position[2]);
-      maxStrikeTof = Math.max(maxStrikeTof, d / Math.max(1e-4, u.missileSpeed));
-    }
-  }
-  const jointArrivalAt = focusShip ? context.time + maxStrikeTof + (aggressive ? 4 : 9) : null;
+  const readyMaxTof = computeReadyMaxStrikeTof(redUnits, focusShip);
+  const jointArrivalAt = focusShip && readyMaxTof !== null ? context.time + readyMaxTof + (aggressive ? 0.5 : 1.0) : null;
   const orders: AcommanderUnitOrder[] = [];
 
   let flankIndex = 0;
@@ -608,22 +628,10 @@ export function decideWithAcommander(
   }
   const focusTrack = focusIdx >= 0 ? blueTracks[focusIdx] : null;
 
-  // Compute shared Joint TOT anchor from eligible strike units aimed at the focus target
-  let maxStrikeTof = 0;
-  let strikeCount = 0;
+  // Compute shared Joint TOT anchor from ready in-range strike units aimed at the focus target
   const minStandoff = Math.max(1e-2, context.worldUnitsPerKm * 6);
-  if (focusTrack) {
-    for (const u of redUnits) {
-      if (!isEligibleStrikeUnit(u)) continue;
-      const d = Math.hypot(
-        focusTrack.estimatedPosition[0] - u.position[0],
-        focusTrack.estimatedPosition[2] - u.position[2],
-      );
-      maxStrikeTof = Math.max(maxStrikeTof, d / Math.max(1e-4, u.missileSpeed));
-      strikeCount++;
-    }
-  }
-  const baseJointTot = focusTrack && strikeCount > 0 ? context.time + maxStrikeTof + (ruthless ? 3 : 5) : null;
+  const readyMaxTof = computeReadyMaxStrikeTof(redUnits, focusTrack);
+  const baseJointTot = focusTrack && readyMaxTof !== null ? context.time + readyMaxTof + (ruthless ? 0.5 : 1.0) : null;
 
   const orders: AcommanderUnitOrder[] = [];
   for (let i = 0; i < redUnits.length; i++) {
@@ -662,8 +670,8 @@ export function decideWithAcommander(
       if (tac === "sead-lead" && u.roleCapability.sead < 0.3) s -= 4.0;
       if (tac === "aew-hunt" && u.roleCapability.escort < 0.3) s -= 4.0;
       if (tac === "cap-tieup" && u.roleCapability.escort < 0.3) s -= 4.0;
-      if (tac === "hold-regroup" && u.launcherReady && context.time >= u.weaponsHoldUntil) s -= ruthless ? 0.65 : 0.35;
-      if (tac === "commit" && u.roleCapability.antiShip > 0.4) s += ruthless ? 0.55 : 0.25;
+      if (tac === "hold-regroup" && u.launcherReady && context.time >= u.weaponsHoldUntil) s -= ruthless ? 0.9 : 0.65;
+      if (tac === "commit" && u.roleCapability.antiShip > 0.4) s += ruthless ? 0.55 : 0.35;
       if (s > bestTacScore) {
         bestTacScore = s;
         bestTacIdx = k;

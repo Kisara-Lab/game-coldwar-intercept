@@ -2293,21 +2293,22 @@ function launchInterceptor(
   // R13: Emit unified weapon-launch facts for ship-launched SAMs as well as air launches.
   const launchSide = launchShip?.side === "red" ? "red" : "blue";
   const launchPlatformId = launchShip?.id ?? fleetIntegration?.flagshipId ?? activeShip.hullNumber;
+  const defenseTargetKey = String(defenseSourceForTarget(target));
   activeObjectiveRuntime?.recordLaunch({
     time: elapsed,
     side: launchSide,
     platformId: launchPlatformId,
     weaponId: weapon,
-    targetTrackId: launchLocalTrackId ?? String(target.id),
+    targetTrackId: launchLocalTrackId ?? defenseTargetKey,
   });
   observeScenarioGuidance({
     type: "weapon-launch",
     side: launchSide,
     platformId: launchPlatformId,
-    launchId: `sam-${launchPlatformId}-${elapsed.toFixed(2)}-${target.id}`,
+    launchId: `sam-${launchPlatformId}-${elapsed.toFixed(2)}-${defenseTargetKey}`,
     weaponId: weapon,
     launcherId: launcherLabel,
-    targetTrackId: launchLocalTrackId ?? String(target.id),
+    targetTrackId: launchLocalTrackId ?? defenseTargetKey,
     releaseSource: "ship-launcher",
     physicalRelease: true,
   });
@@ -6602,66 +6603,70 @@ async function startExercise() {
       scene.add(enemyPlatform.model);
       refreshPlanarExclusions();
     }
-    enemyPlatformDamageController?.dispose();
-    enemyPlatformDamageController = attachShipDamageController(enemyPlatform.model, {
-      scene,
-      maxBreaches: 8,
-      maxFireLights: 3,
-      onEmitGpuParticles: (worldPos, kind, count, energy) => {
-        if (gpuParticlesEnabled) {
-          webGpuUltraResult?.particles?.emit({
-            kind,
-            position: worldPos,
-            count,
-            energy,
-            seed: elapsed * 29.1 + worldPos.x * 0.07,
-          });
-        }
-      },
-      onSecondaryDetonation: (worldPos) => {
-        createExplosion(worldPos);
-        createExplosion(worldPos.clone().add(new THREE.Vector3(-8, 3, -1.5)));
-      },
-    });
-    applyPlatformScenarioHealth(enemyPlatform);
-    const weaponSlot = definition.weaponSlots.find((slot) =>
-      slot.compatibleThreats.includes(kind),
-    );
-    if (activeCompiledScenario) {
-      count = 0;
-      log(`SCENARIO SURFACE PLATFORM / ${definition.name} / WEAPONS HOLD UNTIL DATA-DRIVEN AUTHORIZATION`);
-    } else if (weaponSlot?.salvoDoctrine) {
-      platformFirePlan = {
-        platform: enemyPlatform,
-        threat: kind,
-        authorizedWeapons: Math.min(requestedCount, weaponSlot.capacity),
-        committedWeapons: 0,
-        requestedInterval: interval,
-        wave: 0,
-        assessmentReadyAt: 0,
-        assessmentPending: false,
-        lastAssessment: null,
-        completed: false,
-        reinforcements: [],
-      };
-      commitPlatformFirePlanWave(platformFirePlan, true);
-      count = platformFirePlan.committedWeapons;
-    } else {
-      const reservations = reservePlatformLaunches(
-        enemyPlatform,
-        kind,
-        requestedCount,
-        0,
-        interval,
+    const primaryEnemy = enemyPlatform;
+    if (primaryEnemy) {
+      enemyPlatformDamageController?.dispose();
+      enemyPlatformDamageController = attachShipDamageController(primaryEnemy.model, {
+        scene,
+        maxBreaches: 8,
+        maxFireLights: 3,
+        onEmitGpuParticles: (worldPos, kind, count, energy) => {
+          if (gpuParticlesEnabled) {
+            webGpuUltraResult?.particles?.emit({
+              kind,
+              position: worldPos,
+              count,
+              energy,
+              seed: elapsed * 29.1 + worldPos.x * 0.07,
+            });
+          }
+        },
+        onSecondaryDetonation: (worldPos) => {
+          createExplosion(worldPos);
+          createExplosion(worldPos.clone().add(new THREE.Vector3(-8, 3, -1.5)));
+        },
+      });
+      applyPlatformScenarioHealth(primaryEnemy);
+      const weaponSlot = definition.weaponSlots.find((slot) =>
+        slot.compatibleThreats.includes(kind),
       );
-      count = reservations.length;
-      for (const reservation of reservations)
-        addMissile(
-          reservationOrigin(reservation),
+      if (activeCompiledScenario) {
+        count = 0;
+        log(`SCENARIO SURFACE PLATFORM / ${definition.name} / WEAPONS HOLD UNTIL DATA-DRIVEN AUTHORIZATION`);
+      } else if (weaponSlot?.salvoDoctrine) {
+        const plan: PlatformFirePlan = {
+          platform: primaryEnemy,
+          threat: kind,
+          authorizedWeapons: Math.min(requestedCount, weaponSlot.capacity),
+          committedWeapons: 0,
+          requestedInterval: interval,
+          wave: 0,
+          assessmentReadyAt: 0,
+          assessmentPending: false,
+          lastAssessment: null,
+          completed: false,
+          reinforcements: [],
+        };
+        platformFirePlan = plan;
+        commitPlatformFirePlanWave(plan, true);
+        count = plan.committedWeapons;
+      } else {
+        const reservations = reservePlatformLaunches(
+          primaryEnemy,
           kind,
-          reservation.launchAt,
-          reservation,
+          requestedCount,
+          0,
+          interval,
         );
+        count = reservations.length;
+        for (const reservation of reservations)
+          addMissile(
+            reservationOrigin(reservation),
+            kind,
+            reservation.launchAt,
+            reservation,
+          );
+      }
     }
     log(
       `ENEMY PLATFORM / ${definition.name} / ${definition.className} / ${count} FIRST-WAVE SLOTS RESERVED${platformFirePlan ? ` / ${platformFirePlan.authorizedWeapons} WEAPONS AUTHORIZED` : ""}`,

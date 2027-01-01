@@ -239,12 +239,7 @@ const ZH_FIELD_LABELS: Readonly<Record<string, string>> = {
   "Radar State": "雷达状态",
   "Lost Comms Doctrine": "失联条令",
   "AI Control": "AI 控制",
-  "Launch Zone": "发射走廊",
-  "Exit Zone": "退出区",
-  "Strike Wave": "打击波次",
-  "Protect Target": "护航目标",
   "ECM Enabled": "启用 ECM",
-  "Loadout (0 = default)": "挂载 (0 = 默认)",
   "Wave ID": "波次 ID",
   "Threat Weapon": "威胁武器",
   Source: "发射源",
@@ -2798,8 +2793,8 @@ export class ScenarioEditorApp {
       docSnapshot,
       seeds: [101, 202, 303, 404, 505],
       modes: ["off", "tactical", "ruthless"],
-      binUrl: "./models/acommander-v1-f16.bin",
-      metaUrl: "./models/acommander-v1-meta.json",
+      binUrl: new URL("./models/acommander-v1-f16.bin", window.location.href).href,
+      metaUrl: new URL("./models/acommander-v1-meta.json", window.location.href).href,
       forceReloadWeights,
     };
     worker.postMessage(req);

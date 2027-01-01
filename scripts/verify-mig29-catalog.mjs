@@ -14,7 +14,7 @@ try {
   const entry = join(tmp, "entry.ts");
   const outfile = join(tmp, "bundle.mjs");
   writeFileSync(entry, `export { AIR_PLATFORM_BY_ID, AIR_WEAPONS } from ${JSON.stringify(resolve("src/air/catalog.ts"))};`);
-  await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", packages: "external", outfile, logLevel: "warning" });
+  await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", outfile, logLevel: "warning" });
   ({ AIR_PLATFORM_BY_ID, AIR_WEAPONS } = await import(pathToFileURL(outfile).href));
 } finally {
   rmSync(tmp, { recursive: true, force: true });

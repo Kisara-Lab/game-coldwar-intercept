@@ -28,7 +28,6 @@ export { AIR_WEAPONS, AIR_PLATFORM_BY_ID } from ${JSON.stringify(resolve("src/ai
     bundle: true,
     platform: "node",
     format: "esm",
-    packages: "external",
     outfile,
     logLevel: "warning",
   });

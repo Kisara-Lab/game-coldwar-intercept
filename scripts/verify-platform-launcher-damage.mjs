@@ -19,6 +19,8 @@ await page.locator("#sbPlatform").selectOption("slava-moskva");
 await page.locator("#sbType").selectOption("P-500");
 await page.locator("#sbCount").fill("4");
 await page.locator("#sbInterval").fill("1");
+const armTab = page.locator('[data-adv-tab="armament"]');
+if (await armTab.isVisible()) await armTab.click();
 await page
   .locator("#sbOpforStrikeLauncherHealth")
   .fill(disabledSystem === "launcher" ? "0" : "100");

@@ -1243,7 +1243,7 @@ export function runHeadlessBattle(
 
         const distTarget = Math.hypot(blueShipTarget.x - ac.x, blueShipTarget.z - ac.z);
         const tof = distTarget / Math.max(1e-4, ac.missileSpeed);
-        const totReady = !order?.jointTotAt || simTime + tof >= order.jointTotAt - 2.0 || distTarget < ac.weaponRange * 0.45;
+        const totReady = !order?.jointTotAt || simTime + tof >= order.jointTotAt - 2.5 || distTarget < ac.weaponRange * 0.45;
         // Q04: Strictly honor holdFire without +60 bypass; Q08: launchZone & strikeWave window; Q28: minRange..maxRange
         const canFire =
           simTime >= ac.weaponsHoldUntil &&
@@ -1426,7 +1426,7 @@ export function runHeadlessBattle(
       }
 
       const tof = dist / Math.max(1e-4, rShip.surfaceSpeed);
-      const totReady = !order?.jointTotAt || simTime + tof >= order.jointTotAt - 2.0;
+      const totReady = !order?.jointTotAt || simTime + tof >= order.jointTotAt - 2.5 || dist < rShip.surfaceRange * 0.55;
       if (dist <= rShip.surfaceRange && rShip.surfaceCooldown <= 0 && !order?.holdFire && (unitMode === "off" || totReady)) {
         const salvo = unitMode === "off" ? 1 : Math.min(rShip.surfaceAmmo, unitMode === "ruthless" ? 4 : 3);
         const salvoKey = `${rShip.id}:${Math.floor(simTime / 4)}`;

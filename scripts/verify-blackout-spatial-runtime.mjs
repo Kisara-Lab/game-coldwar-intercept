@@ -14,8 +14,11 @@ try {
   await page.locator("#sbScenario").selectOption("full-spectrum-blackout");
   await page.locator("#sbStart").click();
   await page.locator(".scenario-briefing [data-begin]").click();
-  await page.waitForFunction(() => Number(document.querySelector("#scene")?.dataset.simulationElapsed ?? 0) >= 760, null, { timeout:15_000 });
-  await page.waitForTimeout(500);
+  await page.waitForFunction(() => {
+    const ds = document.querySelector("#scene")?.dataset;
+    return Number(ds?.simulationElapsed ?? 0) >= 760 && ds?.spaceWeatherPhase === "intermittent" && Boolean(ds?.spaceWeatherSpatialStates);
+  }, null, { timeout:15_000 });
+  await page.waitForTimeout(250);
   const diagnostics=await page.locator("#scene").evaluate(canvas=>({
     elapsed:canvas.dataset.simulationElapsed,
     phase:canvas.dataset.spaceWeatherPhase,
@@ -28,7 +31,10 @@ try {
   });
   const insideWindow=states.filter(state=>state.window>0);
   const outsideWindow=states.filter(state=>state.window===0);
-  // V07: Expand MORE menu before clicking END EXERCISE / AAR button.
+  // V07: Hide floating cue toasts & expand MORE menu before clicking END EXERCISE / AAR button.
+  if (await page.locator(".scenario-phase-hud [data-runtime-mode]").isVisible()) {
+    await page.locator(".scenario-phase-hud [data-runtime-mode]").selectOption("off");
+  }
   if (await page.locator("#flowMoreBtn").isVisible()) await page.locator("#flowMoreBtn").click();
   await page.getByRole("button", { name:"END EXERCISE / AAR" }).click();
   await page.locator("#aarEvents").waitFor({ state:"visible",timeout:5_000 });

@@ -10,7 +10,7 @@ const errors=[];
 page.on("console", message => { if (message.type()==="error") errors.push(message.text()); });
 page.on("pageerror", error => errors.push(error.message));
 try {
-  await page.goto(process.env.APP_URL ?? "http://127.0.0.1:5173/?setup=advanced&validationTimeScale=8&validationScenarioOffset=295", { waitUntil:"domcontentloaded", timeout:15_000 });
+  await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?setup=advanced&validationTimeScale=8&validationScenarioOffset=295`, { waitUntil:"domcontentloaded", timeout:15_000 });
   await page.locator("#sbHighQualityEnvironment").uncheck();
   await page.locator("#sbScenario").selectOption("full-spectrum-blackout");
   await page.locator("#sbStart").click();

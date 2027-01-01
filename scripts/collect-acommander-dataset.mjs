@@ -65,13 +65,20 @@ if (!isMainThread) {
       const focusShip = scoredShips[params.targetRank % Math.max(1, scoredShips.length)] ?? blueTracks[0];
       if (!focusShip) return null;
 
-      let maxTof = 0;
       const strikers = redUnits.filter((u) => u.aiControl !== "scripted" && u.lockedRole === "none" && u.roleCapability.antiShip > 0.5 && u.antiShipAmmoRatio > 0);
-      for (const u of strikers) {
+      const inRangeStrikers = strikers.filter((u) => {
+        const d = Math.hypot(focusShip.estimatedPosition[0] - u.position[0], focusShip.estimatedPosition[2] - u.position[2]);
+        return d <= u.maxWeaponRange * 1.15;
+      });
+      const totPool = inRangeStrikers.some((u) => u.launcherReady)
+        ? inRangeStrikers.filter((u) => u.launcherReady)
+        : inRangeStrikers;
+      let maxTof = 0;
+      for (const u of totPool) {
         const d = Math.hypot(focusShip.estimatedPosition[0] - u.position[0], focusShip.estimatedPosition[2] - u.position[2]);
         maxTof = Math.max(maxTof, d / Math.max(1, u.missileSpeed));
       }
-      const jointTot = context.time + maxTof + params.totBuffer;
+      const jointTot = totPool.length > 0 ? context.time + maxTof + params.totBuffer : null;
 
       const orders = [];
       let sIdx = 0;
@@ -86,7 +93,7 @@ if (!isMainThread) {
         if (u.roleCapability.sead > 0.5 && u.armAmmoRatio > 0) {
           target = scoredShips[0] ?? focusShip;
           tactic = "sead-lead";
-          tot = jointTot - params.seadLead;
+          tot = jointTot !== null ? jointTot - params.seadLead : null;
           priority = 0.95;
         } else if (u.roleCapability.antiShip > 0.5 && u.antiShipAmmoRatio > 0) {
           target = params.focusFire ? focusShip : (scoredShips[sIdx % Math.max(1, scoredShips.length)] ?? focusShip);
@@ -162,14 +169,14 @@ if (!isMainThread) {
   }
 
   const candidatePool = [
-    { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 3, seadLead: 9, pincerDeg: 42, holdEarly: false, huntAew: true, standoffRatio: 0.72 },
-    { focusMode: "sam", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 4, seadLead: 10, pincerDeg: 52, holdEarly: true, huntAew: true, standoffRatio: 0.70 },
-    { focusMode: "quality", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 6, seadLead: 7, pincerDeg: 35, holdEarly: true, huntAew: false, standoffRatio: 0.78 },
-    { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 2, seadLead: 6, pincerDeg: 28, holdEarly: false, huntAew: true, standoffRatio: 0.74 },
-    { focusMode: "esm", targetRank: 1, focusFire: true, syncTot: true, totBuffer: 5, seadLead: 8, pincerDeg: 48, holdEarly: false, huntAew: false, standoffRatio: 0.76 },
-    { focusMode: "quality", targetRank: 0, focusFire: false, syncTot: true, totBuffer: 5, seadLead: 8, pincerDeg: 40, holdEarly: false, huntAew: true, standoffRatio: 0.78 },
+    { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 0.5, seadLead: 9, pincerDeg: 42, holdEarly: false, huntAew: true, standoffRatio: 0.72 },
+    { focusMode: "sam", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 1.0, seadLead: 10, pincerDeg: 52, holdEarly: true, huntAew: true, standoffRatio: 0.70 },
+    { focusMode: "quality", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 1.5, seadLead: 7, pincerDeg: 35, holdEarly: true, huntAew: false, standoffRatio: 0.78 },
+    { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 0.5, seadLead: 6, pincerDeg: 28, holdEarly: false, huntAew: true, standoffRatio: 0.74 },
+    { focusMode: "esm", targetRank: 1, focusFire: true, syncTot: true, totBuffer: 1.0, seadLead: 8, pincerDeg: 48, holdEarly: false, huntAew: false, standoffRatio: 0.76 },
+    { focusMode: "quality", targetRank: 0, focusFire: false, syncTot: true, totBuffer: 1.0, seadLead: 8, pincerDeg: 40, holdEarly: false, huntAew: true, standoffRatio: 0.78 },
     { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: false, totBuffer: 0, seadLead: 0, pincerDeg: 0, holdEarly: false, huntAew: false, standoffRatio: 0.85 },
-    { focusMode: "sam", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 3, seadLead: 11, pincerDeg: 56, holdEarly: false, huntAew: true, standoffRatio: 0.68 },
+    { focusMode: "sam", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 0.5, seadLead: 11, pincerDeg: 56, holdEarly: false, huntAew: true, standoffRatio: 0.68 },
   ];
 
   const profiles = ["standard", "conservative", "aggressive", "cec-enabled", "radar-cautious"];

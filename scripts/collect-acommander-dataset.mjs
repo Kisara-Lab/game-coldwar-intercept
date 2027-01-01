@@ -1,5 +1,5 @@
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
-import { mkdirSync, writeFileSync, createWriteStream } from "node:fs";
+import { mkdirSync, writeFileSync, createWriteStream, createReadStream, unlinkSync } from "node:fs";
 import { resolve, dirname } from "node:path";
 import { cpus } from "node:os";
 import { build } from "esbuild";
@@ -13,16 +13,26 @@ function getArg(name, fallback) {
 
 if (!isMainThread) {
   // Worker thread: loads bundled headless sim + acommander module and searches candidate strategies
-  const { bundlePath, scenarioSeeds, candidatesPerScenario, heldOut } = workerData;
+  const { bundlePath, scenarioSeeds, candidatesPerScenario, heldOut, shardOutPath } = workerData;
   const mod = await import(pathToFileURL(bundlePath).href);
   const {
     generateProceduralScenario,
     runHeadlessBattle,
     extractAcommanderFeatures,
+    encodeTotLead,
+    validateScenarioDocument,
     ACOMMANDER_TACTICS,
   } = mod;
 
-  const samples = [];
+  // T12: Stream worker output directly to its shard file respecting backpressure instead of buffering millions in RAM.
+  const shardStream = shardOutPath ? createWriteStream(shardOutPath, { encoding: "utf8" }) : null;
+  const writeLine = async (line) => {
+    if (!shardStream) return;
+    if (!shardStream.write(line)) {
+      await new Promise((res) => { shardStream.once("drain", res); });
+    }
+  };
+  let sampleCount = 0;
   const tacticIndex = (t) => Math.max(0, ACOMMANDER_TACTICS.indexOf(t));
 
   // Build parameterized macro-strategy candidate factory for Monte-Carlo search
@@ -55,13 +65,20 @@ if (!isMainThread) {
       const focusShip = scoredShips[params.targetRank % Math.max(1, scoredShips.length)] ?? blueTracks[0];
       if (!focusShip) return null;
 
-      let maxTof = 0;
       const strikers = redUnits.filter((u) => u.aiControl !== "scripted" && u.lockedRole === "none" && u.roleCapability.antiShip > 0.5 && u.antiShipAmmoRatio > 0);
-      for (const u of strikers) {
+      const inRangeStrikers = strikers.filter((u) => {
+        const d = Math.hypot(focusShip.estimatedPosition[0] - u.position[0], focusShip.estimatedPosition[2] - u.position[2]);
+        return d <= u.maxWeaponRange * 1.15;
+      });
+      const totPool = inRangeStrikers.some((u) => u.launcherReady)
+        ? inRangeStrikers.filter((u) => u.launcherReady)
+        : inRangeStrikers;
+      let maxTof = 0;
+      for (const u of totPool) {
         const d = Math.hypot(focusShip.estimatedPosition[0] - u.position[0], focusShip.estimatedPosition[2] - u.position[2]);
         maxTof = Math.max(maxTof, d / Math.max(1, u.missileSpeed));
       }
-      const jointTot = context.time + maxTof + params.totBuffer;
+      const jointTot = totPool.length > 0 ? context.time + maxTof + params.totBuffer : null;
 
       const orders = [];
       let sIdx = 0;
@@ -76,7 +93,7 @@ if (!isMainThread) {
         if (u.roleCapability.sead > 0.5 && u.armAmmoRatio > 0) {
           target = scoredShips[0] ?? focusShip;
           tactic = "sead-lead";
-          tot = jointTot - params.seadLead;
+          tot = jointTot !== null ? jointTot - params.seadLead : null;
           priority = 0.95;
         } else if (u.roleCapability.antiShip > 0.5 && u.antiShipAmmoRatio > 0) {
           target = params.focusFire ? focusShip : (scoredShips[sIdx % Math.max(1, scoredShips.length)] ?? focusShip);
@@ -152,14 +169,14 @@ if (!isMainThread) {
   }
 
   const candidatePool = [
-    { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 3, seadLead: 9, pincerDeg: 42, holdEarly: false, huntAew: true, standoffRatio: 0.72 },
-    { focusMode: "sam", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 4, seadLead: 10, pincerDeg: 52, holdEarly: true, huntAew: true, standoffRatio: 0.70 },
-    { focusMode: "quality", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 6, seadLead: 7, pincerDeg: 35, holdEarly: true, huntAew: false, standoffRatio: 0.78 },
-    { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 2, seadLead: 6, pincerDeg: 28, holdEarly: false, huntAew: true, standoffRatio: 0.74 },
-    { focusMode: "esm", targetRank: 1, focusFire: true, syncTot: true, totBuffer: 5, seadLead: 8, pincerDeg: 48, holdEarly: false, huntAew: false, standoffRatio: 0.76 },
-    { focusMode: "quality", targetRank: 0, focusFire: false, syncTot: true, totBuffer: 5, seadLead: 8, pincerDeg: 40, holdEarly: false, huntAew: true, standoffRatio: 0.78 },
+    { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 0.5, seadLead: 9, pincerDeg: 42, holdEarly: false, huntAew: true, standoffRatio: 0.72 },
+    { focusMode: "sam", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 1.0, seadLead: 10, pincerDeg: 52, holdEarly: true, huntAew: true, standoffRatio: 0.70 },
+    { focusMode: "quality", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 1.5, seadLead: 7, pincerDeg: 35, holdEarly: true, huntAew: false, standoffRatio: 0.78 },
+    { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 0.5, seadLead: 6, pincerDeg: 28, holdEarly: false, huntAew: true, standoffRatio: 0.74 },
+    { focusMode: "esm", targetRank: 1, focusFire: true, syncTot: true, totBuffer: 1.0, seadLead: 8, pincerDeg: 48, holdEarly: false, huntAew: false, standoffRatio: 0.76 },
+    { focusMode: "quality", targetRank: 0, focusFire: false, syncTot: true, totBuffer: 1.0, seadLead: 8, pincerDeg: 40, holdEarly: false, huntAew: true, standoffRatio: 0.78 },
     { focusMode: "esm", targetRank: 0, focusFire: true, syncTot: false, totBuffer: 0, seadLead: 0, pincerDeg: 0, holdEarly: false, huntAew: false, standoffRatio: 0.85 },
-    { focusMode: "sam", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 3, seadLead: 11, pincerDeg: 56, holdEarly: false, huntAew: true, standoffRatio: 0.68 },
+    { focusMode: "sam", targetRank: 0, focusFire: true, syncTot: true, totBuffer: 0.5, seadLead: 11, pincerDeg: 56, holdEarly: false, huntAew: true, standoffRatio: 0.68 },
   ];
 
   const profiles = ["standard", "conservative", "aggressive", "cec-enabled", "radar-cautious"];
@@ -168,6 +185,11 @@ if (!isMainThread) {
 
   for (const seed of scenarioSeeds) {
     const doc = generateProceduralScenario(seed, "balanced");
+    // T07: Validate every generated scenario at the dataset collection entry point.
+    const validation = validateScenarioDocument(doc);
+    if (!validation.valid) {
+      throw new Error(`Procedural scenario seed ${seed} failed validation: ${validation.issues.map((x) => `${x.path}: ${x.message}`).join("; ")}`);
+    }
     const blueProfile = profiles[seed % profiles.length];
     const classicRes = runHeadlessBattle(doc, { seed, acommanderMode: "off", blueDefenseProfile: blueProfile });
     classicSum += classicRes.metrics.compositeRedScore;
@@ -195,15 +217,32 @@ if (!isMainThread) {
     bestSum += bestScore;
     if (!bestResult || heldOut) continue;
 
-    // Sample up to 6 informative decision snapshots per winning battle
+    // T03/T06: Filter to non-degraded, valid-supervision frames FIRST, then sample strictly <= 6 snapshots.
     const advantage = Math.max(-2, Math.min(4, (bestScore - classicRes.metrics.compositeRedScore) / 60));
-    const traj = bestResult.trajectory;
-    const stride = Math.max(1, Math.floor(traj.length / 6));
-    for (let stepIdx = 0; stepIdx < traj.length; stepIdx += stride) {
-      const step = traj[stepIdx];
+    const eligibleSteps = [];
+    for (const step of bestResult.trajectory) {
+      // T03: Exclude blackout/degraded frames where C2 cannot deliver orders.
+      if (step.state.context.commsReliability < 0.15 || !step.state.context.commandNodeAlive || step.state.context.commandNodeHealth <= 0.05) {
+        continue;
+      }
       const f = extractAcommanderFeatures(step.state);
       if (f.nRed < 1 || f.nBlue < 1 || f.nRed > 24 || f.nBlue > 24) continue;
       const orderById = new Map(step.directive.orders.map((o) => [o.unitId, o]));
+      const hasValidUnit = step.state.redUnits.some((u) => orderById.has(u.id) && u.aiControl !== "scripted" && u.lockedRole === "none");
+      if (!hasValidUnit) continue;
+      eligibleSteps.push({ step, f, orderById });
+    }
+    const maxPerBattle = 6;
+    const picked = [];
+    if (eligibleSteps.length <= maxPerBattle) {
+      picked.push(...eligibleSteps);
+    } else {
+      for (let slot = 0; slot < maxPerBattle; slot++) {
+        const idx = Math.floor((slot * (eligibleSteps.length - 1)) / Math.max(1, maxPerBattle - 1));
+        picked.push(eligibleSteps[idx]);
+      }
+    }
+    for (const { step, f, orderById } of picked) {
       const trackIdxById = new Map(step.state.blueTracks.map((t, j) => [t.trackId, j]));
 
       const targetTargets = [];
@@ -226,15 +265,19 @@ if (!isMainThread) {
           : f.nBlue;
         targetTargets.push(tIdx);
         tacticTargets.push(tacticIndex(ord.tactic));
+        // T04: Use shared encodeTotLead matching TS inference decoder identically.
         const totNorm = ord.tactic === "sead-lead"
-          ? Math.max(-1, Math.min(1, ((bestParams.seadLead - 7) / 4)))
-          : 0;
+          ? encodeTotLead(bestParams.seadLead, "sead-lead", true)
+          : ord.jointTotAt !== null && step.directive.jointArrivalAt !== null
+            ? encodeTotLead(ord.jointTotAt - step.directive.jointArrivalAt, ord.tactic, true)
+            : 0;
         const flankNorm = Math.max(-1, Math.min(1, ord.flankAngleDeg / 60));
         coordTargets.push([totNorm, flankNorm, ord.priority]);
       }
 
-      samples.push({
+      const row = {
         scenarioSeed: seed,
+        controllerSource: "MC",
         nRed: f.nRed,
         nBlue: f.nBlue,
         red: Array.from(f.red, (x) => Number(x.toFixed(4))),
@@ -247,12 +290,17 @@ if (!isMainThread) {
         coordTargets,
         advantage: Number(advantage.toFixed(4)),
         returnToGo: Number((step.returnToGo / 200).toFixed(4)),
-      });
+      };
+      await writeLine(`${JSON.stringify(row)}\n`);
+      sampleCount++;
     }
   }
 
+  if (shardStream) {
+    await new Promise((res) => { shardStream.end(res); });
+  }
   parentPort.postMessage({
-    samples,
+    sampleCount,
     count: scenarioSeeds.length,
     classicSum,
     bestSum,
@@ -280,7 +328,8 @@ export { generateProceduralScenario, generateHeldOutEvalSuite } from ${JSON.stri
 export { runHeadlessBattle, runHeadlessComparison } from ${JSON.stringify(resolve("src/sim/headless-battle-sim.ts"))};
 export { extractAcommanderFeatures } from ${JSON.stringify(resolve("src/acommander/features.ts"))};
 export { ACOMMANDER_TACTICS } from ${JSON.stringify(resolve("src/acommander/types.ts"))};
-export { parseAcommanderWeightsBin } from ${JSON.stringify(resolve("src/acommander/model.ts"))};
+export { parseAcommanderWeightsBin, encodeTotLead, decodeTotLeadOffset } from ${JSON.stringify(resolve("src/acommander/model.ts"))};
+export { validateScenarioDocument } from ${JSON.stringify(resolve("src/scenario-system/validator.ts"))};
 `);
   await build({
     entryPoints: [entryPath],
@@ -302,16 +351,19 @@ export { parseAcommanderWeightsBin } from ${JSON.stringify(resolve("src/acommand
 
   const workerResults = new Array(workersCount);
 
+  const shardPaths = [];
   await Promise.all(
     Array.from({ length: workersCount }, (_, wIdx) => {
       const slice = seeds.slice(wIdx * chunkSize, (wIdx + 1) * chunkSize);
       if (!slice.length) {
-        workerResults[wIdx] = { samples: [], count: 0, classicSum: 0, bestSum: 0 };
+        workerResults[wIdx] = { sampleCount: 0, count: 0, classicSum: 0, bestSum: 0 };
         return Promise.resolve();
       }
+      const shardOutPath = resolve(workDir, `${Date.now()}-shard-${wIdx}.jsonl`);
+      shardPaths[wIdx] = shardOutPath;
       return new Promise((res, rej) => {
         const w = new Worker(new URL(import.meta.url), {
-          workerData: { bundlePath, scenarioSeeds: slice, candidatesPerScenario: candidates, heldOut: false },
+          workerData: { bundlePath, scenarioSeeds: slice, candidatesPerScenario: candidates, heldOut: false, shardOutPath },
         });
         w.on("message", (msg) => {
           workerResults[wIdx] = msg;
@@ -325,14 +377,23 @@ export { parseAcommanderWeightsBin } from ${JSON.stringify(resolve("src/acommand
     }),
   );
 
-  // Write samples in deterministic worker/seed order and verify full scenario coverage
+  // T12: Merge temporary shard files sequentially with backpressure handling.
   let completedScenarios = 0;
   for (let wIdx = 0; wIdx < workersCount; wIdx++) {
     const msg = workerResults[wIdx];
     if (!msg) throw new Error(`Missing result for worker shard ${wIdx}`);
-    for (const s of msg.samples) stream.write(`${JSON.stringify(s)}\n`);
+    const sp = shardPaths[wIdx];
+    if (sp) {
+      await new Promise((res, rej) => {
+        const reader = createReadStream(sp, { encoding: "utf8" });
+        reader.on("error", rej);
+        reader.on("end", res);
+        reader.pipe(stream, { end: false });
+      });
+      try { unlinkSync(sp); } catch {}
+    }
     completedScenarios += msg.count;
-    totalSamples += msg.samples.length;
+    totalSamples += msg.sampleCount;
     totalClassic += msg.classicSum;
     totalBest += msg.bestSum;
   }

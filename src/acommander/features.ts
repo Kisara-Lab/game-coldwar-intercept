@@ -37,7 +37,7 @@ function segmentWeatherAttenuation(
   const lenSq = dx * dx + dz * dz;
   let atten = 0;
   for (const front of fronts) {
-    const r = Math.max(1, front.radius);
+    const r = Math.max(1e-3, front.radius);
     let t = 0;
     if (lenSq > 1e-6) {
       t = clamp(((front.center[0] - ax) * dx + (front.center[2] - az) * dz) / lenSq, 0, 1);
@@ -108,7 +108,7 @@ export function extractAcommanderFeatures(state: AcommanderFogOfWarState): Acomm
   for (const unit of redUnits) {
     if (unit.maxWeaponRange > maxRange) maxRange = unit.maxWeaponRange;
   }
-  const refScale = Math.max(40 * unitsPerKm, axisDist, maxRange, 100);
+  const refScale = Math.max(1e-3, 40 * unitsPerKm, axisDist, maxRange);
 
   const red = new Float32Array(nRed * ACOMMANDER_D_RED);
   for (let i = 0; i < nRed; i++) {
@@ -118,9 +118,10 @@ export function extractAcommanderFeatures(state: AcommanderFogOfWarState): Acomm
     const dz = u.position[2] - oz;
     const lx = (dx * cosA - dz * sinA) / refScale;
     const lz = (dx * sinA + dz * cosA) / refScale;
-    const spdNorm = Math.max(0.001, u.speed) / (0.3 * unitsPerKm + 1e-3);
-    const vx = (u.velocity[0] * cosA - u.velocity[2] * sinA) / Math.max(1, refScale * 0.01);
-    const vz = (u.velocity[0] * sinA + u.velocity[2] * cosA) / Math.max(1, refScale * 0.01);
+    const spdNorm = Math.max(0, u.speed) / Math.max(1e-4, 0.3 * unitsPerKm);
+    const velScale = Math.max(1e-4, refScale * 0.01);
+    const vx = (u.velocity[0] * cosA - u.velocity[2] * sinA) / velScale;
+    const vz = (u.velocity[0] * sinA + u.velocity[2] * cosA) / velScale;
     const holdRemain = clamp((u.weaponsHoldUntil - context.time) / 180, 0, 1);
 
     red[base + 0] = clamp(lx, -3, 3);
@@ -149,8 +150,9 @@ export function extractAcommanderFeatures(state: AcommanderFogOfWarState): Acomm
     const dz = t.estimatedPosition[2] - oz;
     const lx = (dx * cosA - dz * sinA) / refScale;
     const lz = (dx * sinA + dz * cosA) / refScale;
-    const vx = (t.estimatedVelocity[0] * cosA - t.estimatedVelocity[2] * sinA) / Math.max(1, refScale * 0.01);
-    const vz = (t.estimatedVelocity[0] * sinA + t.estimatedVelocity[2] * cosA) / Math.max(1, refScale * 0.01);
+    const velScale = Math.max(1e-4, refScale * 0.01);
+    const vx = (t.estimatedVelocity[0] * cosA - t.estimatedVelocity[2] * sinA) / velScale;
+    const vz = (t.estimatedVelocity[0] * sinA + t.estimatedVelocity[2] * cosA) / velScale;
 
     blue[base + 0] = clamp(lx, -3, 3);
     blue[base + 1] = clamp(lz, -3, 3);
@@ -186,8 +188,8 @@ export function extractAcommanderFeatures(state: AcommanderFogOfWarState): Acomm
   const edges = new Float32Array(nRed * nBlue * ACOMMANDER_D_EDGE);
   for (let i = 0; i < nRed; i++) {
     const u = redUnits[i];
-    const uRange = Math.max(10 * unitsPerKm, u.maxWeaponRange);
-    const mSpeed = Math.max(0.5 * unitsPerKm, u.missileSpeed);
+    const uRange = Math.max(1e-3, u.maxWeaponRange);
+    const mSpeed = Math.max(1e-4, u.missileSpeed);
     for (let j = 0; j < nBlue; j++) {
       const t = blueTracks[j];
       const base = (i * nBlue + j) * ACOMMANDER_D_EDGE;

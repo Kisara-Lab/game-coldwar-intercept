@@ -12,6 +12,7 @@ import math
 import os
 import struct
 import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import List, Dict, Any
@@ -287,23 +288,29 @@ def compute_loss(model: AcommanderNet, batch, weighted_by_adv: bool = False):
         unit_loss = unit_loss * w
 
     denom = torch.clamp(u_mask.sum(), min=1.0)
-    total = (unit_loss * u_mask).sum() / denom
-    ptr_acc = (((ptr_logits_masked.argmax(dim=-1) == t_idx).float() * u_mask).sum() / denom).item()
-    tac_acc = (((tac_logits.argmax(dim=-1) == tac_idx).float() * u_mask).sum() / denom).item()
-    return total, ptr_acc, tac_acc
+    unit_count = float(u_mask.sum().item())
+    total_sum = (unit_loss * u_mask).sum()
+    total = total_sum / denom
+    ptr_correct = ((ptr_logits_masked.argmax(dim=-1) == t_idx).float() * u_mask).sum().item()
+    tac_correct = ((tac_logits.argmax(dim=-1) == tac_idx).float() * u_mask).sum().item()
+    ptr_acc = ptr_correct / max(1.0, unit_count)
+    tac_acc = tac_correct / max(1.0, unit_count)
+    return total, ptr_acc, tac_acc, float(total_sum.item()), ptr_correct, tac_correct, unit_count
 
 
-def run_heldout_eval(bundle_path: Path, bin_path: Path, count: int = 100) -> Dict[str, Any]:
+def run_heldout_eval(bundle_path: Path, bin_path: Path, count: int = 100, base_seed: int = 900000) -> Dict[str, Any]:
+    # T11: Always encode bundle_path as file:// URI so '#' or spaces in --work-dir never break Node ESM import.
+    bundle_uri = bundle_path.resolve().as_uri()
     eval_script = f"""
 import {{ readFileSync }} from 'node:fs';
-import {{ generateHeldOutEvalSuite, runHeadlessBattle, parseAcommanderWeightsBin }} from {json.dumps(str(bundle_path))};
+import {{ generateHeldOutEvalSuite, runHeadlessBattle, parseAcommanderWeightsBin }} from {json.dumps(bundle_uri)};
 const buf = readFileSync({json.dumps(str(bin_path))});
 const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 const weights = parseAcommanderWeightsBin(ab);
-const suite = generateHeldOutEvalSuite({count});
+const suite = generateHeldOutEvalSuite({count}, {base_seed});
 const out = {{}};
 for (const mode of ['off', 'tactical', 'ruthless']) {{
-  const runs = suite.map((doc, i) => runHeadlessBattle(doc, {{ seed: 910000 + i * 13, acommanderMode: mode, acommanderWeights: weights }}));
+  const runs = suite.map((doc, i) => runHeadlessBattle(doc, {{ seed: {base_seed + 10000} + i * 13, acommanderMode: mode, acommanderWeights: weights }}));
   const avg = (fn) => runs.reduce((s, r) => s + fn(r), 0) / runs.length;
   out[mode] = {{
     runs: runs.length,
@@ -333,6 +340,7 @@ def rollout_rl_batch(bundle_path: Path, bin_path: Path, round_idx: int, num_batt
     per_w = math.ceil(num_battles / n_workers)
     procs = []
     part_paths = []
+    bundle_uri = bundle_path.resolve().as_uri()
     for w in range(n_workers):
         start_i = w * per_w
         end_i = min(num_battles, start_i + per_w)
@@ -340,9 +348,11 @@ def rollout_rl_batch(bundle_path: Path, bin_path: Path, round_idx: int, num_batt
             continue
         part = out_jsonl.with_name(f"{out_jsonl.stem}.p{w}.jsonl")
         part_paths.append(part)
+        # T01: Fixed {round_idx} (removed stray '$' which threw ReferenceError: $1 is not defined).
+        # T04: Encode real TOT lead offset instead of hardcoding coordTargets[0] = 0.
         script = f"""
 import {{ readFileSync, writeFileSync }} from 'node:fs';
-import {{ generateProceduralScenario, runHeadlessBattle, parseAcommanderWeightsBin, extractAcommanderFeatures, ACOMMANDER_TACTICS }} from {json.dumps(str(bundle_path))};
+import {{ generateProceduralScenario, runHeadlessBattle, parseAcommanderWeightsBin, extractAcommanderFeatures, encodeTotLead, ACOMMANDER_TACTICS }} from {json.dumps(bundle_uri)};
 const buf = readFileSync({json.dumps(str(bin_path))});
 const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 const weights = parseAcommanderWeightsBin(ab);
@@ -353,7 +363,7 @@ const tacticIdx = (t) => Math.max(0, ACOMMANDER_TACTICS.indexOf(t));
 for (let i = {start_i}; i < {end_i}; i++) {{
   const seed = 500000 + {round_idx} * 10000 + i * 29;
   const doc = generateProceduralScenario(seed, 'balanced');
-  const prof = profiles[(${round_idx} + i) % profiles.length];
+  const prof = profiles[({round_idx} + i) % profiles.length];
   const classic = runHeadlessBattle(doc, {{ seed, acommanderMode: 'off', blueDefenseProfile: prof }});
   const nn = runHeadlessBattle(doc, {{ seed, acommanderMode: 'ruthless', acommanderWeights: weights, blueDefenseProfile: prof, recordTrajectory: true }});
   classicSum += classic.metrics.compositeRedScore;
@@ -365,6 +375,7 @@ for (let i = {start_i}; i < {end_i}; i++) {{
   const stride = Math.max(1, Math.floor(traj.length / 4));
   for (let s = 0; s < traj.length; s += stride) {{
     const st = traj[s];
+    if (st.state.context.commsReliability < 0.15 || !st.state.context.commandNodeAlive) continue;
     const f = extractAcommanderFeatures(st.state);
     if (f.nRed < 1 || f.nBlue < 1 || f.nRed > 24 || f.nBlue > 24) continue;
     const ordMap = new Map(st.directive.orders.map(o => [o.unitId, o]));
@@ -379,8 +390,16 @@ for (let i = {start_i}; i < {end_i}; i++) {{
       unitMask.push(1);
       targetTargets.push(o.targetTrackId && trkMap.has(o.targetTrackId) ? trkMap.get(o.targetTrackId) : f.nBlue);
       tacticTargets.push(tacticIdx(o.tactic));
-      coordTargets.push([0, Math.max(-1, Math.min(1, o.flankAngleDeg / 60)), o.priority]);
+      let totNorm = 0;
+      if (o.jointTotAt !== null && st.directive.jointArrivalAt !== null) {{
+        const leadOrOffset = o.tactic === 'sead-lead'
+          ? (st.directive.jointArrivalAt - o.jointTotAt)
+          : (o.jointTotAt - st.directive.jointArrivalAt);
+        totNorm = encodeTotLead(leadOrOffset, o.tactic, true);
+      }}
+      coordTargets.push([totNorm, Math.max(-1, Math.min(1, o.flankAngleDeg / 60)), o.priority]);
     }}
+    if (!unitMask.some(m => m > 0)) continue;
     samples.push({{
       nRed: f.nRed, nBlue: f.nBlue,
       red: Array.from(f.red, x => Number(x.toFixed(4))),
@@ -472,6 +491,10 @@ def main():
 
     # Load Stage 1 dataset and split by battle/scenario group to prevent snapshot leakage
     rows = load_jsonl(Path(args.dataset))
+    # T10: Validate non-empty dataset & groups cleanly before epoch loop (avoid ZeroDivisionError).
+    if not rows:
+        print("[ERROR] Dataset is empty — aborting training without modifying output weights.", flush=True)
+        sys.exit(2)
     rng = np.random.default_rng(42)
     groups: Dict[Any, List[Dict[str, Any]]] = {}
     for idx, row in enumerate(rows):
@@ -483,6 +506,9 @@ def main():
     train_rows = [r for k in group_keys[:split] for r in groups[k]]
     val_rows = [r for k in group_keys[split:] for r in groups[k]]
     rng.shuffle(train_rows)
+    if not train_rows:
+        print("[ERROR] Training split is empty — aborting training.", flush=True)
+        sys.exit(2)
     print(f"[Stage 1 BC] total={len(rows)} groups={len(group_keys)} train={len(train_rows)} val={len(val_rows)}", flush=True)
 
     torch.manual_seed(2026)
@@ -503,36 +529,39 @@ def main():
         for epoch in range(1, args.bc_epochs + 1):
             model.train()
             rng.shuffle(train_rows)
-            loss_sum, ptr_sum, tac_sum, steps = 0.0, 0.0, 0.0, 0
+            loss_num, units_sum = 0.0, 0.0
             for i in range(0, len(train_rows), args.batch_size):
                 batch = collate_batch(train_rows[i:i + args.batch_size], device)
                 opt.zero_grad()
-                loss, p_acc, t_acc = compute_loss(model, batch, weighted_by_adv=False)
+                loss, _, _, l_num, _, _, u_cnt = compute_loss(model, batch, weighted_by_adv=False)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
                 opt.step()
-                loss_sum += loss.item()
-                ptr_sum += p_acc
-                tac_sum += t_acc
-                steps += 1
+                loss_num += l_num
+                units_sum += u_cnt
             sched.step()
+            train_loss_avg = loss_num / max(1.0, units_sum)
 
+            # T13: Weight validation loss & accuracy by valid unit count so batch order never changes best epoch.
             model.eval()
-            val_loss, val_p, val_t, v_steps = 0.0, 0.0, 0.0, 0
+            val_loss_num, val_ptr_num, val_tac_num, val_units = 0.0, 0.0, 0.0, 0.0
             with torch.no_grad():
-                for i in range(0, len(val_rows), args.batch_size):
-                    batch = collate_batch(val_rows[i:i + args.batch_size], device)
-                    vl, vp, vt = compute_loss(model, batch, weighted_by_adv=False)
-                    val_loss += vl.item()
-                    val_p += vp
-                    val_t += vt
-                    v_steps += 1
-            vl_avg = val_loss / max(1, v_steps)
+                eval_source = val_rows if val_rows else train_rows
+                for i in range(0, len(eval_source), args.batch_size):
+                    batch = collate_batch(eval_source[i:i + args.batch_size], device)
+                    _, _, _, vl_num, vp_num, vt_num, vu_cnt = compute_loss(model, batch, weighted_by_adv=False)
+                    val_loss_num += vl_num
+                    val_ptr_num += vp_num
+                    val_tac_num += vt_num
+                    val_units += vu_cnt
+            vl_avg = val_loss_num / max(1.0, val_units)
+            vp_avg = val_ptr_num / max(1.0, val_units)
+            vt_avg = val_tac_num / max(1.0, val_units)
             if vl_avg < best_bc_loss:
                 best_bc_loss = vl_avg
                 best_bc_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
             if epoch == 1 or epoch % 5 == 0 or epoch == args.bc_epochs:
-                print(f"  BC Epoch {epoch:02d}/{args.bc_epochs} | train_loss={loss_sum/steps:.4f} val_loss={vl_avg:.4f} ptr_acc={val_p/v_steps:.3f} tac_acc={val_t/v_steps:.3f}", flush=True)
+                print(f"  BC Epoch {epoch:02d}/{args.bc_epochs} | train_loss={train_loss_avg:.4f} val_loss={vl_avg:.4f} ptr_acc={vp_avg:.3f} tac_acc={vt_avg:.3f}", flush=True)
 
         if best_bc_state:
             model.load_state_dict(best_bc_state)
@@ -550,21 +579,26 @@ def main():
     }
     tmp_bin = work_dir / "candidate.bin"
     export_acmd_fp16(model, tmp_bin, base_meta)
-    bc_eval = run_heldout_eval(bundle_path, tmp_bin, 100)
-    print(f"[Stage 1 Held-Out 100] off={bc_eval['off']['avgCompositeRedScore']} tac={bc_eval['tactical']['avgCompositeRedScore']} ruth={bc_eval['ruthless']['avgCompositeRedScore']}", flush=True)
+    # T08: Select checkpoints using dedicated validation suite (seeds 800000+), NOT the final held-out test suite (900000+).
+    bc_val = run_heldout_eval(bundle_path, tmp_bin, 100, base_seed=800000)
+    print(f"[Stage 1 Val 100] off={bc_val['off']['avgCompositeRedScore']} tac={bc_val['tactical']['avgCompositeRedScore']} ruth={bc_val['ruthless']['avgCompositeRedScore']}", flush=True)
 
-    best_rl_score = (
-        bc_eval["ruthless"]["avgCompositeRedScore"]
-        if (bc_eval["tactical"]["avgCompositeRedScore"] > bc_eval["off"]["avgCompositeRedScore"]
-            and bc_eval["ruthless"]["avgCompositeRedScore"] >= bc_eval["tactical"]["avgCompositeRedScore"])
-        else -1e9
+    bc_passes = (
+        bc_val["tactical"]["avgCompositeRedScore"] > bc_val["off"]["avgCompositeRedScore"]
+        and bc_val["ruthless"]["avgCompositeRedScore"] >= bc_val["tactical"]["avgCompositeRedScore"]
     )
-    best_eval = bc_eval
+    has_passing_candidate = bc_passes
+    best_rl_score = bc_val["ruthless"]["avgCompositeRedScore"] if bc_passes else -1e9
+    best_val = bc_val
     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
 
     # Stage 2: Online Advantage-Weighted RL fine-tuning loop
     rl_opt = torch.optim.AdamW(model.parameters(), lr=6e-4, weight_decay=1e-4)
     rl_history = []
+    last_updated_round = 0
+    last_validated_round = 0
+    last_roll_stats = None
+    last_rl_loss = 0.0
     for rnd in range(1, args.rl_rounds + 1):
         rt0 = time.time()
         export_acmd_fp16(model, tmp_bin, base_meta)
@@ -585,31 +619,65 @@ def main():
             for i in range(0, len(mix), args.batch_size):
                 batch = collate_batch(mix[i:i + args.batch_size], device)
                 rl_opt.zero_grad()
-                loss, _, _ = compute_loss(model, batch, weighted_by_adv=True)
+                loss, _, _, _, _, _, _ = compute_loss(model, batch, weighted_by_adv=True)
                 loss.backward()
                 torch.nn.utils.clip_grad_norm_(model.parameters(), 0.8)
                 rl_opt.step()
                 rl_loss_sum += loss.item()
                 rl_steps += 1
 
+        if rl_steps > 0:
+            last_updated_round = rnd
+            last_roll_stats = roll_stats
+            last_rl_loss = rl_loss_sum / max(1, rl_steps)
         torch.save(model.state_dict(), work_dir / f"rl_round_{rnd:02d}.pt")
         if rnd % 3 == 0 or rnd == args.rl_rounds:
             export_acmd_fp16(model, tmp_bin, base_meta)
-            ev = run_heldout_eval(bundle_path, tmp_bin, 100)
+            ev = run_heldout_eval(bundle_path, tmp_bin, 100, base_seed=800000)
+            last_validated_round = rnd
             r_score = ev["ruthless"]["avgCompositeRedScore"]
             t_score = ev["tactical"]["avgCompositeRedScore"]
             o_score = ev["off"]["avgCompositeRedScore"]
-            print(f"  RL Round {rnd:02d}/{args.rl_rounds} ({time.time()-rt0:.1f}s) | rollout={roll_stats['nnAvg']:.1f} vs {roll_stats['classicAvg']:.1f} | loss={rl_loss_sum/max(1,rl_steps):.4f} | heldout off={o_score:.1f} tac={t_score:.1f} ruth={r_score:.1f}", flush=True)
-            rl_history.append({"round": rnd, "rollout": roll_stats, "heldOut": ev})
+            print(f"  RL Round {rnd:02d}/{args.rl_rounds} ({time.time()-rt0:.1f}s) | rollout={roll_stats['nnAvg']:.1f} vs {roll_stats['classicAvg']:.1f} | loss={rl_loss_sum/max(1,rl_steps):.4f} | val off={o_score:.1f} tac={t_score:.1f} ruth={r_score:.1f}", flush=True)
+            rl_history.append({"round": rnd, "rollout": roll_stats, "validation": ev})
             if t_score > o_score and r_score >= t_score and r_score >= best_rl_score:
+                has_passing_candidate = True
                 best_rl_score = r_score
-                best_eval = ev
+                best_val = ev
                 best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
         else:
             print(f"  RL Round {rnd:02d}/{args.rl_rounds} ({time.time()-rt0:.1f}s) | rollout={roll_stats['nnAvg']:.1f} vs {roll_stats['classicAvg']:.1f} | loss={rl_loss_sum/max(1,rl_steps):.4f} | samples={len(rl_rows)}", flush=True)
 
-    # Export final best model
+    # Validate the latest updated RL checkpoint if a later empty round skipped the periodic eval.
+    if last_updated_round > last_validated_round:
+        export_acmd_fp16(model, tmp_bin, base_meta)
+        ev = run_heldout_eval(bundle_path, tmp_bin, 100, base_seed=800000)
+        r_score = ev["ruthless"]["avgCompositeRedScore"]
+        t_score = ev["tactical"]["avgCompositeRedScore"]
+        o_score = ev["off"]["avgCompositeRedScore"]
+        print(f"  RL Round {last_updated_round:02d}/{args.rl_rounds} (final-catchup) | loss={last_rl_loss:.4f} | val off={o_score:.1f} tac={t_score:.1f} ruth={r_score:.1f}", flush=True)
+        rl_history.append({"round": last_updated_round, "rollout": last_roll_stats, "validation": ev})
+        if t_score > o_score and r_score >= t_score and r_score >= best_rl_score:
+            has_passing_candidate = True
+            best_rl_score = r_score
+            best_val = ev
+            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+    # T09: NEVER overwrite existing model weights when no candidate passes validation gates!
     model.load_state_dict(best_state)
+    if not has_passing_candidate:
+        rej_bin = work_dir / "rejected-candidate-f16.bin"
+        rej_bytes = export_acmd_fp16(model, rej_bin, base_meta)
+        print(f"[REJECTED] No candidate satisfied (tactical > off and ruthless >= tactical). Saved candidate to {rej_bin} ({rej_bytes:,} B); existing weights in {out_dir} preserved.", flush=True)
+        print(json.dumps({"status": "rejected", "bestVal": best_val}, indent=2))
+        sys.exit(3)
+
+    # Run independent held-out test suite (seeds 900000+) ONCE on the winning checkpoint (T08).
+    export_acmd_fp16(model, tmp_bin, base_meta)
+    held_out_eval = run_heldout_eval(bundle_path, tmp_bin, 100, base_seed=900000)
+    print(f"[Independent Held-Out 100] off={held_out_eval['off']['avgCompositeRedScore']} tac={held_out_eval['tactical']['avgCompositeRedScore']} ruth={held_out_eval['ruthless']['avgCompositeRedScore']}", flush=True)
+
+    # Export final best model
     out_bin = out_dir / "acommander-v1-f16.bin"
     out_meta = out_dir / "acommander-v1-meta.json"
     byte_size = export_acmd_fp16(model, out_bin, base_meta)
@@ -620,7 +688,8 @@ def main():
     final_meta["paramCount"] = param_count
     final_meta["byteSize"] = byte_size
     final_meta["elapsedSeconds"] = round(time.time() - t0, 2)
-    final_meta["heldOutMetrics"] = best_eval
+    final_meta["validationMetrics"] = best_val
+    final_meta["heldOutMetrics"] = held_out_eval
     final_meta["parityTest"] = parity_test
     with open(out_meta, "w", encoding="utf-8") as f:
         json.dump(final_meta, f, indent=2)
@@ -631,13 +700,14 @@ def main():
             "paramCount": param_count,
             "byteSize": byte_size,
             "datasetSamples": len(rows),
-            "stage1BcEval": bc_eval,
-            "bestFinalEval": best_eval,
+            "stage1BcVal": bc_val,
+            "bestValidationEval": best_val,
+            "independentHeldOutEval": held_out_eval,
             "rlHistory": rl_history,
         }, f, indent=2)
 
     print(f"[DONE] Exported {out_bin} ({byte_size:,} bytes, {param_count:,} FP16 params)")
-    print(json.dumps(best_eval, indent=2))
+    print(json.dumps(held_out_eval, indent=2))
 
 
 if __name__ == "__main__":

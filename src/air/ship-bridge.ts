@@ -59,6 +59,9 @@ export type AirScenarioBridgeSnapshot = AirShipBridgeDependencies & {
   sovietCommandEnabled?: AirScenarioContext["sovietCommandEnabled"];
   advancedAirAiEnabled?: AirScenarioContext["advancedAirAiEnabled"];
   localWeatherAt?: AirScenarioContext["localWeatherAt"];
+  redShipTelemetry?: AirScenarioContext["redShipTelemetry"];
+  acommanderExclusionZones?: AirScenarioContext["acommanderExclusionZones"];
+  acommanderWeatherFronts?: AirScenarioContext["acommanderWeatherFronts"];
   countermeasures?: AirScenarioContext["countermeasures"];
   requestShipCountermeasure?: AirScenarioContext["requestShipCountermeasure"];
   targets?: readonly TargetableEntity[];
@@ -83,6 +86,9 @@ export function createAirScenarioContext(
       sovietCommandEnabled: state.sovietCommandEnabled,
       advancedAirAiEnabled: state.advancedAirAiEnabled,
       localWeatherAt: state.localWeatherAt,
+      redShipTelemetry: state.redShipTelemetry,
+      acommanderExclusionZones: state.acommanderExclusionZones,
+      acommanderWeatherFronts: state.acommanderWeatherFronts,
       targets: state.targets ?? [
         bridge.blueShip,
         ...(state.additionalTargets ?? []),

@@ -39,6 +39,7 @@ export interface SovietSalvoDiagnostics {
 export class SovietSalvoCoordinator {
   private plans = new Map<string, SovietSalvoReleasePlan>();
   private plannedOrders = new Set<string>();
+  private plannedArrivalByOrder = new Map<string, number>();
   private waveSerial = 0;
   private wavesPlanned = 0;
   private assignmentsIssued = 0;
@@ -47,6 +48,7 @@ export class SovietSalvoCoordinator {
   reset() {
     this.plans.clear();
     this.plannedOrders.clear();
+    this.plannedArrivalByOrder.clear();
     this.waveSerial = 0;
     this.wavesPlanned = 0;
     this.assignmentsIssued = 0;
@@ -68,7 +70,20 @@ export class SovietSalvoCoordinator {
       }
     }
     const order = input.order;
-    if (!order || !input.targetArea || this.plannedOrders.has(order.id)) return;
+    if (!order || !input.targetArea) return;
+    // A04: Allow replanning an existing order when Acommander's desiredArrivalOverride shifts by > 1.5s.
+    const prevArrival = this.plannedArrivalByOrder.get(order.id);
+    if (this.plannedOrders.has(order.id)) {
+      if (
+        input.desiredArrivalOverride === undefined ||
+        (prevArrival !== undefined && Math.abs(input.desiredArrivalOverride - prevArrival) <= 1.5)
+      ) {
+        return;
+      }
+      for (const [pid, plan] of this.plans) {
+        if (plan.sourceOrderId === order.id) this.plans.delete(pid);
+      }
+    }
     const eligible = input.participants
       .filter((participant) => participant.alive && participant.weaponReady)
       .sort((left, right) => left.id.localeCompare(right.id));
@@ -111,6 +126,7 @@ export class SovietSalvoCoordinator {
       });
     }
     this.plannedOrders.add(order.id);
+    this.plannedArrivalByOrder.set(order.id, desiredArrival);
     this.wavesPlanned++;
     this.assignmentsIssued += eligible.length;
     this.totalArrivalSpread += Math.max(...plannedArrivals) - Math.min(...plannedArrivals);

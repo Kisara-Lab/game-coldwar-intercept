@@ -49,11 +49,13 @@ export class SovietC2AarRecorder {
       }
     }
     if (this.seen.size > 4096) {
+      // A06: Preserve active Acommander event keys during compaction so they are not re-emitted.
       this.seen = new Set([
         ...observation.gciCommands.map((command) => `gci:${command.id}`),
         ...observation.maritimeAreas.map((area) => `area:${area.id}`),
         ...observation.fleetOrders.map((order) => `order:${order.id}`),
         ...observation.salvoAssignments.map((assignment) => `salvo:${assignment.id}`),
+        ...(observation.acommander?.recentEvents.map((ev) => `acmd:${ev.id}`) ?? []),
       ]);
     }
     return {

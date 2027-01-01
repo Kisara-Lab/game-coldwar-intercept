@@ -12,60 +12,108 @@
   "nLayers": 2,
   "nTactics": 8,
   "trainedOn": "Tesla T4",
-  "datasetSamples": 24698,
+  "datasetSamples": 16890,
   "stage1Epochs": 28,
   "stage2Rounds": 6,
   "paramCount": 129309,
   "byteSize": 264322,
-  "elapsedSeconds": 756.28,
-  "retrainStatus": "pending-retrain-post-pr169-review",
-  "retrainNote": "Current v1 weights were trained prior to PR #169 review fixes (noisy air/finite-difference velocity observations, uniform 5-profile RL sampling, and battle-grouped BC train/val split). Queued for retraining in the next pass.",
-  "heldOutMetrics": {
+  "elapsedSeconds": 441.05,
+  "validationMetrics": {
     "off": {
       "runs": 100,
-      "blueSurvivalPct": 92.5,
-      "blueHullPct": 88.34,
-      "redWinPct": 12,
-      "avgAntiShipHits": 0.69,
-      "avgSeadHits": 0.23,
-      "avgPeakIncoming": 6.39,
-      "avgPeakBurst3s": 0.39,
-      "avgSaturationSeconds": 6.69,
-      "avgRedLosses": 2.43,
-      "avgCompositeRedScore": 78.92,
-      "avgSimTimeMs": 12.76,
+      "blueSurvivalPct": 96.17,
+      "blueHullPct": 91.87,
+      "redWinPct": 7,
+      "avgAntiShipHits": 0.67,
+      "avgSeadHits": 0.09,
+      "avgPeakIncoming": 4.86,
+      "avgPeakBurst3s": 0.4,
+      "avgSaturationSeconds": 2.75,
+      "avgRedLosses": 3.63,
+      "avgCompositeRedScore": 67.51,
+      "avgSimTimeMs": 9.34,
       "totalFogViolations": 0,
       "totalConstraintViolations": 0
     },
     "tactical": {
       "runs": 100,
-      "blueSurvivalPct": 93.5,
-      "blueHullPct": 90.48,
-      "redWinPct": 9,
-      "avgAntiShipHits": 0.55,
-      "avgSeadHits": 0.08,
-      "avgPeakIncoming": 11.11,
-      "avgPeakBurst3s": 0.33,
-      "avgSaturationSeconds": 8.84,
-      "avgRedLosses": 2.37,
-      "avgCompositeRedScore": 114.19,
-      "avgSimTimeMs": 411.69,
+      "blueSurvivalPct": 94.75,
+      "blueHullPct": 91.15,
+      "redWinPct": 10,
+      "avgAntiShipHits": 0.67,
+      "avgSeadHits": 0.04,
+      "avgPeakIncoming": 8.59,
+      "avgPeakBurst3s": 0.45,
+      "avgSaturationSeconds": 4.97,
+      "avgRedLosses": 3.2,
+      "avgCompositeRedScore": 103.8,
+      "avgSimTimeMs": 355.63,
       "totalFogViolations": 0,
       "totalConstraintViolations": 0
     },
     "ruthless": {
       "runs": 100,
-      "blueSurvivalPct": 91.42,
-      "blueHullPct": 87.94,
-      "redWinPct": 12,
-      "avgAntiShipHits": 0.71,
-      "avgSeadHits": 0.23,
-      "avgPeakIncoming": 14.94,
-      "avgPeakBurst3s": 0.54,
-      "avgSaturationSeconds": 8.85,
-      "avgRedLosses": 2.23,
-      "avgCompositeRedScore": 149.52,
-      "avgSimTimeMs": 357.13,
+      "blueSurvivalPct": 95.5,
+      "blueHullPct": 91.55,
+      "redWinPct": 10,
+      "avgAntiShipHits": 0.67,
+      "avgSeadHits": 0.02,
+      "avgPeakIncoming": 9.86,
+      "avgPeakBurst3s": 0.46,
+      "avgSaturationSeconds": 4.47,
+      "avgRedLosses": 2.84,
+      "avgCompositeRedScore": 111.66,
+      "avgSimTimeMs": 316.33,
+      "totalFogViolations": 0,
+      "totalConstraintViolations": 0
+    }
+  },
+  "heldOutMetrics": {
+    "off": {
+      "runs": 100,
+      "blueSurvivalPct": 96.42,
+      "blueHullPct": 89.67,
+      "redWinPct": 7,
+      "avgAntiShipHits": 0.78,
+      "avgSeadHits": 0.13,
+      "avgPeakIncoming": 4.55,
+      "avgPeakBurst3s": 0.43,
+      "avgSaturationSeconds": 3.91,
+      "avgRedLosses": 3.73,
+      "avgCompositeRedScore": 76.78,
+      "avgSimTimeMs": 9.43,
+      "totalFogViolations": 0,
+      "totalConstraintViolations": 0
+    },
+    "tactical": {
+      "runs": 100,
+      "blueSurvivalPct": 97,
+      "blueHullPct": 93.41,
+      "redWinPct": 6,
+      "avgAntiShipHits": 0.34,
+      "avgSeadHits": 0.11,
+      "avgPeakIncoming": 7.57,
+      "avgPeakBurst3s": 0.25,
+      "avgSaturationSeconds": 4.71,
+      "avgRedLosses": 3.41,
+      "avgCompositeRedScore": 81.25,
+      "avgSimTimeMs": 337.6,
+      "totalFogViolations": 0,
+      "totalConstraintViolations": 0
+    },
+    "ruthless": {
+      "runs": 100,
+      "blueSurvivalPct": 95.75,
+      "blueHullPct": 92.7,
+      "redWinPct": 9,
+      "avgAntiShipHits": 0.43,
+      "avgSeadHits": 0.05,
+      "avgPeakIncoming": 8.85,
+      "avgPeakBurst3s": 0.33,
+      "avgSaturationSeconds": 5.89,
+      "avgRedLosses": 3.16,
+      "avgCompositeRedScore": 95.44,
+      "avgSimTimeMs": 308.77,
       "totalFogViolations": 0,
       "totalConstraintViolations": 0
     }
@@ -239,68 +287,68 @@
     ],
     "pointerLogits": [
       [
-        3.0736300945281982,
-        0.5706800222396851,
-        7.267020225524902
+        -5.1475300788879395,
+        -8.890800476074219,
+        5.899050235748291
       ],
       [
-        -4.993690013885498,
-        -5.983799934387207,
-        -2.9892098903656006
+        -0.21690000593662262,
+        9.238289833068848,
+        0.6877400279045105
       ],
       [
-        2.608920097351074,
-        -0.33463001251220703,
-        7.413390159606934
+        -5.778639793395996,
+        -9.425660133361816,
+        5.80810022354126
       ]
     ],
     "tacticLogits": [
       [
-        -0.5728899836540222,
-        -0.9908400177955627,
-        -1.0894999504089355,
-        -0.7017300128936768,
-        -0.6629300117492676,
-        -0.7031400203704834,
-        -1.0021400451660156,
-        4.784820079803467
+        -1.303689956665039,
+        -0.4800199866294861,
+        -1.4717199802398682,
+        -1.2463799715042114,
+        -0.8136000037193298,
+        -1.026520013809204,
+        -1.450819969177246,
+        4.803140163421631
       ],
       [
-        2.9164299964904785,
-        0.28082001209259033,
-        -0.7442899942398071,
-        -0.6825500130653381,
-        -0.7784500122070312,
-        0.9942499995231628,
-        -1.9886800050735474,
-        0.5240899920463562
+        -1.2916200160980225,
+        0.21521000564098358,
+        4.085629940032959,
+        -0.8713899850845337,
+        -2.2422399520874023,
+        0.7034199833869934,
+        -0.9552299976348877,
+        -0.1729000061750412
       ],
       [
-        -0.20321999490261078,
-        -1.464769959449768,
-        -0.4459800124168396,
-        -0.7173900008201599,
-        -0.828540027141571,
-        -0.8509399890899658,
-        -1.0378400087356567,
-        4.932819843292236
+        -1.5372099876403809,
+        -1.4261399507522583,
+        0.26636001467704773,
+        -1.275670051574707,
+        -1.033400058746338,
+        -1.0490399599075317,
+        -1.3090100288391113,
+        4.942770004272461
       ]
     ],
     "coordOut": [
       [
-        -0.04098999872803688,
-        0.017680000513792038,
-        -1.2460600137710571
+        0.008070000447332859,
+        0.00865000020712614,
+        -1.448490023612976
       ],
       [
-        -0.012240000069141388,
-        -0.0044200001284480095,
-        0.6601499915122986
+        -0.0983399972319603,
+        -0.09713000059127808,
+        1.8415700197219849
       ],
       [
-        -0.02621999941766262,
-        0.020999999716877937,
-        -1.3575700521469116
+        -0.06106000021100044,
+        -0.004220000002533197,
+        -1.2010600566864014
       ]
     ]
   }

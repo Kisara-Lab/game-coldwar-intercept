@@ -91,15 +91,28 @@ export class StrikeWaveRuntime {
   }
 
   allows(id: string, shooterId: string) {
-    return this.waves.get(id)?.authorized.includes(shooterId) ?? false;
+    const wave = this.waves.get(id);
+    if (!wave || wave.state === "aborted" || wave.state === "egressing") return false;
+    return wave.authorized.includes(shooterId);
   }
 
-  recordLaunch(id: string, shooterId: string) {
+  isAborted(id: string) {
+    return this.waves.get(id)?.state === "aborted";
+  }
+
+  isClosed(id: string) {
+    const state = this.waves.get(id)?.state;
+    return state === "aborted" || state === "egressing";
+  }
+
+  recordLaunch(id: string, shooterId: string): boolean {
     const wave = this.waves.get(id);
-    if (!wave) return;
+    // R18: Do not record launches or overwrite terminal aborted/egressing state.
+    if (!wave || wave.state === "aborted" || wave.state === "egressing") return false;
     wave.launched.add(shooterId);
     wave.authorized = wave.authorized.filter((candidate) => candidate !== shooterId);
     wave.state = wave.launched.size >= wave.definition.maximumShooters ? "egressing" : "launching";
+    return true;
   }
 
   snapshot(id: string): StrikeWaveSnapshot | undefined {

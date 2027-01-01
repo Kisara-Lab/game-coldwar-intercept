@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import * as THREE from "three";
-import { compileScenario } from "../dist-test-scenario/scenario-system/compiler.js";
+
+// V01: Self-contained esbuild bundle so verify:weather-front never depends on missing build:test-scenario.
+const tmp = mkdtempSync(join(tmpdir(), "cdi-weather-front-"));
+let compileScenario;
+try {
+  const entry = join(tmp, "entry.ts");
+  const outfile = join(tmp, "bundle.mjs");
+  writeFileSync(entry, `export { compileScenario } from ${JSON.stringify(resolve("src/scenario-system/compiler.ts"))};`);
+  await build({ entryPoints: [entry], bundle: true, platform: "node", format: "esm", outfile, logLevel: "warning" });
+  ({ compileScenario } = await import(pathToFileURL(outfile).href));
+} finally {
+  rmSync(tmp, { recursive: true, force: true });
+}
 
 const document = JSON.parse(await readFile(new URL("../src/scenarios/full-spectrum-blackout/scenario.json", import.meta.url), "utf8"));
 const runtime = compileScenario(document).weatherFronts;

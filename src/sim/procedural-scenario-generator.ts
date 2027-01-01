@@ -36,6 +36,11 @@ function rot(x: number, z: number, angleRad: number, tx: number, tz: number): [n
   return [Math.round((x * c - z * s + tx) * 10) / 10, 0, Math.round((x * s + z * c + tz) * 10) / 10];
 }
 
+function normHeadingDeg(rawDeg: number): number {
+  const rounded = Math.round(rawDeg);
+  return ((rounded % 360) + 360) % 360;
+}
+
 const SOVIET_ERAS = ["early-cold-war", "ocean-navy", "ntu-1980s", "late-soviet"] as const;
 const DATALINK_ERAS = ["ntu-baseline", "jtids-transition", "link16-modernized", "cec-enabled"] as const;
 const SPACE_WEATHER_IDS = ["scenario-quiet", "EXTREME_SPACE_WEATHER", "TOTAL_BAND_DENIAL"] as const;
@@ -105,7 +110,7 @@ export function generateProceduralScenario(
       side: "blue",
       forceId: "blue-tf",
       position: rot(bx, bz, rotRad, offsetX, offsetZ),
-      headingDeg: Math.round(((rotRad * 180) / Math.PI + 360) % 360),
+      headingDeg: normHeadingDeg((rotRad * 180) / Math.PI),
       speedKnots: 12 + Math.round(rng() * 12),
       formationRole: isCommand ? "command" : i === 1 ? "picket" : "screen",
       commandRoles: isCommand ? ["otc", "aawc"] : [],
@@ -182,7 +187,7 @@ export function generateProceduralScenario(
       side: "red",
       forceId: "red-sag",
       position: rot(rx, rz, rotRad, offsetX, offsetZ),
-      headingDeg: Math.round(((rotRad * 180) / Math.PI + 180) % 360),
+      headingDeg: normHeadingDeg((rotRad * 180) / Math.PI + 180),
       speedKnots: 18 + Math.round(rng() * 10),
       formationRole: i === 0 ? "command" : "screen",
       commandRoles: i === 0 ? ["otc", "asuwc"] : [],
@@ -323,9 +328,20 @@ export function generateProceduralScenario(
     forces,
     routes: [],
     zones,
-    timeline: [
-      { id: "sw-t0", at: 0, type: "space-weather-phase", value: "quiet" },
-    ],
+    timeline:
+      spaceWeatherPresetId === "TOTAL_BAND_DENIAL"
+        ? [
+            { id: "sw-t0", at: 0, type: "space-weather-phase", value: "quiet" },
+            { id: "sw-t1", at: 180, type: "space-weather-phase", value: "total-blackout" },
+            { id: "sw-t2", at: 540, type: "space-weather-phase", value: "recovery" },
+          ]
+        : spaceWeatherPresetId === "EXTREME_SPACE_WEATHER"
+          ? [
+              { id: "sw-t0", at: 0, type: "space-weather-phase", value: "quiet" },
+              { id: "sw-t1", at: 160, type: "space-weather-phase", value: "solar-flare" },
+              { id: "sw-t2", at: 480, type: "space-weather-phase", value: "recovery" },
+            ]
+          : [{ id: "sw-t0", at: 0, type: "space-weather-phase", value: "quiet" }],
     objectives: [],
     guidance: {
       briefing: {
@@ -344,7 +360,7 @@ export function generateProceduralScenario(
  * Generates the fixed, disjoint Held-out generalization benchmark suite (seed >= 900000)
  * spanning all 6 tactical archetypes — never seen during Stage 1 or Stage 2 training.
  */
-export function generateHeldOutEvalSuite(count = 100): ScenarioDocument[] {
+export function generateHeldOutEvalSuite(count = 100, baseSeed = 900000): ScenarioDocument[] {
   const profiles: readonly ProceduralScenarioProfile[] = [
     "joint-sea-air",
     "heavy-screen",
@@ -355,7 +371,7 @@ export function generateHeldOutEvalSuite(count = 100): ScenarioDocument[] {
   ];
   const suite: ScenarioDocument[] = [];
   for (let i = 0; i < count; i++) {
-    suite.push(generateProceduralScenario(900000 + i * 37, profiles[i % profiles.length]));
+    suite.push(generateProceduralScenario(baseSeed + i * 37, profiles[i % profiles.length]));
   }
   return suite;
 }

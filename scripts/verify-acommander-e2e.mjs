@@ -115,8 +115,31 @@ try {
   assert.match(tableText, /Classic C2/i);
   assert.match(tableText, /Acommander Tactical/i);
   assert.match(tableText, /Acommander Ruthless/i);
+  // V06: Fail on missing/placeholder scores and verify real numeric scores + backend badge.
+  assert.ok(!/NO SCORE|NaN|undefined/i.test(tableText), `Invalid placeholder score in Quick Sim table: ${tableText}`);
+  const scoreCells = await edPage.locator("#edQuickSimTable tbody tr td:nth-child(10)").allInnerTexts();
+  assert.equal(scoreCells.length, 3, "Expected 3 score cells");
+  for (const sc of scoreCells) {
+    assert.ok(Number.isFinite(Number(sc.trim())), `Non-numeric score cell: "${sc}"`);
+  }
+  const backendBadge = await edPage.locator("#edQuickSimBackend").innerText();
+  assert.ok(backendBadge.length > 0, "Missing Quick Sim backend status badge");
+
+  // V06: Actually select the red ship (red-slava-1) and verify AI Control exists & toggles to scripted.
+  const redOrbatBtn = edPage.getByText("red-slava-1").first();
+  if (await redOrbatBtn.count()) {
+    await redOrbatBtn.click();
+    const aiControlSel = edPage.locator("label, .ed-field").filter({ hasText: /AI Control|AI 控制/i }).locator("select").first();
+    assert.ok((await aiControlSel.count()) > 0, "Missing AI Control selector for red ship");
+    await aiControlSel.selectOption("scripted");
+    const chosen = await aiControlSel.inputValue();
+    assert.equal(chosen, "scripted", "AI Control did not switch to scripted");
+    // E01: Editing AI Control should mark existing Quick Sim result as stale.
+    const staleVisible = await edPage.locator("#edQuickSimStale").count();
+    assert.ok(staleVisible > 0, "Expected STALE badge after changing AI Control");
+  }
   await edPage.screenshot({ path: resolve(outDir, "acommander-editor-quicksim.png"), fullPage: false });
-  report.editor = { quickSimRows: rows, errors: edErrs };
+  report.editor = { quickSimRows: rows, scoreCells, backendBadge, errors: edErrs };
   report.errors.push(...edErrs.map((e) => `[editor] ${e}`));
   console.log("[EDITOR QUICKSIM] OK", JSON.stringify(report.editor));
 } finally {

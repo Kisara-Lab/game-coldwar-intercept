@@ -12,13 +12,15 @@ const errors = [];
 const disabledSystem = process.env.OPFOR_DISABLED_SYSTEM ?? "launcher";
 page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
 page.on("pageerror", (error) => errors.push(error.message));
-await page.goto(process.env.APP_URL ?? "http://127.0.0.1:5173/", {
+await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?setup=advanced`, {
   waitUntil: "networkidle",
 });
 await page.locator("#sbPlatform").selectOption("slava-moskva");
 await page.locator("#sbType").selectOption("P-500");
 await page.locator("#sbCount").fill("4");
 await page.locator("#sbInterval").fill("1");
+const armTab = page.locator('[data-adv-tab="armament"]');
+if (await armTab.isVisible()) await armTab.click();
 await page
   .locator("#sbOpforStrikeLauncherHealth")
   .fill(disabledSystem === "launcher" ? "0" : "100");

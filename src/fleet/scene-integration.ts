@@ -113,7 +113,7 @@ export class FleetSceneIntegration {
         const connected = this.force.shipComms.get(ship.id)?.connected !== false;
         this.cec.register({
           id: ship.id, side: ship.side === "blue" ? "blue" : "red", position: ship.position,
-          cecCapable: ship.id === this.flagshipId || /cg-57/i.test(ship.id) || /cg-57/i.test(ship.definition.id), alive: ship.alive,
+          cecCapable: ship.id === this.flagshipId || ship.definition.id === "ticonderoga" || /cg-57/i.test(ship.definition.hullNumber ?? ""), alive: ship.alive,
           receiveEnabled: ship.alive && connected, transmitEnabled: ship.alive && connected, timeSyncQuality: 1,
         });
       }
@@ -506,7 +506,7 @@ export class FleetSceneIntegration {
     this.cec.reset();
     if (this.scenarioCecEnabled()) for (const ship of this.force.ships.values()) this.cec.register({
       id: ship.id, side: ship.side === "blue" ? "blue" : "red", position: ship.position,
-      cecCapable: ship.id === this.flagshipId || /cg-57/i.test(ship.id) || /cg-57/i.test(ship.definition.id), alive: ship.alive,
+      cecCapable: ship.id === this.flagshipId || ship.definition.id === "ticonderoga" || /cg-57/i.test(ship.definition.hullNumber ?? ""), alive: ship.alive,
       receiveEnabled: true, transmitEnabled: true, timeSyncQuality: 1,
     });
     this.link11.reset(this.force);

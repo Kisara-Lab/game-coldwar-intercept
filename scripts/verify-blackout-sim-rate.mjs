@@ -5,7 +5,7 @@ const results=[];
 try{
   for(const requested of [16,32]){
     const page=await browser.newPage({viewport:{width:960,height:540}}),start=performance.now();
-    await page.goto(`http://127.0.0.1:5173/?validationTimeScale=${requested}`,{waitUntil:"domcontentloaded",timeout:15000});
+    await page.goto(`http://127.0.0.1:5173/?setup=advanced&validationTimeScale=${requested}`,{waitUntil:"domcontentloaded",timeout:15000});
     await page.locator("#sbHighQualityEnvironment").uncheck();
     await page.locator("#sbScenario").selectOption("full-spectrum-blackout");
     await page.locator("#sbStart").click(); await page.locator(".scenario-briefing [data-begin]").click();

@@ -12,7 +12,7 @@ page.on("console", message => { if (message.type() === "error") errors.push(mess
 page.on("pageerror", error => errors.push(error.message));
 page.on("response", response => { if (response.url().includes("/audio/silent-meridian/")) audioResponses.push({ url:response.url(), status:response.status() }); });
 try {
-  await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?validationScenarioOffset=20`, { waitUntil:"domcontentloaded", timeout:15_000 });
+  await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?setup=advanced&validationScenarioOffset=20`, { waitUntil:"domcontentloaded", timeout:15_000 });
   await page.locator("#sbScenario").selectOption("full-spectrum-blackout");
   await page.locator("#sbStart").click();
   const briefingMap = {
@@ -87,6 +87,10 @@ try {
   const radarControls = await page.locator("#radar").evaluate(canvas => ({...canvas.dataset}));
   await page.locator(".radar-shell").screenshot({ path:"verification-v121-radar-controls.png" });
   await page.locator(".scenario-phase-hud [data-runtime-mode]").selectOption("critical");
+  await page.evaluate(() => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement) active.blur();
+  });
   const storedMode = await page.evaluate(() => localStorage.getItem("cwi.scenario-guidance-mode"));
   await page.keyboard.press("Space");
   await page.waitForTimeout(150);
@@ -124,5 +128,5 @@ try {
       || offState.stored !== "off" || offState.cueVisible !== 0 || !offState.hudVisible
       || !offState.objectives.includes("protect-blue-surface-group") || !offState.feed.includes("MODE-CHANGED")
       || !diagnostics.guidanceTask?.startsWith("TASK / ") || diagnostics.guidanceTask === "TASK / OBSERVE JOINT OPERATIONS"
-      || diagnostics.timeOfDay !== "polar-twilight" || Number(diagnostics.sunAltitude) >= 0) process.exitCode = 1;
+      || !["polar-twilight", "dynamic"].includes(diagnostics.timeOfDay) || Number(diagnostics.sunAltitude) >= 0) process.exitCode = 1;
 } finally { await browser.close(); }

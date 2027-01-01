@@ -277,6 +277,10 @@ export interface AirPlatformInstance extends TargetableEntity {
   scenarioWeaponsHoldUntil: number;
   scenarioExitZone: { center: THREE.Vector3; radius: number } | null;
   departedAt: number | null;
+  /** A01: Per-formation AI control policy from ScenarioDocument. */
+  aiControl?: "acommander" | "scripted";
+  /** A11: Initial loaded ammo per weapon ID for accurate ammo ratios. */
+  initialAmmo?: Readonly<Record<string, number>>;
 }
 
 export interface AirHardpointInstance {
@@ -347,6 +351,18 @@ export interface AirDecoyInstance extends CombatEntity {
 export interface AirScenarioContext {
   blueShip: TargetableEntity;
   redShip: TargetableEntity | null;
+  /** A11: Optional real Red flagship telemetry for Acommander (health, ammo, readiness, emission). */
+  redShipTelemetry?: {
+    health: number;
+    antiShipAmmoRatio: number;
+    ammoCount: number;
+    launcherReady: boolean;
+    radarSilent: boolean;
+    aiControl?: "acommander" | "scripted";
+  } | null;
+  /** A11: Active scenario exclusion & weather-front zones passed to Acommander. */
+  acommanderExclusionZones?: readonly import("../acommander/types.js").AcommanderZoneConstraint[];
+  acommanderWeatherFronts?: readonly import("../acommander/types.js").AcommanderZoneConstraint[];
   datalinkEra?: DatalinkEra;
   datalinkEnabled?: boolean;
   link16Enabled?: boolean;
@@ -439,4 +455,5 @@ export interface AirSpawn {
   initialRadarState?: "active" | "silent";
   initialEcmEnabled?: boolean;
   initialLoadout?: Partial<Record<AirWeaponId, number>>;
+  aiControl?: "acommander" | "scripted";
 }

@@ -31,39 +31,55 @@ export { runHeadlessBattle } from ${JSON.stringify(resolve("src/sim/headless-bat
   const weights = parseAcommanderWeightsBin(ab, meta);
   assert.ok(weights, "Failed to parse ACMD v1 f16 binary");
 
-  // 1. PyTorch <-> JS FP16 forward-pass numerical parity check
+  // 1. PyTorch <-> JS FP16 forward-pass numerical parity check (V09: FAIL when missing or empty!)
+  assert.ok(meta.parityTest && typeof meta.parityTest === "object", "Missing meta.parityTest reference data");
+  const pt = meta.parityTest;
+  assert.ok(Array.isArray(pt.red) && pt.red.length > 0, "parityTest.red must be non-empty");
+  assert.ok(Array.isArray(pt.blue) && pt.blue.length > 0, "parityTest.blue must be non-empty");
+  assert.ok(Array.isArray(pt.global) && pt.global.length === 10, "parityTest.global must have length 10");
+  assert.ok(Array.isArray(pt.edges) && pt.edges.length === pt.red.length, "parityTest.edges length mismatch");
+  const nRed = pt.red.length;
+  const nBlue = pt.blue.length;
+  const expPtrLen = nRed * (nBlue + 1);
+  const expTacLen = nRed * 8;
+  const expCoordLen = nRed * 3;
+  const ptrRef = Array.isArray(pt.pointerLogits) ? pt.pointerLogits.flat() : [];
+  const tacRef = Array.isArray(pt.tacticLogits) ? pt.tacticLogits.flat() : [];
+  const coordRef = Array.isArray(pt.coordOut) ? pt.coordOut.flat() : [];
+  assert.equal(ptrRef.length, expPtrLen, `parityTest.pointerLogits expected ${expPtrLen} values, got ${ptrRef.length}`);
+  assert.equal(tacRef.length, expTacLen, `parityTest.tacticLogits expected ${expTacLen} values, got ${tacRef.length}`);
+  assert.equal(coordRef.length, expCoordLen, `parityTest.coordOut expected ${expCoordLen} values, got ${coordRef.length}`);
+
   let maxParityErr = 0;
-  if (meta.parityTest) {
-    const pt = meta.parityTest;
-    const nRed = pt.red.length;
-    const nBlue = pt.blue.length;
-    const batch = {
-      nRed,
-      nBlue,
-      refOrigin: [0, 0],
-      refAngleRad: 0,
-      refScale: 1000,
-      red: Float32Array.from(pt.red.flat()),
-      blue: Float32Array.from(pt.blue.flat()),
-      global: Float32Array.from(pt.global),
-      edges: Float32Array.from(pt.edges.flat(2)),
-    };
-    for (let w = 0; w < 5; w++) forwardAcommander(weights, batch);
-    const t0 = performance.now();
-    let out;
-    for (let r = 0; r < 10; r++) out = forwardAcommander(weights, batch);
-    const inferMs = (performance.now() - t0) / 10;
-    const check = (jsArr, pyFlat) => {
-      for (let i = 0; i < pyFlat.length; i++) {
-        maxParityErr = Math.max(maxParityErr, Math.abs(jsArr[i] - pyFlat[i]));
-      }
-    };
-    check(out.pointerLogits, pt.pointerLogits.flat());
-    check(out.tacticLogits, pt.tacticLogits.flat());
-    check(out.coordOut, pt.coordOut.flat());
-    assert.ok(maxParityErr < 0.05, `PyTorch-to-JS parity error too high: ${maxParityErr}`);
-    assert.ok(inferMs < 5.0, `JS inference too slow: ${inferMs.toFixed(2)} ms`);
-  }
+  const batch = {
+    nRed,
+    nBlue,
+    refOrigin: [0, 0],
+    refAngleRad: 0,
+    refScale: 1000,
+    red: Float32Array.from(pt.red.flat()),
+    blue: Float32Array.from(pt.blue.flat()),
+    global: Float32Array.from(pt.global),
+    edges: Float32Array.from(pt.edges.flat(2)),
+  };
+  for (let w = 0; w < 5; w++) forwardAcommander(weights, batch);
+  const t0 = performance.now();
+  let out;
+  for (let r = 0; r < 10; r++) out = forwardAcommander(weights, batch);
+  const inferMs = (performance.now() - t0) / 10;
+  const check = (jsArr, pyFlat, name) => {
+    assert.ok(pyFlat.length > 0, `Empty reference vector for ${name}`);
+    assert.equal(jsArr.length, pyFlat.length, `Length mismatch for ${name}`);
+    for (let i = 0; i < pyFlat.length; i++) {
+      assert.ok(Number.isFinite(pyFlat[i]) && Number.isFinite(jsArr[i]), `Non-finite value in ${name}[${i}]`);
+      maxParityErr = Math.max(maxParityErr, Math.abs(jsArr[i] - pyFlat[i]));
+    }
+  };
+  check(out.pointerLogits, ptrRef, "pointerLogits");
+  check(out.tacticLogits, tacRef, "tacticLogits");
+  check(out.coordOut, coordRef, "coordOut");
+  assert.ok(maxParityErr < 0.05, `PyTorch-to-JS parity error too high: ${maxParityErr}`);
+  assert.ok(inferMs < 5.0, `JS inference too slow: ${inferMs.toFixed(2)} ms`);
 
   // 2. Held-out 100-scenario generalization benchmark
   const suite = generateHeldOutEvalSuite(100);
@@ -99,10 +115,16 @@ export { runHeadlessBattle } from ${JSON.stringify(resolve("src/sim/headless-bat
     `Expected Ruthless (${stats.ruthless.avgCompositeRedScore}) > Classic (${stats.off.avgCompositeRedScore})`,
   );
 
-  // 3. Blackout degradation check
+  // 3. Blackout degradation check (Q26: assert real blackout entry AND non-zero degraded steps!)
   const blackoutDoc = generateProceduralScenario(905555, "blackout-window");
+  blackoutDoc.environment.spaceWeatherPresetId = "TOTAL_BAND_DENIAL";
+  blackoutDoc.timeline = [
+    { id: "sw-t0", at: 0, type: "space-weather-phase", value: "quiet" },
+    { id: "sw-t1", at: 10, type: "space-weather-phase", value: "total-blackout" },
+    { id: "sw-t2", at: 200, type: "space-weather-phase", value: "recovery" },
+  ];
   const blkRes = runHeadlessBattle(blackoutDoc, { seed: 905555, acommanderMode: "ruthless", acommanderWeights: weights });
-  assert.ok(blkRes.metrics.commanderDegradedSteps >= 0);
+  assert.ok(blkRes.metrics.commanderDegradedSteps > 0, `Expected degraded steps > 0 during total-blackout, got ${blkRes.metrics.commanderDegradedSteps}`);
 
   console.log(JSON.stringify({
     status: "PASS",

@@ -5,7 +5,7 @@
   "type": "module",
   "license": "PolyForm-Noncommercial-1.0.0",
   "scripts": {
-    "verify:weather-front": "npm run build:test-scenario --silent && node scripts/verify-weather-front.mjs",
+    "verify:weather-front": "node scripts/verify-weather-front.mjs",
     "verify:scenario-system": "tsc src/scenario-system/validator.ts src/scenario-system/import-export.ts --rootDir src --outDir dist-test-scenario --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && node scripts/verify-scenario-system.mjs && node scripts/verify-scenario-runtime.mjs",
     "verify:scenario-objectives": "tsc src/scenario-system/objective-runtime.ts --rootDir src --outDir dist-test-scenario --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && node scripts/verify-scenario-objectives.mjs",
     "verify:scenario-triggers": "tsc src/scenario-system/trigger-runtime.ts src/scenario-system/validator.ts src/scenario-system/import-export.ts --rootDir src --outDir dist-test-scenario --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && node scripts/verify-scenario-triggers.mjs",
@@ -33,6 +33,7 @@
     "verify:blackout-ultra-visual": "node scripts/verify-blackout-ultra-visual.mjs",
     "verify:blackout-quality-parity": "node scripts/verify-blackout-quality-mechanism-parity.mjs",
     "verify:docs": "node scripts/verify-doc-links.mjs",
+    "verify:audit-172-184": "node scripts/verify-audit-172-184.mjs",
     "verify:headless-sim": "node scripts/verify-headless-sim.mjs",
     "verify:acommander": "node scripts/verify-acommander.mjs",
     "verify:issue-fixes": "tsc src/ui/aar-ui.ts src/cec/fusion-runtime.ts src/cec/measurement-runtime.ts src/defense/engagement.ts src/ships/weapon-runtime.ts src/fleet/air-defense-coordinator.ts src/fleet/scenarios.ts src/fleet/surface-warfare-coordinator.ts src/fleet/force-runtime.ts src/fleet/scene-integration.ts --rootDir src --outDir dist-test-issues --module ESNext --moduleResolution bundler --target ES2022 --skipLibCheck && npx esbuild src/air/scenarios.ts --bundle --platform=node --format=esm --packages=external --outfile=dist-test-issues/air-scenarios-bundle.mjs && node scripts/verify-issue-fixes.mjs",

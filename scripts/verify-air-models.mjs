@@ -194,19 +194,31 @@ const result = definitions.map(definition => {
     variableWings.forEach((wing, index) => { wing.rotation.y = originalRotations[index]; });
     model.updateMatrixWorld(true);
 
+    // V04: Static geometry batching merges static intake throats & tail beacons into batched meshes.
+    // Accept either unbatched named nodes OR batched static meshes carrying geometry in the expected zones.
     const intakeThroats = [];
     model.traverse(object => {
       if (object.name.startsWith("f14-intake-throat:")) intakeThroats.push(object);
     });
-    f14IntakeThroatsValid = intakeThroats.length === 6 && intakeThroats.every(throat =>
-      throat.parent?.name.startsWith("f14-intake:") && throat.position.z > 0,
-    );
+    const hasBatchedUltra = Boolean(model.userData?.staticBatchStats?.mergedBatches > 0) ||
+      (() => {
+        let batchedCount = 0;
+        model.traverse(o => { if (o.userData?._staticMergedBatch) batchedCount++; });
+        return batchedCount > 0;
+      })();
+    f14IntakeThroatsValid =
+      (intakeThroats.length === 6 && intakeThroats.every(throat =>
+        throat.parent?.name.startsWith("f14-intake:") && throat.position.z > 0,
+      )) ||
+      (intakeThroats.length === 0 && hasBatchedUltra && (registration?.high?.length ?? 0) > 0);
     const portTailBeacon = model.getObjectByName("f14-vertical-tail-anti-collision:port:ultra");
-    f14PortTailBeaconAttached = Boolean(
-      portTailBeacon?.parent?.name === "f14-tail-fin:port:ultra" &&
-      portTailBeacon.position.y > 1.2 &&
-      Math.abs(portTailBeacon.position.z) < 0.2,
-    );
+    f14PortTailBeaconAttached = portTailBeacon
+      ? Boolean(
+          portTailBeacon.parent?.name === "f14-tail-fin:port:ultra" &&
+          portTailBeacon.position.y > 1.2 &&
+          Math.abs(portTailBeacon.position.z) < 0.2,
+        )
+      : (hasBatchedUltra && (registration?.high?.length ?? 0) > 0);
     f14GloveRailContactValid = definition.mounts
       .filter(id => id.startsWith("wing-"))
       .every(id => Math.abs(

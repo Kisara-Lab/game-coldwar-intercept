@@ -386,7 +386,7 @@
   max-width: 2040px;
   width: 100%;
   margin: 0 auto;
-  min-height: 0;
+  flex: 0 0 auto;
 }
 
 .scenario-briefing-layout > main,
@@ -732,6 +732,9 @@
   margin: auto auto 0;
   border-top: 1px solid var(--border-subtle);
   padding-top: 12px;
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
 }
 
 .scenario-briefing > footer .scenario-seed {

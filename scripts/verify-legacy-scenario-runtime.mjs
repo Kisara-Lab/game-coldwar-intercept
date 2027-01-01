@@ -10,7 +10,7 @@ const errors=[];
 page.on("console", message => { if (message.type()==="error") errors.push(message.text()); });
 page.on("pageerror", error => errors.push(error.message));
 try {
-  await page.goto(process.env.APP_URL ?? "http://127.0.0.1:5173/", { waitUntil:"domcontentloaded", timeout:15_000 });
+  await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?setup=advanced`, { waitUntil:"domcontentloaded", timeout:15_000 });
   const initial = await page.locator("#sbScenario").inputValue();
   await page.locator("#sbScenario").selectOption("legacy-surface-defense");
   const configured = {

@@ -25,17 +25,28 @@ export interface HeadlessBattleMetrics {
   seadHits: number;
   samFired: number;
   samIntercepts: number;
+  ciwsIntercepts: number;
   peakSimultaneousIncoming: number;
+  peakInFlightIncoming: number;
   peakArrivalBurst3s: number;
   fireControlSaturationSeconds: number;
   meanSalvoSpreadSeconds: number;
+  meanLaunchSpreadSeconds: number;
+  meanImpactSpreadSeconds: number;
   commanderDecisions: number;
   commanderDegradedSteps: number;
   commanderFogViolations: number;
   commanderConstraintViolations: number;
   blueWin: boolean;
   redWin: boolean;
+  draw: boolean;
   compositeRedScore: number;
+  outcomeCriteriaLabel?: string;
+  effectiveBlueAutoFire?: boolean;
+  blueOffensiveNotSimulated?: boolean;
+  unhandledThreatWaves?: number;
+  unsupportedWeapons?: readonly string[];
+  notes?: readonly string[];
 }
 
 export interface HeadlessComparisonSummary {
@@ -44,9 +55,13 @@ export interface HeadlessComparisonSummary {
   blueSurvivalRatePct: number;
   blueHullRemainingPct: number;
   redWinRatePct: number;
+  blueWinRatePct: number;
+  drawRatePct: number;
   avgAntiShipHits: number;
   avgSeadHits: number;
+  avgCiwsIntercepts: number;
   avgPeakIncoming: number;
+  avgPeakInFlightIncoming: number;
   avgPeakBurst3s: number;
   avgSaturationSeconds: number;
   avgSalvoSpreadSeconds: number;
@@ -55,4 +70,6 @@ export interface HeadlessComparisonSummary {
   avgSimTimeMs: number;
   totalFogViolations: number;
   totalConstraintViolations: number;
+  outcomeCriteriaLabel?: string;
+  notes?: readonly string[];
 }

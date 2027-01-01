@@ -81,7 +81,23 @@ export function applyScenarioConstraints(
     let jointTotAt = raw.jointTotAt;
     let approachPoint = raw.approachPoint;
     let reason = raw.reason;
-    const targetTrackId = raw.targetTrackId && trackById.has(raw.targetTrackId) ? raw.targetTrackId : null;
+    let targetTrackId = raw.targetTrackId && trackById.has(raw.targetTrackId) ? raw.targetTrackId : null;
+
+    // 2b. Validate target classification compatibility (Q21)
+    if (targetTrackId) {
+      const targetTrack = trackById.get(targetTrackId)!;
+      const isSurfaceOrSead = unit.roleCapability.antiShip > 0.4 || unit.roleCapability.sead > 0.4;
+      const isEscortOnly = !isSurfaceOrSead && unit.roleCapability.escort > 0.4;
+      if (isSurfaceOrSead && targetTrack.classification !== "ship" && unit.roleCapability.escort < 0.4) {
+        targetTrackId = null;
+        reason = `${reason} [INCOMPAT TARGET CLEARED]`;
+        adjustments++;
+      } else if (isEscortOnly && targetTrack.classification === "ship") {
+        targetTrackId = null;
+        reason = `${reason} [INCOMPAT TARGET CLEARED]`;
+        adjustments++;
+      }
+    }
 
     // 3. Respect weaponsHoldUntil
     if (state.context.time < unit.weaponsHoldUntil) {

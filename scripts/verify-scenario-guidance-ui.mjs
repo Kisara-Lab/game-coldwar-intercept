@@ -12,7 +12,7 @@ page.on("console", message => { if (message.type() === "error") errors.push(mess
 page.on("pageerror", error => errors.push(error.message));
 page.on("response", response => { if (response.url().includes("/audio/silent-meridian/")) audioResponses.push({ url:response.url(), status:response.status() }); });
 try {
-  await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?validationScenarioOffset=20`, { waitUntil:"domcontentloaded", timeout:15_000 });
+  await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?setup=advanced&validationScenarioOffset=20`, { waitUntil:"domcontentloaded", timeout:15_000 });
   await page.locator("#sbScenario").selectOption("full-spectrum-blackout");
   await page.locator("#sbStart").click();
   const briefingMap = {

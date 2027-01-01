@@ -14,6 +14,7 @@ page.on("console", message => {
 page.on("pageerror", error => errors.push(error.message));
 try {
   const url = new URL(process.env.APP_URL ?? "http://127.0.0.1:5173/");
+  url.searchParams.set("setup", "advanced");
   url.searchParams.set("shortAirValidation", "1");
   await page.goto(url.toString(), { waitUntil: "domcontentloaded", timeout: 15_000 });
   await page.locator("#sbPlatform").selectOption("AIRBORNE");
@@ -31,6 +32,7 @@ try {
     missions: canvas.dataset.airMissionStates ?? "",
     threats: canvas.dataset.advancedAirThreatStates ?? "",
   }));
+  if (await page.locator("#flowMoreBtn").isVisible()) await page.locator("#flowMoreBtn").click();
   await page.getByRole("button", { name: "END EXERCISE / AAR" }).click();
   const downloadPromise = page.waitForEvent("download");
   await page.getByRole("button", { name: "EXPORT TACVIEW" }).click();

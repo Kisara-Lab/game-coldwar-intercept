@@ -32,7 +32,11 @@ assert.equal(
 );
 assert.equal(shipLink16Eligible({ era: "link16-modernized", enabled: true }), true);
 assert.equal(shipLink16Eligible({ era: "link16-modernized", enabled: false }), false);
-assert.equal(DATALINK_ERAS["cec-enabled"].selectable, false);
-assert.equal(DATALINK_ERAS["cec-enabled"].cecAvailable, false);
+// V02: cec-enabled is now supported — assert both selectable/cecAvailable true AND older eras false.
+assert.equal(DATALINK_ERAS["ntu-baseline"].cecAvailable, false);
+assert.equal(DATALINK_ERAS["jtids-transition"].cecAvailable, false);
+assert.equal(DATALINK_ERAS["link16-modernized"].cecAvailable, false);
+assert.equal(DATALINK_ERAS["cec-enabled"].selectable, true);
+assert.equal(DATALINK_ERAS["cec-enabled"].cecAvailable, true);
 
 console.log(JSON.stringify(DATALINK_ERAS, null, 2));

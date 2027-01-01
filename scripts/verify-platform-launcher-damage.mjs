@@ -12,7 +12,7 @@ const errors = [];
 const disabledSystem = process.env.OPFOR_DISABLED_SYSTEM ?? "launcher";
 page.on("console", (message) => message.type() === "error" && errors.push(message.text()));
 page.on("pageerror", (error) => errors.push(error.message));
-await page.goto(process.env.APP_URL ?? "http://127.0.0.1:5173/", {
+await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?setup=advanced`, {
   waitUntil: "networkidle",
 });
 await page.locator("#sbPlatform").selectOption("slava-moskva");

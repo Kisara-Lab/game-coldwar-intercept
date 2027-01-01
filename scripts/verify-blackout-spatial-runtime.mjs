@@ -10,7 +10,7 @@ const errors=[];
 page.on("console", message => { if(message.type()==="error") errors.push(message.text()); });
 page.on("pageerror", error => errors.push(error.message));
 try {
-  await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?validationScenarioOffset=760`, { waitUntil:"domcontentloaded",timeout:15_000 });
+  await page.goto(`${process.env.APP_URL ?? "http://127.0.0.1:5173/"}?setup=advanced&validationScenarioOffset=760`, { waitUntil:"domcontentloaded",timeout:15_000 });
   await page.locator("#sbScenario").selectOption("full-spectrum-blackout");
   await page.locator("#sbStart").click();
   await page.locator(".scenario-briefing [data-begin]").click();
@@ -28,6 +28,8 @@ try {
   });
   const insideWindow=states.filter(state=>state.window>0);
   const outsideWindow=states.filter(state=>state.window===0);
+  // V07: Expand MORE menu before clicking END EXERCISE / AAR button.
+  if (await page.locator("#flowMoreBtn").isVisible()) await page.locator("#flowMoreBtn").click();
   await page.getByRole("button", { name:"END EXERCISE / AAR" }).click();
   await page.locator("#aarEvents").waitFor({ state:"visible",timeout:5_000 });
   const aarText=await page.locator("#aarEvents").innerText();

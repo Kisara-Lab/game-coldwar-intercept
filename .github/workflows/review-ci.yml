@@ -71,7 +71,8 @@ jobs:
           npm run verify:arm-sead &&
           npm run verify:air-engagement-settlement &&
           npm run verify:soviet-sead-era &&
-          npm run verify:issue-fixes
+          npm run verify:issue-fixes &&
+          npm run verify:audit-172-184
 
   domain-verification:
     name: Domain verification

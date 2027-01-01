@@ -16,7 +16,7 @@ page.on("console", (message) => {
 page.on("pageerror", (error) => errors.push(error.message));
 try {
   const baseUrl = process.env.APP_URL ?? "http://127.0.0.1:5173/";
-  await page.goto(`${baseUrl}?shortAirValidation=1`, {
+  await page.goto(`${baseUrl}?setup=advanced&shortAirValidation=1`, {
     waitUntil: "domcontentloaded",
     timeout: 15_000,
   });
@@ -55,6 +55,7 @@ try {
     aarTracks: Number(canvas.dataset.aarDatalinkTracks ?? 0),
     aarEvents: Number(canvas.dataset.aarDatalinkEvents ?? 0),
   }));
+  if (await page.locator("#flowMoreBtn").isVisible()) await page.locator("#flowMoreBtn").click();
   await page.getByRole("button", { name: "END EXERCISE / AAR" }).click();
   await page.locator("#aarExportTacview").waitFor({ state: "visible", timeout: 5000 });
   await page.locator('.aar-event-filters button[data-filter="network"]').click();

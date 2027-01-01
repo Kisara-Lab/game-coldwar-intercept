@@ -683,7 +683,7 @@ export class ScenarioEditorApp {
     });
   }
 
-  private setStrikeWaveShooters(d: MutableDoc, waveId: string, shooterIds: string[]): void {
+  private setStrikeWaveShooters(d: MutableDoc, waveId: string, shooterIds: readonly string[]): void {
     const unique = [...new Set(shooterIds)];
     const bound = new Set(unique);
     d.strikeWaves = (d.strikeWaves ?? []).map((w) => {
